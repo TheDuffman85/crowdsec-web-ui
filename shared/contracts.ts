@@ -147,6 +147,30 @@ export interface LapiStatus {
   offline_since: string | null;
 }
 
+export type LapiHealthStatus = 'healthy' | 'partial' | 'offline';
+
+export interface LapiHealthInstance {
+  id: string;
+  name: string;
+  connected: boolean;
+  last_check: string | null;
+  offline_since: string | null;
+}
+
+/** `GET /api/health/lapi`: returned with 200 when `connected`, otherwise 503. */
+export interface LapiHealthResponse {
+  status: LapiHealthStatus;
+  /** True only when every reported instance is connected. */
+  connected: boolean;
+  instances: LapiHealthInstance[];
+}
+
+/** `GET /api/health`: always 200 while the server is running. */
+export interface HealthResponse {
+  status: 'ok';
+  lapi: Pick<LapiHealthResponse, 'status' | 'connected'>;
+}
+
 export type SyncState = 'idle' | 'syncing' | 'complete' | 'partial' | 'failed';
 
 /** Progress of caching one instance's allowlists, shown next to the alert sync. */
@@ -647,7 +671,7 @@ export interface ConfigResponse {
   current_interval_name: string;
   lapi_status: LapiStatus;
   instances?: InstanceSummary[];
-  aggregate_lapi_status?: 'healthy' | 'partial' | 'offline';
+  aggregate_lapi_status?: LapiHealthStatus;
   sync_status: SyncStatus;
   cache_last_update?: string | null;
   next_refresh_at?: string | null;

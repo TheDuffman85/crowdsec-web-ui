@@ -301,7 +301,10 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     reconcileRecentInterval: 'CROWDSEC_RECONCILE_RECENT_INTERVAL', reconcileActiveInterval: 'CROWDSEC_RECONCILE_ACTIVE_INTERVAL',
     reconcileOldInterval: 'CROWDSEC_RECONCILE_OLD_INTERVAL', bootstrapRetryDelay: 'CROWDSEC_BOOTSTRAP_RETRY_DELAY',
   } as const;
-  knownKeys(sync, [...Object.keys(syncKeys), 'manualRefreshEnabled', 'reconcileWindowsPerRefresh', 'bootstrapRetryEnabled'], 'crowdsec.sync');
+  knownKeys(sync, [
+    ...Object.keys(syncKeys), 'manualRefreshEnabled', 'reconcileWindowsPerRefresh', 'bootstrapRetryEnabled',
+    'fullResyncOnStartup', 'reconcileDecisionsBeyondLookback',
+  ], 'crowdsec.sync');
   const zeroDurationKeys = new Set([
     'refreshInterval', 'idleRefreshInterval', 'idleThreshold', 'bouncerPropagationDelay', 'deletionQueueMaxAge',
     'heartbeatInterval', 'bootstrapRetryDelay',
@@ -312,6 +315,8 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   setBoolean(env, sync, 'manualRefreshEnabled', 'CROWDSEC_MANUAL_REFRESH_ENABLED', 'crowdsec.sync');
   setInteger(env, sync, 'reconcileWindowsPerRefresh', 'CROWDSEC_RECONCILE_WINDOWS_PER_REFRESH', 'crowdsec.sync');
   setBoolean(env, sync, 'bootstrapRetryEnabled', 'CROWDSEC_BOOTSTRAP_RETRY_ENABLED', 'crowdsec.sync');
+  setBoolean(env, sync, 'fullResyncOnStartup', 'CROWDSEC_FULL_RESYNC_ON_STARTUP', 'crowdsec.sync');
+  setBoolean(env, sync, 'reconcileDecisionsBeyondLookback', 'CROWDSEC_RECONCILE_DECISIONS_BEYOND_LOOKBACK', 'crowdsec.sync');
 
   let statistics: StatisticsSettings;
   try { statistics = validateStatisticsSettings(section(root, 'statistics')); }
@@ -388,7 +393,8 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
     'requestTimeout', 'bouncerPropagationDelay', 'deletionQueueMaxAge', 'metricsRequestTimeout', 'heartbeatInterval',
     'alertSyncChunk', 'alertSyncMinChunk', 'reconcileWindow', 'reconcileRecentAge',
     'reconcileRecentInterval', 'reconcileActiveInterval', 'reconcileOldInterval',
-    'reconcileWindowsPerRefresh', 'bootstrapRetryDelay', 'bootstrapRetryEnabled',
+    'reconcileWindowsPerRefresh', 'bootstrapRetryDelay', 'bootstrapRetryEnabled', 'fullResyncOnStartup',
+    'reconcileDecisionsBeyondLookback',
   ]],
   ['instances[]', ['id', 'name', 'icon', 'lapi', 'metrics', 'manualDecisions', 'sync']],
   ['instances[].lapi', ['url', 'auth', 'tls']],
@@ -652,6 +658,8 @@ export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: Runtim
         reconcileWindowsPerRefresh: config.reconcileWindowsPerRefresh,
         bootstrapRetryDelay: duration(config.bootstrapRetryDelayMs),
         bootstrapRetryEnabled: config.bootstrapRetryEnabled,
+        fullResyncOnStartup: config.fullResyncOnStartup,
+        reconcileDecisionsBeyondLookback: config.reconcileDecisionsBeyondLookback,
       },
     },
     instances: generatedInstances(env, config),
@@ -742,6 +750,8 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_CROWDSEC_SYNC_RECONCILE_WINDOWS_PER_REFRESH', ['crowdsec', 'sync', 'reconcileWindowsPerRefresh']],
   ['CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_DELAY', ['crowdsec', 'sync', 'bootstrapRetryDelay']],
   ['CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_ENABLED', ['crowdsec', 'sync', 'bootstrapRetryEnabled']],
+  ['CONFIG_CROWDSEC_SYNC_FULL_RESYNC_ON_STARTUP', ['crowdsec', 'sync', 'fullResyncOnStartup']],
+  ['CONFIG_CROWDSEC_SYNC_RECONCILE_DECISIONS_BEYOND_LOOKBACK', ['crowdsec', 'sync', 'reconcileDecisionsBeyondLookback']],
 ] as const;
 
 const CONFIG_SECRET_ENV = [

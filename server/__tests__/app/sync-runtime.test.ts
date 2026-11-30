@@ -31,6 +31,9 @@ describe('createApp synchronization runtime', () => {
 
     const health = await controller.fetch(new Request('http://localhost/api/health'));
     expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ status: 'ok', lapi: { status: 'offline', connected: false } });
+    const lapiHealth = await controller.fetch(new Request('http://localhost/api/health/lapi'));
+    expect(lapiHealth.status).toBe(503);
 
     const alerts = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'));
     expect(alerts.status).toBe(502);
@@ -116,6 +119,8 @@ describe('createApp synchronization runtime', () => {
       const basePathHealth = await controller.fetch(new Request('http://localhost/crowdsec/api/health'));
       expect(rootHealth.status).toBe(200);
       expect(basePathHealth.status).toBe(200);
+      await controller.fetch(new Request('http://localhost/api/health/lapi'));
+      await controller.fetch(new Request('http://localhost/crowdsec/api/health/lapi'));
 
       await vi.advanceTimersByTimeAsync(59_001);
 

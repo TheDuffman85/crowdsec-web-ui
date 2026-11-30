@@ -507,7 +507,8 @@ describe('LapiClient', () => {
     expect(calls[1]).toContain('/v1/alerts?since=1h&limit=0');
     expect(calls[2]).toContain('/v1/alerts?since=1h&limit=0');
     expect(calls.every((call) => call.includes('include_capi=false'))).toBe(true);
-    expect(calls.every((call) => !call.includes('simulated=true'))).toBe(true);
+    // LAPI returns simulated alerts unless `simulated=false` is sent explicitly.
+    expect(requestParams.every((value) => value.get('simulated') === 'false')).toBe(true);
   });
 
   test('queries unscoped, ip, and range alerts when explicit non-CAPI filters are provided', async () => {
@@ -576,6 +577,34 @@ describe('LapiClient', () => {
     expect(params.map((value) => value.get('until'))).toEqual(['0h0m25s', '0h0m27s', '0h0m29s']);
   });
 
+  test('queries alerts with active decisions without a since boundary', async () => {
+    const calls: string[] = [];
+    vi.spyOn(Date, 'now').mockImplementation(() => 1_000_000);
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: false,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => {
+        calls.push(String(input));
+        return Response.json([]);
+      },
+    });
+
+    await expect(client.fetchAlerts('unused', 'unused', {
+      hasActiveDecision: true,
+      relativeWindow: { startMs: 940_000, endMs: 940_000, paddingMs: 5_000 },
+    })).resolves.toEqual([]);
+
+    const params = calls.map((call) => new URL(call).searchParams);
+    expect(params.map((value) => value.get('scope'))).toEqual([null, 'ip', 'range']);
+    expect(params.every((value) => value.get('has_active_decision') === 'true')).toBe(true);
+    expect(params.every((value) => !value.has('since'))).toBe(true);
+    expect(params.every((value) => value.get('until') === '0h0m55s')).toBe(true);
+    expect(params.every((value) => value.get('simulated') === 'false')).toBe(true);
+  });
+
   test('uses an unscoped alert query for CAPI origins', async () => {
     const calls: string[] = [];
     const client = new LapiClient({
@@ -593,7 +622,7 @@ describe('LapiClient', () => {
     await expect(client.fetchAlerts('24h', null, { origin: 'CAPI' })).resolves.toEqual([{ id: 5 }]);
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain('/v1/alerts?since=24h&limit=0&origin=CAPI&include_capi=true');
+    expect(calls[0]).toContain('/v1/alerts?since=24h&limit=0&simulated=false&origin=CAPI&include_capi=true');
     expect(calls[0]).not.toContain('scope=');
   });
 
@@ -614,7 +643,7 @@ describe('LapiClient', () => {
     await expect(client.fetchAlerts('24h', null, { origin: 'lists' })).resolves.toEqual([{ id: 6 }]);
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain('/v1/alerts?since=24h&limit=0&origin=lists&include_capi=false');
+    expect(calls[0]).toContain('/v1/alerts?since=24h&limit=0&simulated=false&origin=lists&include_capi=false');
     expect(calls[0]).not.toContain('scope=');
   });
 

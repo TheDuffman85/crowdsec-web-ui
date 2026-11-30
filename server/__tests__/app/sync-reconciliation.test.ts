@@ -27,7 +27,7 @@ describe('createApp synchronization reconciliation', () => {
     const alerts = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'));
     expect(alerts.status).toBe(200);
 
-    expect(fetchCalls.filter((call) => call.url.includes('/v1/alerts?'))).toHaveLength(6);
+    expect(fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'))).toHaveLength(6);
 
     controller.stopBackgroundTasks();
     database.close();
@@ -117,7 +117,7 @@ describe('createApp synchronization reconciliation', () => {
 
     const refreshed = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'));
     expect(refreshed.status).toBe(200);
-    const refreshCalls = fetchCalls.slice(callsBeforeRefresh).filter((call) => call.url.includes('/v1/alerts?'));
+    const refreshCalls = fetchCalls.slice(callsBeforeRefresh).filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     const unscopedCalls = refreshCalls.filter((call) => !new URL(call.url).searchParams.has('scope'));
     expect(unscopedCalls).toHaveLength(2);
     const observedAt = Date.now();
@@ -261,7 +261,7 @@ describe('createApp synchronization reconciliation', () => {
     await new Promise((resolve) => setTimeout(resolve, 1_100));
     expect((await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'))).status).toBe(200);
 
-    const refreshAlertCalls = fetchCalls.slice(callsBeforeRefresh).filter((call) => call.url.includes('/v1/alerts?'));
+    const refreshAlertCalls = fetchCalls.slice(callsBeforeRefresh).filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(refreshAlertCalls).toHaveLength(3);
     expect(refreshAlertCalls.every((call) => new URL(call.url).searchParams.has('until'))).toBe(true);
 
@@ -297,7 +297,7 @@ describe('createApp synchronization reconciliation', () => {
       fetchResolver: (url) => url.includes('/v1/alerts?') ? Response.json([]) : undefined,
     });
     expect((await second.controller.fetch(new Request('http://localhost/crowdsec/api/alerts'))).status).toBe(200);
-    expect(second.fetchCalls.filter((call) => call.url.includes('/v1/alerts?'))).toHaveLength(3);
+    expect(second.fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'))).toHaveLength(3);
 
     second.controller.stopBackgroundTasks();
     database.close();
@@ -449,7 +449,7 @@ describe('createApp synchronization reconciliation', () => {
         state: 'complete',
         errors: [],
       }));
-      expect(fetchCalls.filter((call) => call.url.includes('/v1/alerts?'))).toHaveLength(3);
+      expect(fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'))).toHaveLength(3);
 
       const logs = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
       const warnings = warnSpy.mock.calls.map((call) => String(call[0])).join('\n');

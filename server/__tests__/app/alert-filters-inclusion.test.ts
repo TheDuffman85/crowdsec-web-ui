@@ -35,7 +35,7 @@ describe('createApp alert source filter inclusion', () => {
     const alerts = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'));
     expect(alerts.status).toBe(200);
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(3);
     expect(alertRequests.every((call) => call.url.includes('include_capi=false'))).toBe(true);
     expect(alertRequests.some((call) => !call.url.includes('scope='))).toBe(true);
@@ -129,7 +129,7 @@ describe('createApp alert source filter inclusion', () => {
       ]),
     );
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(6);
     expect(alertRequests.some((call) => call.url.includes('origin=crowdsec'))).toBe(true);
     expect(alertRequests.some((call) => call.url.includes('scenario=manual%2Fweb-ui'))).toBe(true);
@@ -224,7 +224,7 @@ describe('createApp alert source filter inclusion', () => {
       }),
     ]));
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(3);
     expect(alertRequests.every((call) => call.url.includes('include_capi=false'))).toBe(true);
     expect(alertRequests.some((call) => call.url.includes('origin=cscli-import') && !call.url.includes('scope='))).toBe(true);
@@ -310,7 +310,7 @@ describe('createApp alert source filter inclusion', () => {
     ]));
     expect(alerts.some((alert) => alert.id === 17)).toBe(false);
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(3);
     expect(alertRequests.every((call) => call.url.includes('include_capi=false'))).toBe(true);
     expect(alertRequests.some((call) => !call.url.includes('scope='))).toBe(true);
@@ -391,7 +391,7 @@ describe('createApp alert source filter inclusion', () => {
       ]),
     );
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests.some((call) => !call.url.includes('origin=') && call.url.includes('include_capi=false') && !call.url.includes('scope='))).toBe(true);
     expect(alertRequests.some((call) => !call.url.includes('origin=') && call.url.includes('include_capi=false') && call.url.includes('scope=ip'))).toBe(true);
     expect(alertRequests.some((call) => !call.url.includes('origin=') && call.url.includes('include_capi=false') && call.url.includes('scope=range'))).toBe(true);
@@ -478,7 +478,7 @@ describe('createApp alert source filter inclusion', () => {
     const storedDecisions = database.db.query('SELECT origin FROM decisions ORDER BY id').all() as Array<{ origin: string }>;
     expect(storedDecisions).toEqual([{ origin: 'crowdsec' }]);
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests.every((call) => call.url.includes('include_capi=false'))).toBe(true);
     expect(alertRequests.some((call) => call.url.includes('origin=CAPI'))).toBe(false);
 
@@ -572,7 +572,7 @@ describe('createApp alert source filter inclusion', () => {
       }),
     ]));
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(1);
     expect(alertRequests.every((call) => call.url.includes('origin=lists'))).toBe(true);
     expect(alertRequests.every((call) => !call.url.includes('scope='))).toBe(true);
@@ -613,7 +613,7 @@ describe('createApp alert source filter inclusion', () => {
       expect.arrayContaining([expect.objectContaining({ id: 53 })]),
     );
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(1);
     expect(alertRequests.every((call) => call.url.includes('origin=lists'))).toBe(true);
     expect(alertRequests.every((call) => !call.url.includes('scope='))).toBe(true);
@@ -654,7 +654,7 @@ describe('createApp alert source filter inclusion', () => {
       expect.arrayContaining([expect.objectContaining({ id: 54, scenario: 'crowdsecurity/community-blocklist' })]),
     );
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests.some((call) => !call.url.includes('origin=') && call.url.includes('include_capi=false'))).toBe(true);
     expect(alertRequests.some((call) => call.url.includes('origin=CAPI') && !call.url.includes('scope='))).toBe(true);
 
@@ -695,7 +695,7 @@ describe('createApp alert source filter inclusion', () => {
       expect.arrayContaining([expect.objectContaining({ id: 55 })]),
     );
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(3);
     expect(alertRequests.every((call) => call.url.includes('include_capi=false'))).toBe(true);
     expect(alertRequests.every((call) => !call.url.includes('origin='))).toBe(true);
@@ -759,7 +759,7 @@ describe('createApp alert source filter inclusion', () => {
       ]),
     );
 
-    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?'));
+    const alertRequests = fetchCalls.filter((call) => call.url.includes('/v1/alerts?') && !call.url.includes('has_active_decision'));
     expect(alertRequests).toHaveLength(6);
     expect(alertRequests.filter((call) => !call.url.includes('origin=')).length).toBe(3);
     expect(alertRequests.filter((call) => call.url.includes('origin=crowdsec')).length).toBe(3);

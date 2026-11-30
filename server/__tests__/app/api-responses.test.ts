@@ -473,7 +473,14 @@ describe('createApp API responses', () => {
     await lapiClient.login();
 
     const health = await controller.fetch(new Request('http://localhost/api/health'));
-    expect(await health.json()).toEqual({ status: 'ok' });
+    expect(await health.json()).toEqual({ status: 'ok', lapi: { status: 'healthy', connected: true } });
+    const lapiHealth = await controller.fetch(new Request('http://localhost/crowdsec/api/health/lapi'));
+    expect(lapiHealth.status).toBe(200);
+    expect(await lapiHealth.json()).toEqual({
+      status: 'healthy',
+      connected: true,
+      instances: [{ id: 'default', name: 'CrowdSec', connected: true, last_check: expect.any(String), offline_since: null }],
+    });
 
     const configResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/config'));
     expect(configResponse.status).toBe(200);
@@ -657,7 +664,11 @@ describe('createApp API responses', () => {
   });
 
   test('looks up active manual decisions per value and instance without an on-demand refresh', async () => {
-    const { controller, database, lapiClient, fetchCalls } = createController({ env: { CROWDSEC_REFRESH_INTERVAL: '0' } });
+    // The seeded decisions have no alerts; keep them inside the lookback so the
+    // sync does not reconcile them against LAPI's active decisions.
+    const { controller, database, lapiClient, fetchCalls } = createController({
+      env: { CROWDSEC_REFRESH_INTERVAL: '0', CROWDSEC_LOOKBACK_PERIOD: '1h' },
+    });
     try {
       const now = Date.now();
       const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();

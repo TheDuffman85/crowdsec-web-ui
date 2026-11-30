@@ -334,7 +334,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
-| `crowdsec.sync.lookback` | `168h` | Imported history and retention window. | `CONFIG_CROWDSEC_SYNC_LOOKBACK` |
+| `crowdsec.sync.lookback` | `168h` | Imported history and retention window. Active decisions are imported and kept regardless of it. | `CONFIG_CROWDSEC_SYNC_LOOKBACK` |
 | `crowdsec.sync.refreshInterval` | `1m` | Active refresh cadence; `0` or `manual` disables scheduling. | `CONFIG_CROWDSEC_SYNC_REFRESH_INTERVAL` |
 | `crowdsec.sync.manualRefreshEnabled` | `false` | Enables manual refresh controls. | `CONFIG_CROWDSEC_SYNC_MANUAL_REFRESH_ENABLED` |
 | `crowdsec.sync.idleRefreshInterval` | `10m` | Refresh cadence while the application is idle; `0` disables it. | `CONFIG_CROWDSEC_SYNC_IDLE_REFRESH_INTERVAL` |
@@ -354,6 +354,8 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | `crowdsec.sync.reconcileWindowsPerRefresh` | `2` | Maximum due windows processed per refresh. | `CONFIG_CROWDSEC_SYNC_RECONCILE_WINDOWS_PER_REFRESH` |
 | `crowdsec.sync.bootstrapRetryDelay` | `30s` | Delay between failed initial-sync retries; `0` retries immediately. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_DELAY` |
 | `crowdsec.sync.bootstrapRetryEnabled` | `true` | Enables background retry after initial synchronization failure. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_ENABLED` |
+| `crowdsec.sync.fullResyncOnStartup` | `false` | Re-imports the whole lookback on every start instead of resuming from the last successful synchronization of a persisted `cache.db`. | `CONFIG_CROWDSEC_SYNC_FULL_RESYNC_ON_STARTUP` |
+| `crowdsec.sync.reconcileDecisionsBeyondLookback` | `false` | Also checks active decisions older than the lookback at the `reconcileActiveInterval` cadence, so decisions deleted in CrowdSec disappear without a restart. Otherwise they are only checked on startup and on a manual full refresh. Each check queries every alert with an active decision, which can be expensive with large blocklists. | `CONFIG_CROWDSEC_SYNC_RECONCILE_DECISIONS_BEYOND_LOOKBACK` |
 
 ### Instances and LAPI
 
@@ -422,7 +424,7 @@ Every field inherits its corresponding global value when omitted.
 
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
-| `instances[].sync.lookback` | Global `168h` | History and retention window for this instance. | `CONFIG_INSTANCES_<INDEX>_SYNC_LOOKBACK` |
+| `instances[].sync.lookback` | Global `168h` | History and retention window for this instance. Active decisions are imported and kept regardless of it. | `CONFIG_INSTANCES_<INDEX>_SYNC_LOOKBACK` |
 | `instances[].sync.refreshInterval` | Global `1m` | Active refresh cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_REFRESH_INTERVAL` |
 | `instances[].sync.idleRefreshInterval` | Global `10m` | Idle refresh cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_IDLE_REFRESH_INTERVAL` |
 | `instances[].sync.idleThreshold` | Global `2m` | Time before this instance is considered idle. | `CONFIG_INSTANCES_<INDEX>_SYNC_IDLE_THRESHOLD` |
@@ -849,8 +851,19 @@ The public endpoint is `GET /api/health`. Startup does not wait for LAPI: bootst
 
 ```bash
 curl http://localhost:3000/api/health
-# {"status":"ok"}
+# {"status":"ok","lapi":{"status":"healthy","connected":true}}
 ```
+
+`/api/health` always returns `200` while the Web UI is running, so the container is not restarted when CrowdSec restarts. To monitor the LAPI connection itself, use `GET /api/health/lapi`. It returns `200` when every configured instance is connected and `503` otherwise, with per-instance `connected`, `last_check`, and `offline_since` fields. Add `?instance=<id>` to check a single instance.
+
+```bash
+curl http://localhost:3000/api/health/lapi
+# {"status":"healthy","connected":true,"instances":[{"id":"default","name":"CrowdSec","connected":true,"last_check":"2026-11-30T10:00:00.000Z","offline_since":null}]}
+```
+
+For Uptime Kuma, either use an HTTP monitor on `/api/health/lapi`, or a JSON Query monitor on `/api/health` with the expression `lapi.connected` and expected value `true`. Neither needs access to the Docker socket or the LAPI port.
+
+The status comes from LAPI login, the machine heartbeat (every `30s` by default), and synchronization; health requests never contact LAPI. With `heartbeatInterval: 0`, the status only changes on synchronization, which can be as slow as the idle refresh interval, so check `last_check`.
 
 The built-in check runs every 30 seconds with a five-second timeout, a 10-second start period, and three retries.
 
@@ -1096,7 +1109,8 @@ To keep the cache on fast node-local storage while `state.db` and `config.yaml` 
 
 Upgrading from a version that used a single `crowdsec.db` copies its durable data into `state.db` on the first start and then deletes `crowdsec.db`. Cached alerts and decisions are not copied; the first start runs a full synchronization of `crowdsec.sync.lookback`. Back up the data directory before upgrading. Older versions cannot read the new files.
 
-- History survives restarts, merges with new LAPI data, and expires after `crowdsec.sync.lookback` (default: seven days).
+- History survives restarts, merges with new LAPI data, and expires after `crowdsec.sync.lookback` (default: seven days). Decisions that are still active are imported and kept regardless of their age, together with their alerts, so long bans stay visible until they expire. Those older than the lookback are checked against LAPI on startup and on a manual full refresh, or regularly with `crowdsec.sync.reconcileDecisionsBeyondLookback: true`.
+- A restart with an intact `cache.db` only fetches what changed since the last successful synchronization. Changes to the lookback, alert filters, simulations or an instance's LAPI URL trigger a full synchronization instead; `crowdsec.sync.fullResyncOnStartup: true` forces one on every start.
 - Initial imports and reconciliation retry in smaller windows after timeouts.
 - During LAPI outages, the application serves its available cache and retries in the background; partial imports are marked.
 

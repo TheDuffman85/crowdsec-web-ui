@@ -96,6 +96,8 @@ services:
       # CONFIG_CROWDSEC_SYNC_RECONCILE_WINDOWS_PER_REFRESH: "2"
       # CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_DELAY: 30s
       # CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_ENABLED: "true"
+      # CONFIG_CROWDSEC_SYNC_FULL_RESYNC_ON_STARTUP: "false"
+      # CONFIG_CROWDSEC_SYNC_RECONCILE_DECISIONS_BEYOND_LOOKBACK: "false"
 
       # Default instance (equivalent to CONFIG_INSTANCES_0_*).
       # Choose password or mTLS credentials; do not enable both.

@@ -1,6 +1,6 @@
 # CrowdSec Web UI API
 
-All HTTP API routes return JSON unless a route explicitly redirects for OIDC login/callback. Routes are served below `/api`, or below the configured `server.basePath` when set. `GET /api/health` is always registered at the root path and below the configured base path.
+All HTTP API routes return JSON unless a route explicitly redirects for OIDC login/callback. Routes are served below `/api`, or below the configured `server.basePath` when set. `GET /api/health` and `GET /api/health/lapi` are always registered at the root path and below the configured base path.
 
 API request bodies are limited to 1 MiB. Browser requests using state-changing methods must be same-origin; non-browser clients that do not send `Origin` or `Sec-Fetch-Site` remain supported. API responses are marked `private, no-store`.
 
@@ -86,7 +86,10 @@ Names are limited to 80 characters, queries to 4096 characters, and named filter
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/health` | Public health check returning `{ "status": "ok" }`. |
+| GET | `/api/health` | Public liveness check. Always returns `200` with `{ "status": "ok", "lapi": { "status": "healthy" \| "partial" \| "offline", "connected": boolean } }`. `connected` is `true` only when every configured LAPI instance is connected. |
+| GET | `/api/health/lapi` | Public LAPI readiness check. Returns `200` when every instance is connected and `503` otherwise, with `{ "status", "connected", "instances": [{ "id", "name", "connected", "last_check", "offline_since" }] }`. Optional `instance=<id>` checks one instance; an unknown ID returns `404`. |
+
+Both health routes read the connection state the server already tracks from LAPI login, machine heartbeats, and synchronization; they never contact LAPI themselves and do not count as user activity for idle mode. LAPI error messages are not included. Instances report as not connected until their first successful check.
 
 ## Auth
 

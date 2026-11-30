@@ -62,7 +62,14 @@ export interface FetchAlertsFilters {
   includeCapi?: boolean;
   singleScopeOnly?: boolean;
   requireAllScopes?: boolean;
+  /**
+   * Only alerts that still carry an active decision, regardless of their age.
+   * No `since` boundary is sent; `relativeWindow.endMs` or `until` still bounds
+   * the newest alert.
+   */
+  hasActiveDecision?: boolean;
   relativeWindow?: {
+    /** Ignored when `hasActiveDecision` is set. */
     startMs: number;
     endMs: number;
     paddingMs: number;
@@ -383,10 +390,19 @@ export class LapiClient {
         ? formatRelativeDuration(relativeNow - relativeWindow.endMs - relativeWindow.paddingMs, 'down')
         : until;
       const params = new URLSearchParams();
-      params.append('since', resolvedSince);
+      if (filters.hasActiveDecision) params.append('has_active_decision', 'true');
+      else params.append('since', resolvedSince);
       params.append('limit', '0');
       if (resolvedUntil) params.append('until', resolvedUntil);
-      if (this.simulationsEnabled) params.append('simulated', 'true');
+      // LAPI only excludes simulated alerts when `simulated=false` is sent
+      // explicitly; without the parameter it returns them as well. This
+      // contradicts the comment on `handleSimulatedFilter` in CrowdSec's
+      // pkg/database/alertfilter.go (checked against v1.8.2), which says a
+      // missing parameter also excludes them, so it seems to be a bug in
+      // CrowdSec or in its documentation. `cscli` sends `simulated=false`
+      // itself. Do not drop the explicit value, and keep filtering simulated
+      // records locally: LAPI only checks the alert-level flag.
+      params.append('simulated', String(this.simulationsEnabled));
       if (filters.origin) params.append('origin', filters.origin);
       if (filters.scenario) params.append('scenario', filters.scenario);
       params.append('include_capi', String(includeCapi));
