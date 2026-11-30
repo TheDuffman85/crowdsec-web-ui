@@ -1,5 +1,6 @@
 import { StatisticsService } from './statistics-service';
 import { registerStatisticsRoutes } from './app/statistics-routes';
+import { buildLapiHealth, registerHealthRoutes } from './app/health-routes';
 import { PublishedRevisionLock } from './published-revision-lock';
 import fs from 'fs';
 import path from 'path';
@@ -14,6 +15,7 @@ import type {
   BulkDeleteResult,
   DashboardStatsResponse,
   FacetResponse,
+  LapiHealthStatus,
   LapiStatus,
   SyncStatus,
   UpdateCheckResponse,
@@ -568,10 +570,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ? syncStatus
     : ({ isSyncing: false, progress: 0, message: '', startedAt: null, completedAt: null, state: 'idle', errors: [] } satisfies SyncStatus)]));
 
-  function aggregateLapiStatus(): 'healthy' | 'partial' | 'offline' {
-    const connected = config.instances.filter((instance) => lapiClients.get(instance.id)?.getStatus().isConnected).length;
-    if (connected === config.instances.length) return 'healthy';
-    return connected > 0 ? 'partial' : 'offline';
+  function aggregateLapiStatus(): LapiHealthStatus {
+    return buildLapiHealth(config.instances, lapiClients).status;
   }
 
   function instanceName(instanceId: string): string {
@@ -1272,11 +1272,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   app.use('*', activityTrackerMiddleware);
 
-  const healthHandler = (context: HonoContext) => context.json({ status: 'ok' });
-  app.get('/api/health', healthHandler);
-  if (config.basePath) {
-    app.get(`${config.basePath}/api/health`, healthHandler);
-  }
+  registerHealthRoutes({ app, basePath: config.basePath, instances: config.instances, lapiClients });
   dashboardAuth.registerRoutes(app);
   registerSavedFilterRoutes({
     app,

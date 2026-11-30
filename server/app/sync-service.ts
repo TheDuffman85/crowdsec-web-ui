@@ -10,6 +10,7 @@ import type { AlertInsertParams, CrowdsecDatabase, DecisionInsertParams } from '
 import type { LapiClient } from '../lapi';
 import type { NormalizedAlertRow } from '../normalized-record';
 import type { DatabaseQueryWorker } from '../query-worker-client';
+import { healthPaths } from './health-routes';
 import { enrichAlertSourcesFromCache, type SourceEnrichmentRow } from '../source-enrichment';
 import type {
   AlertDecisionComparison,
@@ -2451,7 +2452,7 @@ function stopHeartbeatScheduler(logStop = true): void {
 
 async function activityTrackerMiddleware(context: HonoContext, next: HonoNext): Promise<void> {
   const pathname = new URL(context.req.url).pathname;
-  if (pathname === '/api/health' || pathname === `${config.basePath}/api/health`) {
+  if (healthPaths(config.basePath).includes(pathname)) {
     await next();
     return;
   }

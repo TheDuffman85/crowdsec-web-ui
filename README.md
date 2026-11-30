@@ -849,8 +849,19 @@ The public endpoint is `GET /api/health`. Startup does not wait for LAPI: bootst
 
 ```bash
 curl http://localhost:3000/api/health
-# {"status":"ok"}
+# {"status":"ok","lapi":{"status":"healthy","connected":true}}
 ```
+
+`/api/health` always returns `200` while the Web UI is running, so the container is not restarted when CrowdSec restarts. To monitor the LAPI connection itself, use `GET /api/health/lapi`. It returns `200` when every configured instance is connected and `503` otherwise, with per-instance `connected`, `last_check`, and `offline_since` fields. Add `?instance=<id>` to check a single instance.
+
+```bash
+curl http://localhost:3000/api/health/lapi
+# {"status":"healthy","connected":true,"instances":[{"id":"default","name":"CrowdSec","connected":true,"last_check":"2026-11-30T10:00:00.000Z","offline_since":null}]}
+```
+
+For Uptime Kuma, either use an HTTP monitor on `/api/health/lapi`, or a JSON Query monitor on `/api/health` with the expression `lapi.connected` and expected value `true`. Neither needs access to the Docker socket or the LAPI port.
+
+The status comes from LAPI login, the machine heartbeat (every `30s` by default), and synchronization; health requests never contact LAPI. With `heartbeatInterval: 0`, the status only changes on synchronization, which can be as slow as the idle refresh interval, so check `last_check`.
 
 The built-in check runs every 30 seconds with a five-second timeout, a 10-second start period, and three retries.
 
