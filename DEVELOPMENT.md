@@ -203,6 +203,8 @@ When changing this flow, cover persistence/query synchronization in `client/src/
 CrowdSec Web UI keeps normalized alert and decision history in SQLite.
 
 - Bootstrap imports the configured lookback period in chunks.
+- Each instance persists a sync watermark (`sync_watermark[:<instance>]` in `meta`) after a complete import and with every committed delta. A restart resumes from it (with the usual 10-second overlap) instead of re-importing the lookback, keeps the persisted reconcile state so windows that went overdue while stopped are reconciled in the background, and does not drop indexes.
+- The watermark carries a fingerprint of the instance ID, LAPI URL, lookback, reconcile window, alert filters and simulation mode. A mismatch, a missing watermark, or one older than the lookback leads to a full import, which clears the watermark first so an interrupted import is never resumed. Deltas advance it only while the instance's history is complete; a partial import keeps the previous watermark so a restart retries the gap. `crowdsec.sync.fullResyncOnStartup` restores the full import on every start; a manual full refresh always imports the whole lookback. Bump `SYNC_WATERMARK_FORMAT` in `server/app.ts` when a release must force one full resynchronization.
 - Regular refreshes import the newest delta and reconcile a bounded number of historical windows.
 - Recent windows are checked more often; windows with cached active decisions are prioritized.
 - Reconciliation progress persists across restarts and fair scheduling prevents old windows from starving.

@@ -147,6 +147,7 @@ export interface RuntimeConfig {
   reconcileWindowsPerRefresh: number;
   bootstrapRetryDelayMs: number;
   bootstrapRetryEnabled: boolean;
+  fullResyncOnStartup: boolean;
   dockerImageRef: string;
   version: string;
   branch: string;
@@ -516,6 +517,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     reconcileWindowsPerRefresh: parsePositiveIntegerEnv(env.CROWDSEC_RECONCILE_WINDOWS_PER_REFRESH, 2),
     bootstrapRetryDelayMs: parseRefreshInterval(env.CROWDSEC_BOOTSTRAP_RETRY_DELAY || '30s'),
     bootstrapRetryEnabled: parseBooleanEnv(env.CROWDSEC_BOOTSTRAP_RETRY_ENABLED, true),
+    fullResyncOnStartup: parseBooleanEnv(env.CROWDSEC_FULL_RESYNC_ON_STARTUP, false),
     dockerImageRef: (env.DOCKER_IMAGE_REF || 'theduffman85/crowdsec-web-ui').toLowerCase(),
     version: env.VITE_VERSION || '0.0.0',
     branch: env.VITE_BRANCH || 'main',

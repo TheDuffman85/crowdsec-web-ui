@@ -61,6 +61,7 @@ export interface ApiRouteState {
   cache: { isInitialized: boolean; isComplete: boolean; lastUpdate: string | null };
   initialHistorySyncs: Set<string>;
   instanceLastUpdates: Map<string, string | null>;
+  syncWatermarkEligible: Set<string>;
   staleDashboardStatsResponseCache: Map<string, unknown>;
   lastDashboardStatsFilters: DashboardStatsFilters | null;
   lastDashboardStatsRequestedAt: number;
@@ -1404,6 +1405,8 @@ app.post(`${config.basePath}/api/cache/clear`, ensureAuth, async (context) => {
 
   try {
     console.log('Manual cache clear requested');
+    // Stop deltas from persisting a watermark for data that is being removed.
+    state.syncWatermarkEligible.clear();
     await syncWorker.clearSyncData();
     await resetReconcileWindowState();
     state.cache.isInitialized = false;

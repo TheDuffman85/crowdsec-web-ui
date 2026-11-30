@@ -126,6 +126,7 @@
 #     reconcileWindowsPerRefresh: 2
 #     bootstrapRetryDelay: 30s
 #     bootstrapRetryEnabled: true
+#     fullResyncOnStartup: false
 
 instances:
   # id is optional and defaults to the zero-based array index. Keep an explicit,

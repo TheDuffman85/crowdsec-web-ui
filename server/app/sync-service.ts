@@ -211,6 +211,11 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
     resolveAlertScenario,
     resolveMachineName,
     saveReconcileWindowState,
+    loadSyncWatermark,
+    saveSyncWatermark,
+    advanceSyncWatermark,
+    clearSyncWatermark,
+    syncWatermarkEligible,
     syncAllowlists,
     syncStatus,
     syncWorker,
@@ -1374,10 +1379,13 @@ async function syncHistory(
   forceOverlay = false,
   runtime = getInstanceSyncRuntime(primaryInstance.id),
   freshBulkImport = false,
+  resumeFromMs: number | null = null,
 ): Promise<SyncHistorySummary> {
   const showOverlay = forceOverlay || initialHistorySyncs.delete(runtime.instanceId);
   const t = getServerTranslator(database);
-  console.log(`[${runtime.instanceName}] Starting historical data sync...`);
+  console.log(resumeFromMs === null
+    ? `[${runtime.instanceName}] Starting historical data sync...`
+    : `[${runtime.instanceName}] Resuming data sync from ${new Date(resumeFromMs).toISOString()}...`);
 
   Object.assign(runtime.status, {
     isSyncing: showOverlay,
@@ -1390,7 +1398,11 @@ async function syncHistory(
   });
 
   const now = Date.now();
-  const lookbackStart = now - runtime.lookbackMs;
+  // A resumed sync only fetches the range after the persisted watermark; the
+  // cache already holds everything before it.
+  const lookbackStart = resumeFromMs === null
+    ? now - runtime.lookbackMs
+    : Math.min(now, Math.max(now - runtime.lookbackMs, resumeFromMs));
   const chunkSizeMs = runtime.chunkSizeMs;
   const totalDuration = now - lookbackStart;
   let currentStart = lookbackStart;
@@ -1496,7 +1508,53 @@ async function syncHistory(
   };
 }
 
-async function initializeSingleInstanceCache(options: { showOverlay?: boolean } = {}): Promise<SyncHistorySummary | null> {
+interface InitializeCacheOptions {
+  showOverlay?: boolean;
+  // Re-import the whole lookback even when a valid sync watermark exists.
+  forceFull?: boolean;
+}
+
+// Overlap with the previous sync, matching the delta refresh overlap.
+const SYNC_RESUME_OVERLAP_MS = 10_000;
+
+// Returns where a startup sync can resume, or null when the whole lookback
+// must be re-imported. Resuming relies on the persisted reconcile state to
+// verify older windows (deletions made while the UI was down) over time.
+function resolveSyncResumePoint(runtime: InstanceSyncRuntime, options: InitializeCacheOptions, now: number): number | null {
+  const label = `[${runtime.instanceName}]`;
+  if (options.forceFull) return null;
+  if (config.fullResyncOnStartup) {
+    console.log(`${label} Full resynchronization on startup is enabled; re-importing the whole lookback window.`);
+    return null;
+  }
+  const watermark = loadSyncWatermark(runtime.instanceId);
+  if ('invalid' in watermark) {
+    console.log(`${label} Full synchronization required: ${watermark.invalid}.`);
+    return null;
+  }
+  if (watermark.syncedThrough > now) {
+    console.log(`${label} Full synchronization required: sync watermark is in the future.`);
+    return null;
+  }
+  if (watermark.syncedThrough <= now - runtime.lookbackMs) {
+    console.log(`${label} Full synchronization required: last sync is older than the lookback window.`);
+    return null;
+  }
+  console.log(
+    `${label} Resuming from sync watermark ${new Date(watermark.syncedThrough).toISOString()} `
+    + `(gap ${formatQueryDuration(now - watermark.syncedThrough, 'up')}); full resynchronization skipped.`,
+  );
+  return watermark.syncedThrough - SYNC_RESUME_OVERLAP_MS;
+}
+
+// Small catch-ups index their rows directly. When the gap covers most of the
+// lookback, deferring search-index writes and rebuilding them once is cheaper,
+// as it is for a full import.
+function shouldDeferIndexesForImport(runtime: InstanceSyncRuntime, resumeFromMs: number | null, now: number): boolean {
+  return resumeFromMs === null || now - resumeFromMs > runtime.lookbackMs / 2;
+}
+
+async function initializeSingleInstanceCache(options: InitializeCacheOptions = {}): Promise<SyncHistorySummary | null> {
   if (state.initializationPromise) {
     console.log('Cache initialization already in progress, waiting...');
     return state.initializationPromise;
@@ -1504,23 +1562,35 @@ async function initializeSingleInstanceCache(options: { showOverlay?: boolean } 
 
   state.initializationPromise = (async () => {
     const t = getServerTranslator(database);
-    const deferIndexUpdates = !cache.isInitialized;
+    const runtime = getInstanceSyncRuntime(primaryInstance.id);
+    const resolvedAt = Date.now();
+    const resumeFromMs = resolveSyncResumePoint(runtime, options, resolvedAt);
+    const deferIndexUpdates = !cache.isInitialized && shouldDeferIndexesForImport(runtime, resumeFromMs, resolvedAt);
     const freshBulkImport = deferIndexUpdates
+      && resumeFromMs === null
       && database.countAlerts() === 0
       && database.countDecisions() === 0;
     let deferredIndexesRebuilt = false;
     try {
+      if (resumeFromMs === null) {
+        // Until this import completes, the cache is not known to be complete
+        // through any point; a crash must lead to another full import.
+        await clearSyncWatermark(runtime.instanceId);
+      }
       if (deferIndexUpdates) {
         // A populated startup cache still benefits substantially from deferring
         // FTS writes, but it must retain the alert_id indexes used to reconcile
         // stale decisions. A brand-new cache can defer every secondary index.
         await syncWorker.beginDeferredSearchIndexUpdates(freshBulkImport);
       }
-      console.log('Initializing cache with chunked data load...');
+      console.log(resumeFromMs === null
+        ? 'Initializing cache with chunked data load...'
+        : 'Initializing cache from persisted data and catching up...');
       const syncSummary = await syncHistory(
         options.showOverlay,
-        getInstanceSyncRuntime(primaryInstance.id),
+        runtime,
         freshBulkImport,
+        resumeFromMs,
       );
       if (syncStatus.isSyncing && syncSummary.state !== 'failed') {
         updateSyncStatus({
@@ -1558,7 +1628,13 @@ async function initializeSingleInstanceCache(options: { showOverlay?: boolean } 
       cache.isInitialized = syncSummary.state !== 'failed';
       cache.isComplete = syncSummary.state === 'complete';
       if (syncSummary.state === 'complete') {
-        await seedReconcileWindowState(Date.parse(syncSummary.syncedThrough));
+        // A resumed sync keeps the persisted reconcile state: windows that
+        // went overdue while the UI was down are reconciled by the scheduler.
+        if (resumeFromMs === null) await seedReconcileWindowState(Date.parse(syncSummary.syncedThrough));
+        await saveSyncWatermark(runtime.instanceId, Date.parse(syncSummary.syncedThrough));
+        syncWatermarkEligible.add(runtime.instanceId);
+      } else {
+        syncWatermarkEligible.delete(runtime.instanceId);
       }
       lapiClient.updateStatus(syncSummary.state === 'complete', syncSummary.errors[0] ? { message: syncSummary.errors[0] } : null);
       if (cache.isInitialized) {
@@ -1606,7 +1682,7 @@ async function initializeSingleInstanceCache(options: { showOverlay?: boolean } 
 `
         : '';
       const cacheSummary = `Cache ${syncSummary.state === 'complete' ? 'initialized successfully' : 'initialized partially'}:
-  Historical: ${syncSummary.historicalAlerts} alerts and ${syncSummary.historicalDecisions} decisions fetched
+  ${resumeFromMs === null ? 'Historical' : 'Resumed'}: ${syncSummary.historicalAlerts} alerts and ${syncSummary.historicalDecisions} decisions fetched
   Cache: ${syncSummary.cachedAlerts} alerts and ${syncSummary.cachedDecisions} decisions
 ${errorSummary}  Status: ${syncSummary.state}
   Refresh Interval: ${getIntervalName(state.refreshIntervalMs)}
@@ -1620,6 +1696,7 @@ ${errorSummary}  Status: ${syncSummary.state}
     } catch (error: any) {
       cache.isInitialized = false;
       cache.isComplete = false;
+      syncWatermarkEligible.delete(primaryInstance.id);
       lapiClient.updateStatus(false, error);
       console.error('Failed to initialize cache:', error.message);
       updateSyncStatus({
@@ -1646,7 +1723,7 @@ ${errorSummary}  Status: ${syncSummary.state}
   return state.initializationPromise;
 }
 
-async function initializeMultiInstanceCache(options: { showOverlay?: boolean } = {}): Promise<SyncHistorySummary | null> {
+async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}): Promise<SyncHistorySummary | null> {
   if (state.initializationPromise) {
     console.log('Multi-instance cache initialization already in progress, waiting...');
     return state.initializationPromise;
@@ -1659,17 +1736,35 @@ async function initializeMultiInstanceCache(options: { showOverlay?: boolean } =
     let deferredIndexes = false;
     let indexesRebuilt = false;
     const runtimes = config.instances.map((instance) => getInstanceSyncRuntime(instance.id));
+    const resolvedAt = Date.now();
+    const resumePoints = runtimes.map((runtime) => resolveSyncResumePoint(runtime, options, resolvedAt));
+    const deferSearchIndexes = runtimes.some((runtime, index) => (
+      shouldDeferIndexesForImport(runtime, resumePoints[index], resolvedAt)
+    ));
     for (const runtime of runtimes) historicalInstanceSyncPending.add(runtime.instanceId);
 
     try {
-      // Keep the read/paging indexes available, but avoid row-by-row FTS
-      // maintenance while multiple chunked imports share the writer.
-      await syncWorker.beginDeferredSearchIndexUpdates(false, false);
-      deferredIndexes = true;
+      for (let index = 0; index < runtimes.length; index += 1) {
+        if (resumePoints[index] === null) await clearSyncWatermark(runtimes[index].instanceId);
+      }
+      if (deferSearchIndexes) {
+        // Keep the read/paging indexes available, but avoid row-by-row FTS
+        // maintenance while multiple chunked imports share the writer. When
+        // every instance only catches up a small gap, a full FTS rebuild would
+        // cost more than indexing the new rows directly.
+        await syncWorker.beginDeferredSearchIndexUpdates(false, false);
+        deferredIndexes = true;
+      }
 
-      const summaries = await Promise.all(runtimes.map((runtime) => withInstanceNetworkSlot(async () => {
+      const summaries = await Promise.all(runtimes.map((runtime, index) => withInstanceNetworkSlot(async () => {
         try {
-          return await syncHistory(options.showOverlay ?? true, runtime, freshBulkImport);
+          const resumeFromMs = resumePoints[index];
+          return await syncHistory(
+            options.showOverlay ?? true,
+            runtime,
+            freshBulkImport && resumeFromMs === null,
+            resumeFromMs,
+          );
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(String(error));
           runtime.client.updateStatus(false, failure);
@@ -1701,8 +1796,10 @@ async function initializeMultiInstanceCache(options: { showOverlay?: boolean } =
         runtime.status.progress = 96;
         runtime.status.message = t('components.syncOverlay.statusFinalizingDecisions');
       }
-      await syncWorker.rebuildSearchIndexes();
-      indexesRebuilt = true;
+      if (deferredIndexes) {
+        await syncWorker.rebuildSearchIndexes();
+        indexesRebuilt = true;
+      }
       await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
 
       const anyUsable = summaries.some((summary) => summary.state !== 'failed');
@@ -1768,8 +1865,16 @@ async function initializeMultiInstanceCache(options: { showOverlay?: boolean } =
       }
       for (let index = 0; index < runtimes.length; index += 1) {
         const summary = summaries[index];
+        const { instanceId } = runtimes[index];
         if (summary.state === 'complete') {
-          await seedReconcileWindowState(Date.parse(summary.syncedThrough), runtimes[index]);
+          // Resumed instances keep their persisted reconcile state.
+          if (resumePoints[index] === null) {
+            await seedReconcileWindowState(Date.parse(summary.syncedThrough), runtimes[index]);
+          }
+          await saveSyncWatermark(instanceId, Date.parse(summary.syncedThrough));
+          syncWatermarkEligible.add(instanceId);
+        } else {
+          syncWatermarkEligible.delete(instanceId);
         }
       }
       await runNotificationEvaluation('multi-instance cache initialization');
@@ -1811,6 +1916,7 @@ async function initializeMultiInstanceCache(options: { showOverlay?: boolean } =
         runtime.client.updateStatus(false, error);
         historicalInstanceSyncPending.delete(runtime.instanceId);
       }
+      for (const runtime of runtimes) syncWatermarkEligible.delete(runtime.instanceId);
       console.error('Failed to initialize multi-instance cache:', error.message);
       return null;
     } finally {
@@ -1828,7 +1934,7 @@ async function initializeMultiInstanceCache(options: { showOverlay?: boolean } =
   return state.initializationPromise;
 }
 
-function initializeCache(options: { showOverlay?: boolean } = {}): Promise<SyncHistorySummary | null> {
+function initializeCache(options: InitializeCacheOptions = {}): Promise<SyncHistorySummary | null> {
   return config.instances.length > 1
     ? initializeMultiInstanceCache(options)
     : initializeSingleInstanceCache(options);
@@ -1891,6 +1997,7 @@ async function updateCacheDelta(
         // Persist through the worker before commit. A queued post-commit save
         // could wait on another refresh that needs our publication lock.
         if (reconcilePlan) await finishReconcilePlan(reconcilePlan);
+        await advanceSyncWatermark(primaryInstance.id, deltaStartedAt);
         return { deltaSummary, reconcileSummary, dataChanged };
       });
       refreshResult = committedRefresh.result;
@@ -1996,7 +2103,7 @@ async function refreshLatestWindow(): Promise<void> {
 
 async function refreshFullHistory(): Promise<void> {
   return runCacheRefresh(async () => {
-    const summary = await initializeCache({ showOverlay: true });
+    const summary = await initializeCache({ showOverlay: true, forceFull: true });
     if (!summary || summary.state === 'failed') {
       throw new Error(summary?.errors[0] || 'Full historical refresh failed');
     }

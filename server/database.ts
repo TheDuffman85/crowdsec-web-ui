@@ -48,6 +48,9 @@ export const OIDC_END_SESSION_LEGACY_DEFAULT_KEY = 'auth_oidc_end_session_legacy
 // meta key is cache bookkeeping that stays in cache.db.
 /** Per-instance allowlist sync state: `<prefix><instance id>` holds JSON with the status and snapshot hash. */
 export const ALLOWLIST_SYNC_META_PREFIX = 'allowlist_sync:';
+// Marks how far each instance's cached history is known to be complete. A
+// restart resumes from it instead of re-importing the whole lookback window.
+export const SYNC_WATERMARK_META_KEY = 'sync_watermark';
 
 const STATE_SETTING_KEYS = new Set([
   'statistics_settings',
@@ -1045,6 +1048,7 @@ export class CrowdsecDatabase {
       this.db.exec('DELETE FROM allowlists');
       this.db.exec('DELETE FROM allowlist_items');
       this.db.exec(`DELETE FROM meta WHERE key LIKE '${ALLOWLIST_SYNC_META_PREFIX}%'`);
+      this.db.prepare('DELETE FROM meta WHERE key = ? OR key LIKE ?').run(SYNC_WATERMARK_META_KEY, `${SYNC_WATERMARK_META_KEY}:%`);
       this.decisionDuplicateFlagsDirty = true;
       this.decisionDuplicateFlagsInitialized = false;
       this.lastDecisionDuplicateRefreshAt = null;

@@ -391,6 +391,72 @@ describe('multi-instance API', () => {
     }
   }, 10_000);
 
+  test('resumes every instance from its own sync watermark after a restart', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-resume-test-'));
+    tempDirs.push(dir);
+    const createConfig = () => {
+      const config = createRuntimeConfig({
+        DB_DIR: dir,
+        CROWDSEC_USER: 'watcher',
+        CROWDSEC_PASSWORD: 'secret',
+        CROWDSEC_LOOKBACK_PERIOD: '2d',
+        CROWDSEC_REFRESH_INTERVAL: '1h',
+        AUTH_ENABLED: 'false',
+      }, { defaultConfigFile: path.join(dir, 'config.yaml') });
+      const base = config.instances[0];
+      config.instances = [
+        { ...base, id: 'primary', name: 'Primary', lapiUrl: 'http://primary:8080' },
+        { ...base, id: 'secondary', name: 'Secondary', lapiUrl: 'http://secondary:8080' },
+      ];
+      return config;
+    };
+    const start = (database: CrowdsecDatabase) => {
+      const primary = fakeClient('primary');
+      const secondary = fakeClient('secondary');
+      const controller = createApp({
+        config: createConfig(),
+        database,
+        lapiClients: new Map([
+          ['primary', primary as never],
+          ['secondary', secondary as never],
+        ]),
+        startBackgroundTasks: false,
+        updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: new Date().toISOString() }),
+      });
+      return { controller, primary, secondary };
+    };
+    const earliestWindowStart = (client: ReturnType<typeof fakeClient>) => Math.min(
+      ...client.fetchAlerts.mock.calls.map((call: any[]) => call[2]?.relativeWindow?.startMs ?? Number.POSITIVE_INFINITY),
+    );
+    const database = new CrowdsecDatabase({ dataDir: dir });
+    const beginIndexes = vi.spyOn(DatabaseSyncWorker.prototype, 'beginDeferredSearchIndexUpdates');
+
+    try {
+      const first = start(database);
+      expect((await first.controller.fetch(new Request('http://localhost/api/alerts'))).status).toBe(200);
+      first.controller.stopBackgroundTasks();
+      expect(database.getMeta('sync_watermark')?.value).toBeTruthy();
+      expect(database.getMeta('sync_watermark:secondary')?.value).toBeTruthy();
+      expect(earliestWindowStart(first.secondary)).toBeLessThan(Date.now() - 47 * 60 * 60 * 1_000);
+      beginIndexes.mockClear();
+
+      const restartedAt = Date.now();
+      const second = start(database);
+      expect((await second.controller.fetch(new Request('http://localhost/api/alerts'))).status).toBe(200);
+      await vi.waitFor(() => expect(second.controller.getSyncStatus().state).toBe('complete'));
+      second.controller.stopBackgroundTasks();
+
+      expect(second.primary.fetchAlerts).toHaveBeenCalled();
+      expect(second.secondary.fetchAlerts).toHaveBeenCalled();
+      expect(earliestWindowStart(second.primary)).toBeGreaterThan(restartedAt - 60 * 60 * 1_000);
+      expect(earliestWindowStart(second.secondary)).toBeGreaterThan(restartedAt - 60 * 60 * 1_000);
+      expect(beginIndexes).not.toHaveBeenCalled();
+    } finally {
+      beginIndexes.mockRestore();
+      database.close();
+    }
+  });
+
   test('a manual full historical refresh synchronizes every configured instance', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-full-refresh-test-'));
     tempDirs.push(dir);

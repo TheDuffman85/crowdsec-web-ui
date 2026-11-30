@@ -354,6 +354,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | `crowdsec.sync.reconcileWindowsPerRefresh` | `2` | Maximum due windows processed per refresh. | `CONFIG_CROWDSEC_SYNC_RECONCILE_WINDOWS_PER_REFRESH` |
 | `crowdsec.sync.bootstrapRetryDelay` | `30s` | Delay between failed initial-sync retries; `0` retries immediately. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_DELAY` |
 | `crowdsec.sync.bootstrapRetryEnabled` | `true` | Enables background retry after initial synchronization failure. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_ENABLED` |
+| `crowdsec.sync.fullResyncOnStartup` | `false` | Re-imports the whole lookback on every start instead of resuming from the last successful synchronization of a persisted `cache.db`. | `CONFIG_CROWDSEC_SYNC_FULL_RESYNC_ON_STARTUP` |
 
 ### Instances and LAPI
 
@@ -1108,6 +1109,7 @@ To keep the cache on fast node-local storage while `state.db` and `config.yaml` 
 Upgrading from a version that used a single `crowdsec.db` copies its durable data into `state.db` on the first start and then deletes `crowdsec.db`. Cached alerts and decisions are not copied; the first start runs a full synchronization of `crowdsec.sync.lookback`. Back up the data directory before upgrading. Older versions cannot read the new files.
 
 - History survives restarts, merges with new LAPI data, and expires after `crowdsec.sync.lookback` (default: seven days).
+- A restart with an intact `cache.db` only fetches what changed since the last successful synchronization. Changes to the lookback, alert filters, simulations or an instance's LAPI URL trigger a full synchronization instead; `crowdsec.sync.fullResyncOnStartup: true` forces one on every start.
 - Initial imports and reconciliation retry in smaller windows after timeouts.
 - During LAPI outages, the application serves its available cache and retries in the background; partial imports are marked.
 
