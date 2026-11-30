@@ -865,7 +865,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
 
   // Bump to force one full resynchronization after a release changes what the
   // cache stores for already-synchronized LAPI rows.
-  const SYNC_WATERMARK_FORMAT = 1;
+  const SYNC_WATERMARK_FORMAT = 2;
   // Instances whose cached history is known to be complete in this process.
   // Only these advance their persisted watermark; a partial import keeps the
   // previous one so a restart retries the missing range.
