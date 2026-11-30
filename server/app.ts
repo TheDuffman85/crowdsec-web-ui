@@ -309,6 +309,7 @@ interface ReconcileWindowState {
   configFingerprint: string;
   headLastSuccess: number;
   windows: Record<string, number>;
+  retainedLastSuccess?: number;
 }
 
 const API_BODY_LIMIT_BYTES = 1024 * 1024;
@@ -960,6 +961,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   Alert Exclude Origin Empty: ${config.alertExcludeOriginEmpty ? 'Enabled' : 'Disabled'}
   Bootstrap Retry: ${config.bootstrapRetryEnabled ? getIntervalName(config.bootstrapRetryDelayMs) : 'Disabled'}
   Startup Sync: ${config.fullResyncOnStartup ? 'Full resync' : 'Resume from last sync'}
+  Decisions Beyond Lookback: ${config.reconcileDecisionsBeyondLookback ? `Reconciled every ${getIntervalName(config.reconcileActiveIntervalMs)}` : 'Reconciled on startup and full refresh'}
   Notification Secret Storage: Encrypted (${config.notificationSecretKey ? 'configured key' : 'auto-generated key'})
   Notification Private Destinations: ${config.notificationAllowPrivateAddresses ? 'Allowed' : 'Blocked'}
   Time Zone: ${config.timeZone || 'Browser local'}

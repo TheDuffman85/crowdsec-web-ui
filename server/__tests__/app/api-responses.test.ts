@@ -664,7 +664,11 @@ describe('createApp API responses', () => {
   });
 
   test('looks up active manual decisions per value and instance without an on-demand refresh', async () => {
-    const { controller, database, lapiClient, fetchCalls } = createController({ env: { CROWDSEC_REFRESH_INTERVAL: '0' } });
+    // The seeded decisions have no alerts; keep them inside the lookback so the
+    // sync does not reconcile them against LAPI's active decisions.
+    const { controller, database, lapiClient, fetchCalls } = createController({
+      env: { CROWDSEC_REFRESH_INTERVAL: '0', CROWDSEC_LOOKBACK_PERIOD: '1h' },
+    });
     try {
       const now = Date.now();
       const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();

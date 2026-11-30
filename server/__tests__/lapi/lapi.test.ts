@@ -577,6 +577,34 @@ describe('LapiClient', () => {
     expect(params.map((value) => value.get('until'))).toEqual(['0h0m25s', '0h0m27s', '0h0m29s']);
   });
 
+  test('queries alerts with active decisions without a since boundary', async () => {
+    const calls: string[] = [];
+    vi.spyOn(Date, 'now').mockImplementation(() => 1_000_000);
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: false,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => {
+        calls.push(String(input));
+        return Response.json([]);
+      },
+    });
+
+    await expect(client.fetchAlerts('unused', 'unused', {
+      hasActiveDecision: true,
+      relativeWindow: { startMs: 940_000, endMs: 940_000, paddingMs: 5_000 },
+    })).resolves.toEqual([]);
+
+    const params = calls.map((call) => new URL(call).searchParams);
+    expect(params.map((value) => value.get('scope'))).toEqual([null, 'ip', 'range']);
+    expect(params.every((value) => value.get('has_active_decision') === 'true')).toBe(true);
+    expect(params.every((value) => !value.has('since'))).toBe(true);
+    expect(params.every((value) => value.get('until') === '0h0m55s')).toBe(true);
+    expect(params.every((value) => value.get('simulated') === 'false')).toBe(true);
+  });
+
   test('uses an unscoped alert query for CAPI origins', async () => {
     const calls: string[] = [];
     const client = new LapiClient({

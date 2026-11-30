@@ -148,6 +148,7 @@ export interface RuntimeConfig {
   bootstrapRetryDelayMs: number;
   bootstrapRetryEnabled: boolean;
   fullResyncOnStartup: boolean;
+  reconcileDecisionsBeyondLookback: boolean;
   dockerImageRef: string;
   version: string;
   branch: string;
@@ -518,6 +519,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     bootstrapRetryDelayMs: parseRefreshInterval(env.CROWDSEC_BOOTSTRAP_RETRY_DELAY || '30s'),
     bootstrapRetryEnabled: parseBooleanEnv(env.CROWDSEC_BOOTSTRAP_RETRY_ENABLED, true),
     fullResyncOnStartup: parseBooleanEnv(env.CROWDSEC_FULL_RESYNC_ON_STARTUP, false),
+    reconcileDecisionsBeyondLookback: parseBooleanEnv(env.CROWDSEC_RECONCILE_DECISIONS_BEYOND_LOOKBACK, false),
     dockerImageRef: (env.DOCKER_IMAGE_REF || 'theduffman85/crowdsec-web-ui').toLowerCase(),
     version: env.VITE_VERSION || '0.0.0',
     branch: env.VITE_BRANCH || 'main',

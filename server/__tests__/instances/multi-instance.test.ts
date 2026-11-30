@@ -380,9 +380,10 @@ describe('multi-instance API', () => {
       releases.get('secondary')!();
       releases.get('edge')!();
       expect((await refresh).status).toBe(200);
-      expect(primary.fetchAlerts).toHaveBeenCalledTimes(2);
-      expect(secondary.fetchAlerts).toHaveBeenCalledTimes(2);
-      expect(edge.fetchAlerts).toHaveBeenCalledTimes(2);
+      // Two history chunks plus the query for active decisions older than the lookback.
+      expect(primary.fetchAlerts).toHaveBeenCalledTimes(3);
+      expect(secondary.fetchAlerts).toHaveBeenCalledTimes(3);
+      expect(edge.fetchAlerts).toHaveBeenCalledTimes(3);
       expect(maxActiveRequests).toBe(2);
     } finally {
       for (const release of releases.values()) release();
@@ -426,7 +427,10 @@ describe('multi-instance API', () => {
       return { controller, primary, secondary };
     };
     const earliestWindowStart = (client: ReturnType<typeof fakeClient>) => Math.min(
-      ...client.fetchAlerts.mock.calls.map((call: any[]) => call[2]?.relativeWindow?.startMs ?? Number.POSITIVE_INFINITY),
+      ...client.fetchAlerts.mock.calls
+        // The query for active decisions older than the lookback has no start.
+        .filter((call: any[]) => !call[2]?.hasActiveDecision)
+        .map((call: any[]) => call[2]?.relativeWindow?.startMs ?? Number.POSITIVE_INFINITY),
     );
     const database = new CrowdsecDatabase({ dataDir: dir });
     const beginIndexes = vi.spyOn(DatabaseSyncWorker.prototype, 'beginDeferredSearchIndexUpdates');

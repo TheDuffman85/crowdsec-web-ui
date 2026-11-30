@@ -86,6 +86,9 @@ interface ReconcileWindowState {
   configFingerprint: string;
   headLastSuccess: number;
   windows: Record<string, number>;
+  // Last successful check of active decisions whose alerts are older than the
+  // lookback. Optional so persisted state from older versions stays valid.
+  retainedLastSuccess?: number;
 }
 
 interface ReconcileWindow {
@@ -101,6 +104,8 @@ interface ReconcileWindow {
 interface ReconcilePlan {
   windows: ReconcileWindow[];
   currentKeys: Set<string>;
+  // Also check active decisions whose alerts are older than the lookback.
+  retained?: boolean;
 }
 
 const SQLITE_INCREMENTAL_VACUUM_MIN_BYTES = 128 * 1024 * 1024;
@@ -584,7 +589,7 @@ async function pruneCachedEntriesForCurrentAlertFilters(instanceId = primaryInst
 async function fetchAlertsForSync(
   startMs: number,
   endMs: number,
-  options: { requireComplete?: boolean } = {},
+  options: { requireComplete?: boolean; hasActiveDecision?: boolean } = {},
   runtime = getInstanceSyncRuntime(primaryInstance.id),
 ): Promise<AlertRecord[]> {
   const configuredQueries = getAlertSyncQueries();
@@ -605,6 +610,7 @@ async function fetchAlertsForSync(
     const resultSet = await runtime.client.fetchAlerts(since, until, {
       ...query,
       requireAllScopes: options.requireComplete,
+      hasActiveDecision: options.hasActiveDecision,
       relativeWindow: { startMs, endMs, paddingMs },
     });
     for (const alert of resultSet) {
@@ -1182,6 +1188,108 @@ async function syncAlertWindow(
   }
 }
 
+// Window syncs only cover alerts inside the lookback, but a decision can
+// outlive it (long manual bans, long scenario durations). This imports every
+// alert older than `lookbackStartMs` that still carries an active decision and
+// removes cached active decisions of such alerts that LAPI no longer reports.
+async function syncActiveDecisionsBeforeLookback(
+  lookbackStartMs: number,
+  nowMs: number,
+  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  freshBulkImport = false,
+): Promise<WindowSyncSummary> {
+  const label = 'Active decisions older than the lookback';
+  try {
+    const fetchedAlerts = await fetchAlertsForSync(
+      lookbackStartMs,
+      lookbackStartMs,
+      { requireComplete: true, hasActiveDecision: true },
+      runtime,
+    );
+    const alerts = fetchedAlerts.filter((alert) => {
+      const historyAt = Date.parse(resolveAlertHistoryAt(alert));
+      return Number.isFinite(historyAt) && historyAt < lookbackStartMs;
+    });
+    const decisionCount = countAlertDecisions(alerts);
+    let changed = await persistChangedAlerts(alerts, runtime.instanceId, freshBulkImport);
+    let prunedAlerts = 0;
+    let prunedDecisions = 0;
+    if (!freshBulkImport) {
+      const keepAlertIds = new Set(alerts.map((alert) => String(alert.id)));
+      const keepDecisionIds = new Set<string>();
+      for (const alert of alerts) {
+        for (const decision of Array.isArray(alert.decisions) ? alert.decisions : []) {
+          if (decision?.id !== undefined && decision?.id !== null) keepDecisionIds.add(String(decision.id));
+        }
+      }
+      // The retention cleanup of earlier versions removed old alerts but kept
+      // their active decisions. Such decisions older than the lookback are
+      // checked too; newer ones without an alert are left alone.
+      const cachedRows = await queryWorker.all<{
+        id: string | number;
+        upstream_id: string | number;
+        alert_id: string | number | null;
+        alert_upstream_id: string | number | null;
+      }>(`
+        SELECT decisions.id,
+          COALESCE(decisions.upstream_id, CAST(decisions.id AS TEXT)) AS upstream_id,
+          alerts.id AS alert_id,
+          COALESCE(alerts.upstream_id, CAST(alerts.id AS TEXT)) AS alert_upstream_id
+        FROM decisions
+        LEFT JOIN alerts ON alerts.id = decisions.alert_id
+        WHERE decisions.instance_id = ?
+          AND decisions.stop_at > ?
+          AND CASE WHEN alerts.id IS NULL THEN decisions.created_at ELSE alerts.created_at END < ?
+      `, [runtime.instanceId, new Date(nowMs).toISOString(), new Date(lookbackStartMs).toISOString()], {
+        label: `active decisions older than the lookback (${runtime.instanceId})`,
+      });
+      const staleAlertIds = new Set<string>();
+      const staleDecisionIds: string[] = [];
+      for (const row of cachedRows) {
+        if (keepDecisionIds.has(String(row.upstream_id))) continue;
+        if (row.alert_id !== null && row.alert_id !== undefined) {
+          // A returned alert had its stale decisions reconciled when it was persisted.
+          if (!keepAlertIds.has(String(row.alert_upstream_id))) staleAlertIds.add(String(row.alert_id));
+        } else {
+          staleDecisionIds.push(String(row.id));
+        }
+      }
+      if (staleAlertIds.size > 0) {
+        const removed = await syncWorker.deleteCachedAlerts(Array.from(staleAlertIds));
+        prunedAlerts += removed.alerts;
+        prunedDecisions += removed.decisions;
+      }
+      if (staleDecisionIds.length > 0) {
+        prunedDecisions += await syncWorker.deleteCachedDecisions(staleDecisionIds);
+      }
+      changed = changed || prunedAlerts > 0 || prunedDecisions > 0;
+    }
+    if (alerts.length > 0) {
+      console.log(`  -> ${label}: fetched ${alerts.length} alerts and ${decisionCount} decisions.`);
+    }
+    if (prunedAlerts > 0 || prunedDecisions > 0) {
+      console.log(`  -> ${label}: pruned ${prunedAlerts} stale alerts and ${prunedDecisions} stale decisions.`);
+    }
+    return {
+      alerts: alerts.length,
+      decisions: decisionCount,
+      errors: [],
+      successfulWindows: 1,
+      changed,
+    };
+  } catch (error: any) {
+    console.error(`Failed to sync ${label.toLowerCase()}:`, error.message);
+    return {
+      alerts: 0,
+      decisions: 0,
+      errors: [`${label}: ${error.message}`],
+      successfulWindows: 0,
+      changed: false,
+      lastError: error instanceof Error ? error : new Error(String(error)),
+    };
+  }
+}
+
 function reconcileWindowKey(start: number, end: number): string {
   return `${start}:${end}`;
 }
@@ -1245,6 +1353,7 @@ async function seedReconcileWindowState(
     configFingerprint: reconcileConfigFingerprint,
     headLastSuccess: now,
     windows,
+    retainedLastSuccess: now,
   };
   await saveReconcileWindowState(nextState, runtime.instanceId);
   state.setReconcileWindowState(nextState, runtime.instanceId);
@@ -1330,7 +1439,34 @@ async function planDueReconcileWindows(
     }
   }
 
-  return { windows: selected, currentKeys };
+  return { windows: selected, currentKeys, retained: await isRetainedDecisionCheckDue(now, runtime) };
+}
+
+// With `crowdsec.sync.reconcileDecisionsBeyondLookback`, active decisions of
+// alerts older than the lookback are checked at the active reconcile cadence,
+// but only while the cache holds any. New alerts always start inside the
+// lookback, where the window syncs import them. The check is off by default:
+// on large deployments it repeats a query over every active decision.
+async function isRetainedDecisionCheckDue(now: number, runtime: InstanceSyncRuntime): Promise<boolean> {
+  if (!config.reconcileDecisionsBeyondLookback) return false;
+  const lastSuccess = state.getReconcileWindowState(runtime.instanceId).retainedLastSuccess || 0;
+  if (now - lastSuccess < runtime.reconcileActiveIntervalMs) return false;
+  const rows = await queryWorker.all<{ found: number }>(`
+    SELECT 1 AS found
+    FROM decisions
+    LEFT JOIN alerts ON alerts.id = decisions.alert_id
+    WHERE decisions.instance_id = ?
+      AND decisions.stop_at > ?
+      AND CASE WHEN alerts.id IS NULL THEN decisions.created_at ELSE alerts.created_at END < ?
+    LIMIT 1
+  `, [runtime.instanceId, new Date(now).toISOString(), new Date(now - runtime.lookbackMs).toISOString()], {
+    label: `retained active decision check (${runtime.instanceId})`,
+  });
+  return rows.length > 0;
+}
+
+function recordRetainedDecisionCheckSuccess(now: number, instanceId = primaryInstance.id): void {
+  state.getReconcileWindowState(instanceId).retainedLastSuccess = now;
 }
 
 function recordReconcileWindowSuccess(window: ReconcileWindow, now: number, instanceId = primaryInstance.id): void {
@@ -1344,7 +1480,7 @@ async function finishReconcilePlan(plan: ReconcilePlan, instanceId = primaryInst
   reconcileWindowState.windows = Object.fromEntries(
     Object.entries(reconcileWindowState.windows).filter(([key]) => plan.currentKeys.has(key)),
   );
-  if (plan.windows.length > 0) await saveReconcileWindowState(reconcileWindowState, instanceId);
+  if (plan.windows.length > 0 || plan.retained) await saveReconcileWindowState(reconcileWindowState, instanceId);
 }
 
 async function runPlannedReconcileWindows(
@@ -1371,6 +1507,15 @@ async function runPlannedReconcileWindows(
       recordReconcileWindowSuccess(window, now, runtime.instanceId);
     }
     await delay(0);
+  }
+  if (plan.retained) {
+    const instanceLabel = runtime.instanceId === primaryInstance.id ? '' : `[${runtime.instanceName}] `;
+    console.log(`${instanceLabel}Reconciling active decisions older than the lookback...`);
+    const result = await syncActiveDecisionsBeforeLookback(now - runtime.lookbackMs, now, runtime);
+    summary = combineWindowSummaries(summary, result);
+    if (result.errors.length === 0) {
+      recordRetainedDecisionCheckSuccess(now, runtime.instanceId);
+    }
   }
   return summary;
 }
@@ -1462,6 +1607,18 @@ async function syncHistory(
 
     currentStart = currentEnd;
     await delay(100);
+  }
+
+  // The chunks above only cover the lookback. Every sync also imports alerts
+  // older than it whose decisions are still active.
+  const retainedResult = await syncActiveDecisionsBeforeLookback(now - runtime.lookbackMs, now, runtime, freshBulkImport);
+  totalAlerts += retainedResult.alerts;
+  totalDecisions += retainedResult.decisions;
+  successfulWindows += retainedResult.successfulWindows;
+  historicalErrors.push(...retainedResult.errors);
+  changed = retainedResult.changed || changed;
+  if (retainedResult.errors.length === 0) {
+    recordRetainedDecisionCheckSuccess(now, runtime.instanceId);
   }
 
   const cachedAlerts = database.countAlerts(runtime.instanceId);

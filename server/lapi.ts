@@ -62,7 +62,14 @@ export interface FetchAlertsFilters {
   includeCapi?: boolean;
   singleScopeOnly?: boolean;
   requireAllScopes?: boolean;
+  /**
+   * Only alerts that still carry an active decision, regardless of their age.
+   * No `since` boundary is sent; `relativeWindow.endMs` or `until` still bounds
+   * the newest alert.
+   */
+  hasActiveDecision?: boolean;
   relativeWindow?: {
+    /** Ignored when `hasActiveDecision` is set. */
     startMs: number;
     endMs: number;
     paddingMs: number;
@@ -383,7 +390,8 @@ export class LapiClient {
         ? formatRelativeDuration(relativeNow - relativeWindow.endMs - relativeWindow.paddingMs, 'down')
         : until;
       const params = new URLSearchParams();
-      params.append('since', resolvedSince);
+      if (filters.hasActiveDecision) params.append('has_active_decision', 'true');
+      else params.append('since', resolvedSince);
       params.append('limit', '0');
       if (resolvedUntil) params.append('until', resolvedUntil);
       // LAPI only excludes simulated alerts when `simulated=false` is sent

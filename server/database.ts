@@ -1393,12 +1393,22 @@ export class CrowdsecDatabase {
     return (this.countDecisionsStatement.get() as CountRow).count;
   }
 
-  deleteOldAlerts(cutoff: string, limit = Infinity): number {
+  deleteOldAlerts(cutoff: string, limit = Infinity, now = new Date().toISOString()): number {
     let changes = 0;
     let remaining = limit;
-    const selectOldAlerts = this.db.prepare('SELECT id FROM alerts WHERE created_at < ? LIMIT ?');
+    // Alerts whose decisions are still active stay cached past the lookback,
+    // so those decisions keep their alert. They are removed once they expire.
+    const selectOldAlerts = this.db.prepare(`
+      SELECT id FROM alerts
+      WHERE created_at < ?
+        AND NOT EXISTS (
+          SELECT 1 FROM decisions
+          WHERE decisions.alert_id = alerts.id AND decisions.stop_at > ?
+        )
+      LIMIT ?
+    `);
     while (remaining > 0) {
-      const ids = (selectOldAlerts.all(cutoff, Math.min(900, remaining)) as IdRow[]).map((row) => String(row.id));
+      const ids = (selectOldAlerts.all(cutoff, now, Math.min(900, remaining)) as IdRow[]).map((row) => String(row.id));
       if (ids.length === 0) break;
       remaining -= ids.length;
       changes += runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', ids);

@@ -109,12 +109,33 @@ test('bootstraps a reopened 272k-decision cache after 200k blocklist decisions e
     seeded.close();
   }
 
+  // LAPI still reports the old alert because some of its decisions are active.
+  // It returns every decision of the alert, including the expired ones.
+  const retainedAlert = sampleBlocklistImportAlert({
+    created_at: createdAt,
+    decisions: Array.from({ length: decisionCount }, (_, index) => {
+      const id = index + 1;
+      const valueId = id === 1 ? decisionCount : id;
+      return {
+        id,
+        type: 'ban',
+        value: `10.${Math.floor(valueId / 65_536)}.${Math.floor(valueId / 256) % 256}.${valueId % 256}`,
+        stop_at: id <= expiringCount ? expiredAt : stopAt,
+        origin: 'lists',
+        scenario: 'crowdsec-blocklist-import/external_blocklist',
+        simulated: false,
+      };
+    }),
+  });
   const database = new CrowdsecDatabase({ cachePath: dbPath });
   const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const logSpy = vi.spyOn(console, 'log');
   const { controller, fetchCalls } = createController({
     database,
     env: { CROWDSEC_REFRESH_INTERVAL: '1h' },
+    fetchResolver: (url) => url.includes('/v1/alerts?') && url.includes('has_active_decision=true')
+      ? Response.json([retainedAlert])
+      : undefined,
   });
 
   try {
