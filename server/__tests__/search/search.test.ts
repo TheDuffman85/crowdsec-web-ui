@@ -140,6 +140,17 @@ describe('shared search compiler', () => {
     expect(compiled.predicate({ ...baseAlert, simulated: true })).toBe(false);
   });
 
+  test('treats blocklist placeholder sources as an empty IP that still matches by address', () => {
+    const empty = compileAlertSearch('ip:""');
+    const placeholder = compileAlertSearch('ip:0.0.0.0');
+    const blocklistAlert = { ...baseAlert, source: { ...baseAlert.source, ip: '0.0.0.0', value: '0.0.0.0' } };
+
+    expect(empty.ok && empty.predicate(blocklistAlert)).toBe(true);
+    expect(empty.ok && empty.predicate(baseAlert)).toBe(false);
+    expect(placeholder.ok && placeholder.predicate(blocklistAlert)).toBe(true);
+    expect(placeholder.ok && placeholder.predicate(baseAlert)).toBe(false);
+  });
+
   test('matches alert kinds with broad, exact, empty, and free-text searches', () => {
     const broad = compileAlertSearch('kind:WAF');
     const exact = compileAlertSearch('kind=waf');

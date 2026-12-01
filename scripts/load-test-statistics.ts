@@ -2,10 +2,13 @@
 // `statistics` load-test profile. The same shape generates the cached alerts
 // (imported through the normal sync and statistics capture) and the archive
 // history before the cache window, so the two join without a visible seam.
-import { rmSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { StatisticsStore } from '../server/statistics-store';
 import { statisticsCutoff } from '../shared/statistics';
+import { UNSPECIFIED_SOURCE_ADDRESS_LIST } from '../shared/source';
+import { LOAD_TEST_PLACEHOLDER_MACHINE, getLoadTestPlaceholderAlert, isLoadTestPlaceholderAlert } from './load-test-shape';
 
 const DAY_MS = 86_400_000;
 export const STATISTICS_DATABASE_FILE = 'statistics.db';
@@ -164,9 +167,11 @@ export function removeStatisticsDatabase(dbDir: string): void {
 export function seedStatisticsArchive(options: {
   dbDir: string; instanceId: string; seed: number; sourceSeed?: number; nowMs: number;
   historyDays: number; cacheStartMs: number; dailyAlerts: number; retentionDays: number;
+  /** Fraction of archived alerts posted by a blocklist importer with a placeholder source. */
+  placeholderAlertRatio?: number;
   log: (message: string) => void;
-}): { alerts: number; decisions: number } {
-  const { dbDir, instanceId, seed, sourceSeed = seed, nowMs, historyDays, cacheStartMs, dailyAlerts, retentionDays, log } = options;
+}): { alerts: number; decisions: number; placeholderAlerts: number } {
+  const { dbDir, instanceId, seed, sourceSeed = seed, nowMs, historyDays, cacheStartMs, dailyAlerts, retentionDays, placeholderAlertRatio = 0, log } = options;
   const store = new StatisticsStore(path.join(dbDir, STATISTICS_DATABASE_FILE));
   const nowIso = new Date(nowMs).toISOString();
   const cutoff = statisticsCutoff(retentionDays, nowMs);
@@ -176,6 +181,7 @@ export function seedStatisticsArchive(options: {
   let sequence = 0;
   let alerts = 0;
   let decisions = 0;
+  let placeholderAlerts = 0;
   const flush = () => { if (rows.length) store.consolidate(rows, context); rows = []; };
   try {
     const totalDays = Math.max(0, Math.ceil((cacheStartMs - historyStartMs) / DAY_MS));
@@ -190,6 +196,25 @@ export function seedStatisticsArchive(options: {
         const index = 50_000_000 + alerts;
         const atMs = dayStartMs + Math.floor(fraction(index, seed, 139) * (dayEndMs - dayStartMs));
         const at = new Date(atMs).toISOString();
+        if (isLoadTestPlaceholderAlert(index, seed, placeholderAlertRatio)) {
+          // Capture records the alert's source on its decisions too, so every
+          // row of an importer batch carries the placeholder.
+          const placeholder = getLoadTestPlaceholderAlert(index, seed);
+          const identity = ['loadtest-archive', instanceId, index];
+          rows.push({ seq: ++sequence, identity: JSON.stringify(identity), day: at.slice(0, 10), payload: JSON.stringify([1, 'a', at, instanceId, placeholder.address,
+            '', null, '', placeholder.machine, placeholder.machine, placeholder.scenario, 0, 0, '']) });
+          const batch = 1 + Math.floor(fraction(index, seed, 149) * 5);
+          for (let decision = 0; decision < batch; decision += 1) {
+            rows.push({ seq: ++sequence, identity: JSON.stringify(['loadtest-archive-decision', instanceId, index, decision]), day: at.slice(0, 10), payload: JSON.stringify([1, 'd', at, instanceId,
+              placeholder.address, '', null, '', placeholder.machine, placeholder.machine, placeholder.scenario, 0,
+              at, 0, 'ban', placeholder.origin, identity, '']) });
+          }
+          alerts += 1;
+          placeholderAlerts += 1;
+          decisions += batch;
+          if (rows.length >= 20_000) flush();
+          continue;
+        }
         const shape = statisticsAlertShape(index, atMs, nowMs, seed, sourceSeed);
         const identity = ['loadtest-archive', instanceId, index];
         rows.push({ seq: ++sequence, identity: JSON.stringify(identity), day: at.slice(0, 10), payload: JSON.stringify([1, 'a', at, instanceId, shape.ip,
@@ -213,5 +238,50 @@ export function seedStatisticsArchive(options: {
   } finally {
     store.close();
   }
-  return { alerts, decisions };
+  return { alerts, decisions, placeholderAlerts };
+}
+
+/**
+ * Stores the archived placeholder cells of blocklist importers under 0.0.0.0,
+ * like versions before the placeholder migration did, and clears its marker so
+ * the next StatisticsStore open migrates them.
+ */
+export function simulateLegacyPlaceholderArchive(dbDir: string): { cells: number; hours: number } {
+  const store = new StatisticsStore(path.join(dbDir, STATISTICS_DATABASE_FILE));
+  try {
+    return store.db.transaction(() => {
+      const legacy = (table: string) => store.db.prepare(`UPDATE ${table} SET ip = '0.0.0.0' WHERE ip = '' AND machine LIKE ?`)
+        .run(`%${LOAD_TEST_PLACEHOLDER_MACHINE}%`).changes;
+      const result = { cells: legacy('cells'), hours: legacy('hours') };
+      store.db.prepare("DELETE FROM metadata WHERE key = 'placeholderSources'").run();
+      return result;
+    })();
+  } finally {
+    store.close();
+  }
+}
+
+/** Times the one-time placeholder migration on a copy of the archive. */
+export function measureLegacyPlaceholderMigration(dbDir: string): { elapsedMs: number; remaining: number } {
+  const source = path.join(dbDir, STATISTICS_DATABASE_FILE);
+  const copy = path.join(dbDir, 'statistics-migration-check.db');
+  const removeCopy = () => { for (const suffix of ['', '-shm', '-wal', '-journal']) rmSync(`${copy}${suffix}`, { force: true }); };
+  removeCopy();
+  copyFileSync(source, copy);
+  if (existsSync(`${source}-wal`)) copyFileSync(`${source}-wal`, `${copy}-wal`);
+  try {
+    const startedAt = performance.now();
+    const store = new StatisticsStore(copy);
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    try {
+      const placeholders = UNSPECIFIED_SOURCE_ADDRESS_LIST.map(() => '?').join(', ');
+      const count = (table: string) => (store.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ip IN (${placeholders})`)
+        .get(...UNSPECIFIED_SOURCE_ADDRESS_LIST) as { n: number }).n;
+      return { elapsedMs, remaining: count('cells') + count('hours') };
+    } finally {
+      store.close();
+    }
+  } finally {
+    removeCopy();
+  }
 }

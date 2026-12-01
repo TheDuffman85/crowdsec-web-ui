@@ -17,10 +17,14 @@ import {
   DEFAULT_LOAD_TEST_BLOCKLIST_DECISIONS,
   getLoadTestBatchCreatedAtEnd,
   getLoadTestHeadSyncEnd,
+  getLoadTestPlaceholderAlert,
   getLoadTestRefreshDecisionCount,
   getLoadTestSourceAlertIdForDecisionLayout,
   isLoadTestListOrigin,
+  isLoadTestPlaceholderAlert,
+  isLoadTestPlaceholderScenario,
   LOAD_TEST_ALERT_SOURCE_IP_BASE,
+  LOAD_TEST_PLACEHOLDER_ORIGIN,
   normalizeLoadTestBlocklistDecisionCounts,
   withoutLoadTestListAlertAddress,
 } from './load-test-shape';
@@ -68,6 +72,7 @@ const loadTestSeed = parseIntegerEnv('LOADTEST_SEED', 1337);
 const allowlistSizes = parseIntegerListEnv('LOADTEST_ALLOWLIST_SIZES') ?? [];
 const activeDecisionRatio = parseRatioEnv('LOADTEST_ACTIVE_DECISION_RATIO', 0.7);
 const simulationRatio = parseRatioEnv('LOADTEST_SIMULATION_RATIO', 0.1);
+const placeholderAlertRatio = parseRatioEnv('LOADTEST_PLACEHOLDER_ALERT_RATIO', 0);
 const metricsFleetBouncers = parseIntegerEnv('LOADTEST_METRICS_BOUNCERS', 0);
 const metricsFleetMachines = parseIntegerEnv('LOADTEST_METRICS_MACHINES', 0);
 const metricsFleetEnabled = metricsFleetBouncers > 0 || metricsFleetMachines > 0;
@@ -601,6 +606,7 @@ function generatedAlertIp(alertId: number): string {
 }
 
 function buildGeneratedAlert(alertId: number, createdAt: string, decisions: AlertDecision[] = []): AlertRecord {
+  if (isLoadTestPlaceholderAlert(alertId, loadTestSeed, placeholderAlertRatio)) return buildPlaceholderAlert(alertId, createdAt, decisions);
   if (statisticsProfile) return buildStatisticsAlert(alertId, createdAt, decisions);
   const scenarioTuple = pick(scenarios, alertId, loadTestSeed, 11);
   const countryTuple = pick(countries, alertId, loadTestSeed, 17);
@@ -640,6 +646,35 @@ function buildGeneratedAlert(alertId: number, createdAt: string, decisions: Aler
   };
 }
 
+// A blocklist importer batch: the source is only a placeholder address and the
+// listed IPs are on the decisions.
+function buildPlaceholderAlert(alertId: number, createdAt: string, decisions: AlertDecision[]): AlertRecord {
+  const placeholder = getLoadTestPlaceholderAlert(alertId, loadTestSeed);
+  return {
+    id: alertId,
+    uuid: `loadtest-alert-${alertId}`,
+    created_at: createdAt,
+    scenario: placeholder.scenario,
+    reason: 'Blocklist import',
+    message: `${decisions.length} IPs imported by ${placeholder.scenario}`,
+    machine_id: placeholder.machine,
+    machine_alias: placeholder.machine,
+    events_count: decisions.length,
+    events: [],
+    decisions,
+    target: '',
+    simulated: false,
+    source: { scope: 'Ip', value: placeholder.address, ip: placeholder.address },
+  };
+}
+
+function finishPlaceholderAlert(alert: AlertRecord): void {
+  if (!isLoadTestPlaceholderScenario(alert.scenario)) return;
+  const count = alert.decisions?.length || 0;
+  alert.events_count = count;
+  alert.message = `${count} IPs imported by ${alert.scenario}`;
+}
+
 // Refresh alerts continue the statistics profile's attack patterns.
 function buildStatisticsAlert(alertId: number, createdAt: string, decisions: AlertDecision[]): AlertRecord {
   const shape = statisticsAlertShape(alertId, Date.parse(createdAt), Date.now(), loadTestSeed);
@@ -677,14 +712,18 @@ function buildGeneratedDecision(
   const hours = 1 + Math.floor(fraction(decisionId, loadTestSeed, 71) * 168);
   const stopAt = new Date(Date.now() + (active ? hours : -hours) * 3_600_000).toISOString();
   const generatedAlertOffset = Math.max(0, Number(alert.id) - initialAlertBase - 1);
-  const origin = refreshDecisionOrigins.length > 0
+  const placeholder = isLoadTestPlaceholderScenario(alert.scenario);
+  const origin = placeholder
+    ? LOAD_TEST_PLACEHOLDER_ORIGIN
+    : refreshDecisionOrigins.length > 0
     ? refreshDecisionOrigins[generatedAlertOffset % refreshDecisionOrigins.length]
     : pick(refreshOrigins, decisionId, loadTestSeed, 37);
 
   return {
     id: decisionId,
-    type: fraction(decisionId, loadTestSeed, 73) < 0.08 ? 'captcha' : 'ban',
-    value: alert.scenario === 'crowdsecurity/blocklist-import'
+    type: !placeholder && fraction(decisionId, loadTestSeed, 73) < 0.08 ? 'captcha' : 'ban',
+    // Blocklist decisions carry the listed IPs, not the alert's source.
+    value: alert.scenario === 'crowdsecurity/blocklist-import' || placeholder
       ? ipFor(20_000_000 + decisionId, loadTestSeed)
       : alert.source?.value || ipFor(decisionId, loadTestSeed),
     duration: `${hours}h`,
@@ -692,7 +731,7 @@ function buildGeneratedDecision(
     created_at: createdAt,
     origin,
     scenario: alert.scenario,
-    simulated: alert.simulated === true || fraction(decisionId, loadTestSeed, 67) < simulationRatio,
+    simulated: !placeholder && (alert.simulated === true || fraction(decisionId, loadTestSeed, 67) < simulationRatio),
   };
 }
 
@@ -786,6 +825,7 @@ function generateLoadTestBatch(createdAtEndMs: number, batchIndex = generatedBat
 
   for (const alert of generated) {
     removeListOriginAddressFromAlert(alert);
+    finishPlaceholderAlert(alert);
     dynamicAlerts.set(String(alert.id), alert);
   }
 
@@ -861,6 +901,7 @@ function generateNamedLoadTestBatch(instanceId: string, createdAtEndMs: number, 
 
   for (const alert of generated) {
     removeListOriginAddressFromAlert(alert);
+    finishPlaceholderAlert(alert);
     state.alerts.set(String(alert.id), alert);
   }
   console.log(`[loadtest sync:${instanceId}] added ${generated.length} alerts to fake LAPI`);

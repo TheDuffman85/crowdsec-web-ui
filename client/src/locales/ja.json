@@ -245,6 +245,7 @@
   "server.notifications.alertSpike.title": "{ruleName}: アラート急増を検出",
   "server.notifications.alertThreshold.message": "過去 {minutes} 分に {count} 件のアラートが一致し、しきい値 {threshold} を超えました。",
   "server.notifications.alertThreshold.title": "{ruleName}: しきい値を超過",
+  "server.notifications.newEvent.aggregateSource": "集約",
   "server.notifications.newEvent.alertMessage": "アラート #{id} • シナリオ: {scenario} • 送信元: {source} • 対象: {target} • 作成日時: {createdAt} • メッセージ: {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}: 新しいアラート",
   "server.notifications.newEvent.decisionMessage": "決定 #{id} • 種類: {type} • 値: {value} • シナリオ: {scenario} • 対象: {target} • 作成日時: {createdAt} • 有効期限: {stopAt}",

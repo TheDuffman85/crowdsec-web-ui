@@ -247,6 +247,7 @@
   "server.notifications.alertSpike.title": "{ruleName}: 경보 급증 감지",
   "server.notifications.alertThreshold.message": "최근 {minutes}분 동안 일치한 경보가 {count}개로 임계값 {threshold}을(를) 넘었습니다.",
   "server.notifications.alertThreshold.title": "{ruleName}: 임계값 초과",
+  "server.notifications.newEvent.aggregateSource": "집계",
   "server.notifications.newEvent.alertMessage": "경보 #{id} • 시나리오: {scenario} • 출발지: {source} • 대상: {target} • 생성: {createdAt} • 메시지: {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}: 새 경보",
   "server.notifications.newEvent.decisionMessage": "결정 #{id} • 유형: {type} • 값: {value} • 시나리오: {scenario} • 대상: {target} • 생성: {createdAt} • 만료: {stopAt}",

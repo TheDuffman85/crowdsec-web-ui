@@ -245,6 +245,7 @@
   "server.notifications.alertSpike.title": "{ruleName}：检测到告警峰值",
   "server.notifications.alertThreshold.message": "过去 {minutes} 分钟内匹配到 {count} 条告警，超过阈值 {threshold}。",
   "server.notifications.alertThreshold.title": "{ruleName}：超过阈值",
+  "server.notifications.newEvent.aggregateSource": "聚合",
   "server.notifications.newEvent.alertMessage": "告警 #{id} • 场景：{scenario} • 来源：{source} • 目标：{target} • 创建时间：{createdAt} • 消息：{description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}：新告警",
   "server.notifications.newEvent.decisionMessage": "决策 #{id} • 类型：{type} • 值：{value} • 场景：{scenario} • 目标：{target} • 创建时间：{createdAt} • 到期时间：{stopAt}",

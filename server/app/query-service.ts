@@ -12,6 +12,7 @@ import type {
   SlimAlert,
 } from '../../shared/contracts';
 import type { SearchNode } from '../../shared/search';
+import { unspecifiedSourceSql } from '../../shared/source';
 import type { RuntimeConfig } from '../config';
 import type { AttackLocationResolver } from '../attack-location-geocoder';
 import type { CrowdsecDatabase } from '../database';
@@ -1368,7 +1369,8 @@ async function queryAlertFacet(
     region: "COALESCE(TRIM(region), '')",
     city: "COALESCE(TRIM(city), '')",
     as: "COALESCE(TRIM(as_name), '')",
-    ip: "COALESCE(TRIM(source_ip), '')",
+    // Blocklist placeholders (0.0.0.0) are no source to filter by.
+    ip: `CASE WHEN ${unspecifiedSourceSql('source_ip')} THEN '' ELSE COALESCE(TRIM(source_ip), '') END`,
     target: "COALESCE(TRIM(target), '')",
     machine: normalizedMachineIdSql('machine_id', 'machine'),
     origin: "COALESCE(TRIM(origins), '')",

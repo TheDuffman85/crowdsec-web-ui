@@ -42,6 +42,7 @@ Load-test mode logs seed timings, synchronization progress, `/api` requests, and
 ./run.sh loadtest alert-sessions-multi
 ./run.sh loadtest statistics
 ./run.sh loadtest statistics-multi
+./run.sh loadtest blocklist-placeholders
 ```
 
 | Profile | Initial workload | Main use |
@@ -57,6 +58,7 @@ Load-test mode logs seed timings, synchronization progress, `/api` requests, and
 | `alert-sessions-multi` | Primary 25k/25k, Secondary 15k/15k, Edge 10k/10k alerts/decisions: 20-alert bursts from 500 IPs shared by all instances, plus a 3,000-alert burst from one IP on each instance | Hands-on testing of grouped Alerts per instance and in the Combined view |
 | `statistics` | 40,000 shaped alerts and up to 40,000 decisions (including a 10,000-decision blocklist) in the cache, plus about 90,000 archived alerts covering the rest of 90 days; long-term statistics enabled | Statistics page queries, findings, finding details, and capture of the cache window |
 | `statistics-multi` | Primary 6k, Secondary 4k, Edge 2k shaped alerts (each including a small blocklist) in the cache, plus about 33,000 archived alerts at 200, 133, and 67 alerts per day covering the rest of 90 days; long-term statistics enabled | Statistics page per instance and in the Combined view, with attackers shared across instances |
+| `blocklist-placeholders` | 100,000 alerts and up to 220,000 decisions; about 30% of the alerts are blocklist importer batches with a `0.0.0.0` or `::` source, plus about 96,000 archived alerts covering the rest of 90 days, stored like versions before the placeholder migration; long-term statistics enabled | Dashboard Top IPs, the IP Quick Filter, `ip:""` searches, statistics, and new-alert notifications with placeholder sources, and the one-time statistics archive migration |
 
 ### Profile details
 
@@ -72,6 +74,8 @@ Load-test mode logs seed timings, synchronization progress, `/api` requests, and
 - `statistics` alerts follow patterns each finding should report: `dev-bastion` stops reporting 12 days before the seed, `proxy-02` receives about 30% of attacks in the last week, `crowdsecurity/http-generic-bf` and `crowdsecurity/vpatch-CVE-2025-29927` appear only in the last 5 days, AppSec virtual patches and `custom/http-admin-probing` never receive a decision, 35% of alerts come from 2,400 Google LLC addresses in 60 `/24` ranges, a skewed pool of 15,000 repeat attackers returns after bans and reaches several machines, and 5% of sources are IPv6 hosts in 20 `/64` ranges. Refreshes add one alert per minute with the same patterns, close to the seeded daily rate.
 - `statistics-multi` applies the `statistics` patterns to all three instances. Instances share one attacker pool, so most IPs attack two or three of them, and each instance has its own quiet `dev-bastion` and busy `proxy-02`. The archive rate is fixed by `LOADTEST_STATISTICS_DAILY_ALERTS=200` for Primary, and Secondary and Edge get their share of the cache volume, so a short `CONFIG_CROWDSEC_SYNC_LOOKBACK` from `.env` does not inflate the archive (with `7d` the cache is denser than the archive). Refreshes add one alert and one decision per instance every 5 minutes. Seeding takes about 4 seconds and the archive about 50 MB.
 - Scale the statistics workload with `LOADTEST_ALERTS` (cache volume and daily rate), `LOADTEST_STATISTICS_HISTORY_DAYS` (archive length), and `LOADTEST_STATISTICS_DAILY_ALERTS` (archive rate; `0` follows the cache; in multi-instance profiles the rate of Primary, with the others scaled by their alert counts). The archive needs roughly 1.5 KB per alert. A shorter `CONFIG_CROWDSEC_SYNC_LOOKBACK` (for example from `.env`) packs the cached alerts into fewer days and raises the archive rate with them: with `7d`, seeding builds about 500,000 archived alerts (about 730 MB, 1 minute). The seed log prints the estimate first.
+- `blocklist-placeholders` models third-party blocklist importers: each importer alert is named `external/blocklist (…)`, comes from the `blocklist-importer` machine, has the source `0.0.0.0` (10% use `::`) without location data, and carries the listed IPs only on its `cscli-import` decisions. The concentrated 20,000-decision blocklist still has no address, so `ip:""` matches both kinds. Refreshes add 20 alerts per minute with the same share of importer batches, so a new-alert notification rule shows `Source: Aggregate`. Seeding takes about 20 seconds and the archive about 115 MB.
+- `LOADTEST_STATISTICS_LEGACY_PLACEHOLDERS=true` stores the archived importer cells under `0.0.0.0`, as older versions did, and clears the migration marker, so the server clears them once when it opens the archive. The seed times the same migration on a copy of the archive and fails if a placeholder cell remains.
 - Set `LOADTEST_FAILING_LAPI=true` to make Edge fail for partial-availability and partial-write tests.
 - `LOADTEST_ALLOWLIST_SIZES` generates deterministic centralized allowlists, held in memory by every fake LAPI. Entries are 70% IPv4 addresses, 15% IPv4 `/28` ranges, and 15% IPv6 addresses or `/80` ranges; 60% have a description and 20% expire within 90 days, while the rest use CrowdSec's zero-time expiration. Every third allowlist is Console-managed.
 - The first allowlist starts with `45.1.0.0/16` to `45.8.0.0/16`, which cover part of the synthetic alert sources, so alert details show the Allowlisted badge and Add Decision asks for a bypass for those addresses.
@@ -110,6 +114,26 @@ The benchmark measures cold and warm low-cardinality, alert-decision-state, and 
 | `LOADTEST_FILTERED_DECISIONS_WARM_PAGE_LIMIT_MS` | `500` | Maximum latency for pages 2–4 served from the bounded filtered-page window. |
 
 Warm facets fail above 500ms, cold facets fail above two seconds, and list/search fail when one concurrent facet raises p95 by more than 25%. Filtered Alerts fail when the cold ID window exceeds two seconds or cached pages 2–4 exceed 500ms. Date-filtered Decisions fail when the cold ranking window exceeds five seconds, cached pages 2–4 exceed 500ms, or concurrent Dashboard analytics pushes paging beyond the cold limit. Grouped Alerts fail when a cold session window exceeds the filtered Alerts cold limit, cached pages 2–4 exceed the warm page limit, or a concurrent cold session window raises list p95 by more than 25%. Run them with `./run.sh loadtest alert-sessions` for realistic groups, because the other profiles generate almost no repeat IPs. Set the two historical baseline variables to enforce the no-facet 10% regression gates. Compare Primary-only results, bootstrap logs, and process RSS with the existing 300k baseline; the script deliberately does not combine them into one score.
+
+## Benchmark Placeholder Sources
+
+Run the `blocklist-placeholders` profile with authentication disabled, wait for bootstrap to finish, and run:
+
+```bash
+CONFIG_AUTH_ENABLED=false ./run.sh loadtest blocklist-placeholders
+pnpm run loadtest:benchmark:placeholders
+```
+
+For the scoped instance and the Combined view, the benchmark checks that the Dashboard Top IPs and the alert IP facet never list a placeholder, that the facet has an empty value, that `ip:""` finds at least every `ip=0.0.0.0` and `ip="::"` alert, and that `ip:0.0.0.0` still finds them. With statistics enabled it checks the last 90 days: no placeholder among attackers, no remediations for importer scenarios, and remediation types that add up to the total. It then reports cold and warm p50/p95 latency, with an ordinary address search and the unfiltered list as baselines. Against the code before the placeholder change, every check fails.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LOADTEST_BASE_URL` | `http://127.0.0.1:$LOADTEST_BACKEND_PORT` (`3000`) | Backend benchmark target. |
+| `LOADTEST_BENCHMARK_INSTANCE` | `default` | Instance used for scoped measurements. |
+| `LOADTEST_BENCHMARK_SAMPLES` | `5` | Warm samples per request. |
+| `LOADTEST_PLACEHOLDER_COLD_LIMIT_MS` | `2000` | Maximum cold IP facet and placeholder search latency, and warm Dashboard p95. |
+| `LOADTEST_PLACEHOLDER_WARM_LIMIT_MS` | `500` | Maximum warm p95 for searches and the IP facet. |
+| `LOADTEST_PLACEHOLDER_STATISTICS_LIMIT_MS` | `5000` | Maximum cold and warm p95 latency of the 90-day statistics query. |
 
 ## Dataset Overrides
 
@@ -157,6 +181,8 @@ LOADTEST_ALERTS=1000 LOADTEST_DECISIONS=1000 ./run.sh loadtest
 | `LOADTEST_STATISTICS` | `false` | Shapes alerts for the Statistics page, seeds the archive before the cache window, and enables collection. Single-instance profiles only. |
 | `LOADTEST_STATISTICS_HISTORY_DAYS` | `90` | Days of statistics history, including the cache window; retention is at least the 90-day default. |
 | `LOADTEST_STATISTICS_DAILY_ALERTS` | `0` | Archived alerts per day; `0` uses the cache's daily rate. In multi-instance profiles it sets Primary's rate and scales the others by their alert counts. |
+| `LOADTEST_PLACEHOLDER_ALERT_RATIO` | `0` | Fraction of regular alerts, refresh alerts, and archived alerts generated as blocklist importer batches with a `0.0.0.0` or `::` source. |
+| `LOADTEST_STATISTICS_LEGACY_PLACEHOLDERS` | `false` | Stores archived placeholder cells under `0.0.0.0` like older versions, so the server migrates them on start. |
 
 ### Application configuration
 
@@ -191,7 +217,7 @@ services:
       LOADTEST_PROFILE: blocklists-mixed
 ```
 
-`LOADTEST_PROFILE` accepts `default`, `blocklist`, `blocklists-mixed`, `multi-instance`, `multi-instance-medium`, `allowlists`, `metrics-fleet`, `alert-sessions`, `alert-sessions-multi`, `statistics`, or `statistics-multi`. Individual `LOADTEST_*` and `CONFIG_*` variables override profile defaults. CrowdSec connection settings are ignored.
+`LOADTEST_PROFILE` accepts `default`, `blocklist`, `blocklists-mixed`, `multi-instance`, `multi-instance-medium`, `allowlists`, `metrics-fleet`, `alert-sessions`, `alert-sessions-multi`, `statistics`, `statistics-multi`, or `blocklist-placeholders`. Individual `LOADTEST_*` and `CONFIG_*` variables override profile defaults. CrowdSec connection settings are ignored.
 
 ### Database Safety
 

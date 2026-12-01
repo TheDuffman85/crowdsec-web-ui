@@ -7,6 +7,7 @@ import type {
 } from '../../shared/contracts';
 import { normalizeMachineId } from '../../shared/machine';
 import { matchesIpSearchValue } from '../../shared/search';
+import { isUnspecifiedSourceAddress } from '../../shared/source';
 import { getDateTimeKey, getTimeZoneOffsetMs, getZonedHourlyBucketKeys } from '../utils/date-time';
 import {
   addDashboardAttackLocation,
@@ -185,7 +186,8 @@ export function addDashboardAlert(
     incrementCount(accumulator.asNames, alert.asName);
   }
 
-  if (alert.ip) {
+  // Blocklist alerts carry a placeholder source, which is not an attacker.
+  if (alert.ip && !isUnspecifiedSourceAddress(alert.ip)) {
     const current = accumulator.ips.get(alert.ip) || { count: 0 };
     current.count += 1;
     current.countryCode ??= normalizeDashboardCountryCode(alert.country);
