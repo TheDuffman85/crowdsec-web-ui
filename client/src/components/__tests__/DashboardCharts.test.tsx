@@ -46,7 +46,9 @@ vi.mock('recharts', () => {
     XAxis: () => null,
     YAxis,
     CartesianGrid: () => null,
-    Tooltip: () => null,
+    Tooltip: ({ cursor }: { cursor?: unknown }) => (
+      <div data-testid="mock-tooltip" data-cursor={JSON.stringify(cursor)} />
+    ),
     Legend: () => null,
     ResponsiveContainer: Container,
   };
@@ -205,6 +207,24 @@ describe('ActivityBarChart', () => {
     expect(screen.getByTestId('mock-bar-decisions')).toHaveAttribute('data-min-point-size-zero', '0');
     expect(screen.getByTestId('mock-bar-decisions')).toHaveAttribute('data-min-point-size-positive', '2');
     expect(screen.getByTestId('mock-bar-decisions')).toHaveAttribute('data-max-bar-size', '40');
+  });
+
+  test('disables the tooltip hover cursor so no outline is drawn around the hovered bucket', () => {
+    render(
+      <ActivityBarChart
+        alertsData={series}
+        decisionsData={series}
+        unfilteredAlertsData={series}
+        unfilteredDecisionsData={series}
+        granularity="day"
+        setGranularity={vi.fn()}
+        onDateRangeSelect={vi.fn()}
+        selectedDateRange={null}
+        isSticky={false}
+      />,
+    );
+
+    expect(screen.getByTestId('mock-tooltip')).toHaveAttribute('data-cursor', 'false');
   });
 
   test('switches the activity chart axis between symlog and linear scale', async () => {
