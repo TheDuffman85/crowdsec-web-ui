@@ -701,7 +701,7 @@ export function ActivityBarChart({
                                 ticks={isSymlogScale ? symlogTicks : undefined}
                                 tickFormatter={formatCount}
                             />
-                            <Tooltip content={<CustomTooltip />} cursor={{ fill: 'transparent' }} />
+                            <Tooltip content={<CustomTooltip />} cursor={false} />
                             <Legend verticalAlign="top" height={36} />
                             <Bar
                                 isAnimationActive={false}
