@@ -10,8 +10,8 @@ Contributor setup, build metadata, verification, and implementation notes for Cr
 
 | Tool | Version |
 | --- | --- |
-| Node.js | `24.22.3` (LTS) |
-| pnpm | `12.21.0` |
+| Node.js | `24.23.0` (LTS) |
+| pnpm | `12.25.1` |
 | CrowdSec | A reachable LAPI for normal development |
 
 ### Install dependencies
