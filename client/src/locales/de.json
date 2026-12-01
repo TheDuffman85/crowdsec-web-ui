@@ -245,6 +245,7 @@
   "server.notifications.alertSpike.title": "{ruleName}: Alarmspitze erkannt",
   "server.notifications.alertThreshold.message": "{count} Alarme wurden in den letzten {minutes} Minuten gefunden und überschreiten den Schwellenwert von {threshold}.",
   "server.notifications.alertThreshold.title": "{ruleName}: Schwellenwert überschritten",
+  "server.notifications.newEvent.aggregateSource": "Sammelalarm",
   "server.notifications.newEvent.alertMessage": "Alarm Nr. {id} • Szenario: {scenario} • Quelle: {source} • Ziel: {target} • Erstellt: {createdAt} • Meldung: {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}: neuer Alarm",
   "server.notifications.newEvent.decisionMessage": "Entscheidung Nr. {id} • Typ: {type} • Wert: {value} • Szenario: {scenario} • Ziel: {target} • Erstellt: {createdAt} • Läuft ab: {stopAt}",

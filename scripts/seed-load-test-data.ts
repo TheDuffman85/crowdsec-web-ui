@@ -7,13 +7,22 @@ import { installTimestampedConsole } from '../server/logging';
 import {
   DEFAULT_LOAD_TEST_BLOCKLIST_DECISIONS,
   getLoadTestDecisionIdsForAlertLayout,
+  getLoadTestPlaceholderAlert,
+  isLoadTestPlaceholderAlert,
   isLoadTestListOrigin,
   LOAD_TEST_ALERT_SOURCE_IP_BASE,
   normalizeLoadTestBlocklistDecisionCounts,
   withoutLoadTestListAlertAddress,
 } from './load-test-shape';
 import { DEFAULT_STATISTICS_SETTINGS } from '../shared/statistics';
-import { removeStatisticsDatabase, seedStatisticsArchive, statisticsAlertShape, type StatisticsAlertShape } from './load-test-statistics';
+import {
+  measureLegacyPlaceholderMigration,
+  removeStatisticsDatabase,
+  seedStatisticsArchive,
+  simulateLegacyPlaceholderArchive,
+  statisticsAlertShape,
+  type StatisticsAlertShape,
+} from './load-test-statistics';
 import { createLoadTestRuntimeConfig, LOAD_TEST_MULTI_INSTANCE_IDS } from './load-test-config';
 
 const DEFAULT_ALERTS = 300_000;
@@ -44,11 +53,15 @@ interface LoadTestConfig {
   alertSourceIps: number;
   alertBurstSize: number;
   alertIpSeed: number;
+  /** Fraction of regular alerts posted by a blocklist importer with a 0.0.0.0 or :: source. */
+  placeholderAlertRatio: number;
   lookbackMs: number;
   /** Shapes alerts for the Statistics page and builds archive history before the cache window. */
   statistics: boolean;
   statisticsHistoryDays: number;
   statisticsDailyAlerts: number;
+  /** Rewrites archived placeholder cells like older versions stored them, so the server migrates them on start. */
+  statisticsLegacyPlaceholders: boolean;
   sqliteWalEnabled: boolean;
   sqliteIncrementalVacuumEnabled: boolean;
   sqliteJournalSizeLimitBytes: number;
@@ -75,6 +88,8 @@ interface AlertTemplate {
   isBlocklist: boolean;
   blocklistDecisionCount: number;
   isExpiredDecisionAlert: boolean;
+  /** The unspecified source address of a blocklist importer alert. */
+  placeholderSource?: string;
   /** Statistics profile only. */
   statisticsShape?: StatisticsAlertShape;
 }
@@ -219,10 +234,12 @@ function readConfig(): LoadTestConfig {
     alertBurstSize: Math.min(parseIntegerEnv('LOADTEST_ALERT_BURST_SIZE', 0), regularAlertCapacity),
     // Instances keep this seed, so one attacker can reach several of them.
     alertIpSeed: parseIntegerEnv('LOADTEST_SEED', DEFAULT_SEED),
+    placeholderAlertRatio: parseRatioEnv('LOADTEST_PLACEHOLDER_ALERT_RATIO', 0),
     lookbackMs: parseLookbackToMs(process.env.CONFIG_CROWDSEC_SYNC_LOOKBACK || '30d'),
     statistics: parseBooleanEnv(process.env.LOADTEST_STATISTICS, false),
     statisticsHistoryDays: Math.min(3650, parseIntegerEnv('LOADTEST_STATISTICS_HISTORY_DAYS', DEFAULT_STATISTICS_SETTINGS.retentionDays)),
     statisticsDailyAlerts: parseIntegerEnv('LOADTEST_STATISTICS_DAILY_ALERTS', 0),
+    statisticsLegacyPlaceholders: parseBooleanEnv(process.env.LOADTEST_STATISTICS_LEGACY_PLACEHOLDERS, false),
     sqliteWalEnabled: parseBooleanEnv(process.env.CONFIG_STORAGE_WAL_ENABLED, true),
     sqliteIncrementalVacuumEnabled: parseBooleanEnv(
       process.env.CONFIG_STORAGE_INCREMENTAL_VACUUM_ENABLED,
@@ -306,6 +323,33 @@ function buildAlertTemplate(id: number, config: LoadTestConfig, nowMs: number): 
     && config.expiredAlerts > 0
     && id >= expiredAlertStart
     && id <= decisionBearingAlertEnd;
+  const burstEnd = config.blocklistDecisionCounts.length + config.alertBurstSize;
+  if (!isBlocklist && id > burstEnd && isLoadTestPlaceholderAlert(id, config.seed, config.placeholderAlertRatio)) {
+    const placeholder = getLoadTestPlaceholderAlert(id, config.seed);
+    return {
+      id,
+      createdAt,
+      scenario: placeholder.scenario,
+      reason: 'Blocklist import',
+      ip: placeholder.address,
+      country: '',
+      city: '',
+      region: '',
+      asName: '',
+      asNumber: 0,
+      target: '',
+      machine: placeholder.machine,
+      origin: placeholder.origin,
+      latitude: 0,
+      longitude: 0,
+      simulated: false,
+      eventsCount: 1,
+      isBlocklist,
+      blocklistDecisionCount,
+      isExpiredDecisionAlert,
+      placeholderSource: placeholder.address,
+    };
+  }
   const statisticsShape = config.statistics && !isBlocklist
     ? statisticsAlertShape(id, Date.parse(createdAt), nowMs, config.seed, config.alertIpSeed)
     : undefined;
@@ -376,7 +420,9 @@ function buildDecisionTemplate(
     && regularDecisionOrdinal <= config.expiringSoonDecisions;
   const active = expiringSoon || (!alert.isExpiredDecisionAlert && fraction(id, config.seed, 59) < config.activeDecisionRatio);
   const duplicate = fraction(id, config.seed, 61) < config.duplicateValueRatio;
-  const simulated = alert.simulated || fraction(id, config.seed, 67) < config.simulationRatio;
+  const simulated = alert.placeholderSource
+    ? false
+    : alert.simulated || fraction(id, config.seed, 67) < config.simulationRatio;
   const hours = alert.isExpiredDecisionAlert
     ? 1 + Math.floor(fraction(id, config.seed, 71) * 72)
     : 1 + Math.floor(fraction(id, config.seed, 71) * 168);
@@ -389,12 +435,13 @@ function buildDecisionTemplate(
     alertId: alert.id,
     createdAt: alert.createdAt,
     stopAt,
-    value: alert.isBlocklist
+    // Blocklist decisions carry the listed IPs, not the alert's source.
+    value: alert.isBlocklist || alert.placeholderSource
       ? ipFor(20_000_000 + id, config.seed)
       : duplicate
         ? duplicateIpFor(id, config.seed)
         : alert.ip,
-    type: alert.statisticsShape?.decisionType ?? (fraction(id, config.seed, 73) < 0.08 ? 'captcha' : 'ban'),
+    type: alert.statisticsShape?.decisionType ?? (alert.placeholderSource || fraction(id, config.seed, 73) >= 0.08 ? 'ban' : 'captcha'),
     origin: alert.origin,
     scenario: alert.scenario,
     machine: alert.machine,
@@ -449,8 +496,29 @@ function buildEmbeddedDecisions(alert: AlertTemplate, config: LoadTestConfig, no
   return decisions;
 }
 
+function buildPlaceholderAlertRecord(alert: AlertTemplate, decisions: ReturnType<typeof buildEmbeddedDecisions>) {
+  return {
+    id: alert.id,
+    uuid: `loadtest-alert-${alert.id}`,
+    created_at: alert.createdAt,
+    scenario: alert.scenario,
+    reason: alert.reason,
+    message: `${decisions.length} IPs imported by ${alert.scenario}`,
+    machine_id: alert.machine,
+    machine_alias: alert.machine,
+    events_count: decisions.length,
+    events: [],
+    decisions,
+    target: alert.target,
+    simulated: alert.simulated,
+    // Importers send only the placeholder: no scope-specific value, no enrichment.
+    source: { scope: 'Ip', value: alert.placeholderSource, ip: alert.placeholderSource },
+  };
+}
+
 function buildAlertRecord(alert: AlertTemplate, config: LoadTestConfig, nowMs: number) {
   const decisions = buildEmbeddedDecisions(alert, config, nowMs);
+  if (alert.placeholderSource) return buildPlaceholderAlertRecord(alert, decisions);
   const listOrigin = isLoadTestListOrigin(alert.origin);
   const source = withoutLoadTestListAlertAddress({
     scope: listOrigin ? `lists:load-test-blocklist-${alert.id}` : 'ip',
@@ -540,6 +608,9 @@ console.log(`Blocklist decision sizes: ${config.blocklistDecisionCounts.length >
 console.log(`Alerts without decisions: ${config.emptyAlerts.toLocaleString('en-US')}`);
 console.log(`Alerts with expired decisions: ${config.expiredAlerts.toLocaleString('en-US')}`);
 console.log(`Decisions expiring 5-15 minutes after seed: ${config.expiringSoonDecisions.toLocaleString('en-US')}`);
+if (config.placeholderAlertRatio > 0) {
+  console.log(`Blocklist importer alerts with a placeholder source: about ${Math.round(config.placeholderAlertRatio * 100)}% of regular alerts`);
+}
 console.log(`Seed: ${config.seed}`);
 if (config.alerts === 0 && config.decisions > 0) {
   console.log('Warning: LOADTEST_DECISIONS requires alerts in CrowdSec alert payloads; no decisions will be generated when LOADTEST_ALERTS=0.');
@@ -643,10 +714,22 @@ if (config.statistics) {
     const archive = seedStatisticsArchive({
       dbDir: config.dbDir, instanceId: instanceIds[index], seed: instanceSeed.config.seed, sourceSeed: instanceSeed.config.alertIpSeed, nowMs,
       historyDays: config.statisticsHistoryDays, cacheStartMs, dailyAlerts: dailyAlertsFor(instanceSeed.config), retentionDays,
+      placeholderAlertRatio: config.placeholderAlertRatio,
       log: (message) => console.log(`${instanceSeed.name} ${message}`),
     });
     console.log(`${instanceSeed.name} statistics archive: ${archive.alerts.toLocaleString('en-US')} alerts and ${archive.decisions.toLocaleString('en-US')} decisions in ${formatElapsed(Date.now() - archiveStartedAt)}.`);
+    if (archive.placeholderAlerts > 0) {
+      console.log(`${instanceSeed.name} statistics archive: ${archive.placeholderAlerts.toLocaleString('en-US')} blocklist importer alerts with a placeholder source.`);
+    }
   });
+  if (config.statisticsLegacyPlaceholders) {
+    const legacy = simulateLegacyPlaceholderArchive(config.dbDir);
+    console.log(`Statistics archive: stored ${legacy.cells.toLocaleString('en-US')} daily and ${legacy.hours.toLocaleString('en-US')} hourly placeholder cells under 0.0.0.0 like older versions; the server clears them once on start.`);
+    // Timed on a copy, so the server still runs the migration itself.
+    const migration = measureLegacyPlaceholderMigration(config.dbDir);
+    console.log(`Statistics archive: placeholder migration of a copy took ${formatElapsed(migration.elapsedMs)} (${migration.remaining} placeholder cells left).`);
+    if (migration.remaining > 0) throw new Error('The placeholder migration left 0.0.0.0 cells in the statistics archive.');
+  }
 }
 database.close();
 

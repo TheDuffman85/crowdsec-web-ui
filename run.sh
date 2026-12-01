@@ -114,6 +114,8 @@ LOADTEST_ENV_NAMES=(
     LOADTEST_STATISTICS
     LOADTEST_STATISTICS_HISTORY_DAYS
     LOADTEST_STATISTICS_DAILY_ALERTS
+    LOADTEST_STATISTICS_LEGACY_PLACEHOLDERS
+    LOADTEST_PLACEHOLDER_ALERT_RATIO
     CONFIG_UI_TIME_FORMAT
     CONFIG_AUTH_ENABLED
     CONFIG_AUTH_SESSION_SECRET
@@ -194,9 +196,12 @@ configure_loadtest_profile() {
         statistics-multi)
             profile_file="$LOADTEST_PROFILE_DIR/statistics-multi.sh"
             ;;
+        blocklist-placeholders)
+            profile_file="$LOADTEST_PROFILE_DIR/blocklist-placeholders.sh"
+            ;;
         *)
             log "Error: unknown load-test profile '$LOADTEST_PROFILE'."
-            log "Available profiles: default, blocklist, blocklists-mixed, multi-instance, multi-instance-medium, allowlists, metrics-fleet, alert-sessions, alert-sessions-multi, statistics, statistics-multi"
+            log "Available profiles: default, blocklist, blocklists-mixed, multi-instance, multi-instance-medium, allowlists, metrics-fleet, alert-sessions, alert-sessions-multi, statistics, statistics-multi, blocklist-placeholders"
             exit 1
             ;;
     esac
@@ -270,6 +275,8 @@ export_loadtest_config() {
     export LOADTEST_STATISTICS
     export LOADTEST_STATISTICS_HISTORY_DAYS
     export LOADTEST_STATISTICS_DAILY_ALERTS
+    export LOADTEST_STATISTICS_LEGACY_PLACEHOLDERS
+    export LOADTEST_PLACEHOLDER_ALERT_RATIO
     export CONFIG_CROWDSEC_SYNC_REFRESH_INTERVAL
     export CONFIG_CROWDSEC_SYNC_IDLE_REFRESH_INTERVAL
     export CONFIG_CROWDSEC_SYNC_IDLE_THRESHOLD

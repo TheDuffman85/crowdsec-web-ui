@@ -54,6 +54,19 @@ const decisions: StatsDecision[] = [
 ];
 
 describe('stats helpers', () => {
+  test('leaves blocklist placeholder sources out of the top IPs', () => {
+    const placeholders: StatsAlert[] = ['0.0.0.0', '0.0.0.0', '::'].map((ip) => ({
+      created_at: new Date(now).toISOString(),
+      scenario: 'blocklist-import',
+      source: { ip, value: ip },
+    }));
+
+    expect(getTopIPs([...placeholders, ...alerts], 5)).toEqual([
+      { label: '1.2.3.4', count: 2 },
+      { label: '5.6.7.8', count: 1 },
+    ]);
+  });
+
   test('filters and summarizes top entities', () => {
     expect(filterLastNDays([...alerts, { created_at: undefined }], 7)).toHaveLength(3);
     expect(getTopIPs(alerts, 1)).toEqual([{ label: '1.2.3.4', count: 2 }]);

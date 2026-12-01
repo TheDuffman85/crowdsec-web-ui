@@ -247,6 +247,7 @@
   "server.notifications.alertSpike.title": "{ruleName} : pic d'alertes détecté",
   "server.notifications.alertThreshold.message": "{count} alertes ont correspondu dans les {minutes} dernières minutes, dépassant le seuil de {threshold}.",
   "server.notifications.alertThreshold.title": "{ruleName} : seuil dépassé",
+  "server.notifications.newEvent.aggregateSource": "Agrégé",
   "server.notifications.newEvent.alertMessage": "Alerte n° {id} • Scénario : {scenario} • Source : {source} • Cible : {target} • Créée : {createdAt} • Message : {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName} : nouvelle alerte",
   "server.notifications.newEvent.decisionMessage": "Décision n° {id} • Type : {type} • Valeur : {value} • Scénario : {scenario} • Cible : {target} • Créée : {createdAt} • Expire : {stopAt}",

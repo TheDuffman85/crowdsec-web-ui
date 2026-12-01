@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { normalizeMachineId } from '../shared/machine';
+import { UNSPECIFIED_SOURCE_ADDRESS_LIST, isUnspecifiedSourceAddress } from '../shared/source';
 import {
   STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, STATISTICS_HOURLY_DAYS, addStatisticsDays, statisticsAddressRange, statisticsCutoff,
   statisticsDay, statisticsDayStart,
@@ -182,6 +183,18 @@ export class StatisticsStore {
         scenario, country, asn, network, type, origin, count, events, first_at, last_at, target FROM cells WHERE kind = 'issued' AND ip != '' AND type NOT IN ('', 'ban')`);
       this.db.prepare('INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)').run('allRemediations', '1');
     })();
+    // Older versions archived blocklist placeholder sources (0.0.0.0) as an IP.
+    // Keys are kept: every query sums cells, so a later cell with the same
+    // dimensions under a new key adds up correctly.
+    if (!this.metadata('placeholderSources')) this.db.transaction(() => {
+      if (!fresh) {
+        const placeholders = UNSPECIFIED_SOURCE_ADDRESS_LIST.map(() => '?').join(', ');
+        for (const table of ['cells', 'hours']) {
+          this.db.prepare(`UPDATE ${table} SET ip = '' WHERE ip IN (${placeholders})`).run(...UNSPECIFIED_SOURCE_ADDRESS_LIST);
+        }
+      }
+      this.db.prepare('INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)').run('placeholderSources', '1');
+    })();
   }
 
   /**
@@ -301,7 +314,10 @@ export class StatisticsStore {
             scenario: parent.scenario, country: parent.country, asn: parent.asn, network: parent.network, target: parent.target,
             alertAt: this.dayStart(parent.day), alertSimulated: parent.simulated });
         }
-        const ip = canonicalStatisticsSource(o.ip);
+        // Blocklist alerts carry a placeholder source (0.0.0.0), which is no
+        // attacker; their cells are kept without an IP.
+        const source = canonicalStatisticsSource(o.ip);
+        const ip = isUnspecifiedSourceAddress(source) ? '' : source;
         const machineId = normalizeMachineId(o.machineId) || normalizeMachineId(o.machineName) || '';
         const machine = machineId ? JSON.stringify([o.instance, machineId]) : '';
         const add = (kind: string, at: string) => {
@@ -526,9 +542,13 @@ export class StatisticsStore {
     if (f.target) { scope.push('target = ?'); scopeParams.push(f.target); }
     // Remediations belong to the mode of the alert that caused them.
     const remediationFilter = f.simulation === 'all' ? '' : ` AND alert_simulated = ${f.simulation === 'simulated' ? 1 : 0}`;
+    // Remediations count attacks from a known source. Blocklist imports have
+    // none (or a 0.0.0.0 placeholder, archived without an IP); they appear
+    // under decisions by origin instead. Every total and breakdown uses this.
+    const isRemediation = `(kind = 'ban' AND ip != ''${remediationFilter})`;
     const days = Math.round((Date.parse(f.to) - Date.parse(f.from)) / 86_400_000) + 1;
     return {
-      cutoff, start, scoped: scope.join(' AND '), scopeParams, remediationFilter, isRemediation: `kind = 'ban'${remediationFilter}`,
+      cutoff, start, scoped: scope.join(' AND '), scopeParams, isRemediation,
       // One lower bound only: with a second one (the retention cutoff) SQLite
       // may start the index range at the cutoff and scan the whole archive.
       where: `day BETWEEN ? AND ? AND ${scope.join(' AND ')}`, params: [start, f.to, ...scopeParams] as unknown[],
@@ -539,7 +559,7 @@ export class StatisticsStore {
   }
 
   private read(f: StatisticsFilters, retentionDays: number, instances: string[], now: number, freshnessMs: number, manualScenarios: Record<string, string[]>): StoredStatistics {
-    const { cutoff, start, scoped, scopeParams, remediationFilter, isRemediation, where, params, ipWhere, ipParams, previousFrom, previousTo } = this.scopeOf(f, retentionDays, instances, now);
+    const { cutoff, start, scoped, scopeParams, isRemediation, where, params, ipWhere, ipParams, previousFrom, previousTo } = this.scopeOf(f, retentionDays, instances, now);
     const day = (at: string | number) => this.day(at);
     const all = (sql: string, args: unknown[] = params): any[] => this.db.prepare(sql).all(...args);
     const get = (sql: string, args: unknown[] = params): any => this.db.prepare(sql).get(...args);
@@ -723,7 +743,7 @@ export class StatisticsStore {
     if (compare) {
       const counts = { alerts: 0, remediations: 0, decisions: 0 };
       for (const row of all(`SELECT kind, instance, machine, MAX(machine_name) AS label, scenario, SUM(count) AS n FROM cells
-        WHERE kind IN ('alert', 'ban', 'issued') AND (kind != 'ban' OR (${isRemediation} AND ip != '')) AND ${where} GROUP BY kind, instance, machine, scenario`, previousParams)) {
+        WHERE kind IN ('alert', 'ban', 'issued') AND (kind != 'ban' OR ${isRemediation}) AND ${where} GROUP BY kind, instance, machine, scenario`, previousParams)) {
         const n = Number(row.n);
         if (row.kind === 'ban') { counts.remediations += n; continue; }
         if (row.kind === 'issued') { counts.decisions += n; continue; }
@@ -792,9 +812,7 @@ export class StatisticsStore {
     for (const row of scenarios) row.remediationTypes = scenarioTypes.get(row.label) || [];
 
     // Remediations by decision type (ban, captcha, ...); their sum is the total.
-    // They count attacks from a known source; blocklist imports have none and
-    // appear under decisions by origin instead.
-    const remediationTypes = all(`SELECT type AS label, SUM(count) AS count FROM cells WHERE kind = 'ban' AND ip != '' AND ${where}${remediationFilter}
+    const remediationTypes = all(`SELECT type AS label, SUM(count) AS count FROM cells WHERE ${isRemediation} AND ${where}
       GROUP BY type ORDER BY count DESC, label`).map((row) => ({ label: row.label as string, count: Number(row.count) }));
 
     const relevant = spans.filter((span) => scopes.includes(span.instance));

@@ -245,6 +245,7 @@
   "server.notifications.alertSpike.title": "{ruleName}: تم اكتشاف ارتفاع في التنبيهات",
   "server.notifications.alertThreshold.message": "طابقت {count} تنبيهات خلال آخر {minutes} دقائق، متجاوزة الحد {threshold}.",
   "server.notifications.alertThreshold.title": "{ruleName}: تم تجاوز الحد",
+  "server.notifications.newEvent.aggregateSource": "مجمّع",
   "server.notifications.newEvent.alertMessage": "التنبيه رقم {id} • السيناريو: {scenario} • المصدر: {source} • الهدف: {target} • وقت الإنشاء: {createdAt} • الرسالة: {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}: تنبيه جديد",
   "server.notifications.newEvent.decisionMessage": "القرار رقم {id} • النوع: {type} • القيمة: {value} • السيناريو: {scenario} • الهدف: {target} • وقت الإنشاء: {createdAt} • انتهاء الصلاحية: {stopAt}",

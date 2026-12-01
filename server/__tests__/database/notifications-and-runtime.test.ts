@@ -325,4 +325,13 @@ describe('CrowdsecDatabase notifications and runtime', () => {
     expect(environment).toContain('LOADTEST_STATISTICS=true');
     expect(environment).toContain('LOADTEST_STATISTICS_DAILY_ALERTS=200');
   });
+
+  test('load-test Docker entrypoint accepts the blocklist placeholder profile', () => {
+    const { environment } = runLoadTestEntrypoint({ LOADTEST_PROFILE: 'blocklist-placeholders' });
+    expect(environment).toContain('LOADTEST_PROFILE=blocklist-placeholders');
+    expect(environment).toContain('LOADTEST_PLACEHOLDER_ALERT_RATIO=0.3');
+    expect(environment).toContain('LOADTEST_STATISTICS=true');
+    expect(environment).toContain('LOADTEST_STATISTICS_LEGACY_PLACEHOLDERS=true');
+    expect(environment).toContain('LOADTEST_SEED=1337');
+  });
 });

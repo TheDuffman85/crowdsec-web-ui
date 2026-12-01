@@ -193,3 +193,54 @@ export function* getLoadTestDecisionIdsForAlert(
     blocklistDecisionCounts: [blocklistDecisionCount],
   });
 }
+
+/**
+ * Third-party blocklist importers post one alert per batch whose source is an
+ * unspecified address (0.0.0.0 or ::) and carry the real IPs only on its
+ * decisions. These scenarios follow the names such importers use.
+ */
+export const LOAD_TEST_PLACEHOLDER_SCENARIOS = [
+  'external/blocklist (AbuseIPDB)',
+  'external/blocklist (IPsum)',
+  'external/blocklist (Spamhaus DROP)',
+  'external/blocklist (FireHOL level1)',
+] as const;
+export const LOAD_TEST_PLACEHOLDER_MACHINE = 'blocklist-importer';
+export const LOAD_TEST_PLACEHOLDER_ORIGIN = 'cscli-import';
+/** Share of placeholder alerts that use the IPv6 placeholder `::`. */
+const LOAD_TEST_IPV6_PLACEHOLDER_RATIO = 0.1;
+
+function placeholderFraction(alertId: number, seed: number, salt: number): number {
+  let hash = Math.imul((Math.floor(alertId) + Math.imul(salt, 1_000_003)) ^ Math.floor(seed), 0x45d9f3b);
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x45d9f3b);
+  hash ^= hash >>> 16;
+  return (hash >>> 0) / 0x1_0000_0000;
+}
+
+/** Whether alert `alertId` is a blocklist importer batch with a placeholder source. */
+export function isLoadTestPlaceholderAlert(alertId: number, seed: number, ratio: number): boolean {
+  return ratio > 0 && placeholderFraction(alertId, seed, 151) < ratio;
+}
+
+export interface LoadTestPlaceholderAlert {
+  /** The unspecified address the importer sends as the alert source. */
+  address: '0.0.0.0' | '::';
+  scenario: (typeof LOAD_TEST_PLACEHOLDER_SCENARIOS)[number];
+  machine: string;
+  origin: string;
+}
+
+export function getLoadTestPlaceholderAlert(alertId: number, seed: number): LoadTestPlaceholderAlert {
+  const scenarioIndex = Math.floor(placeholderFraction(alertId, seed, 157) * LOAD_TEST_PLACEHOLDER_SCENARIOS.length);
+  return {
+    address: placeholderFraction(alertId, seed, 163) < LOAD_TEST_IPV6_PLACEHOLDER_RATIO ? '::' : '0.0.0.0',
+    scenario: LOAD_TEST_PLACEHOLDER_SCENARIOS[scenarioIndex],
+    machine: LOAD_TEST_PLACEHOLDER_MACHINE,
+    origin: LOAD_TEST_PLACEHOLDER_ORIGIN,
+  };
+}
+
+export function isLoadTestPlaceholderScenario(scenario: string | null | undefined): boolean {
+  return (LOAD_TEST_PLACEHOLDER_SCENARIOS as readonly string[]).includes(scenario || '');
+}

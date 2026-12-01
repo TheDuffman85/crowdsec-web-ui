@@ -21,6 +21,7 @@
     "loadtest:server": "tsx scripts/load-test-server.ts",
     "loadtest:benchmark:statistics": "tsx scripts/benchmark-statistics.ts",
     "loadtest:benchmark:multi": "node scripts/benchmark-multi-instance.mjs",
+    "loadtest:benchmark:placeholders": "node scripts/benchmark-placeholder-sources.mjs",
     "loadtest:build-client": "vite build",
     "geocoder:data": "node scripts/download-geonames-data.mjs",
     "install-all": "pnpm install",

@@ -3,15 +3,20 @@ import {
   getLoadTestBatchCreatedAtEnd,
   getLoadTestHeadSyncEnd,
   getLoadTestDecisionIdsForAlert,
+  getLoadTestPlaceholderAlert,
   getLoadTestDecisionIdsForAlertLayout,
   getLoadTestRefreshDecisionCount,
   getLoadTestSourceAlertIdForDecision,
   getLoadTestSourceAlertIdForDecisionLayout,
   isLoadTestListOrigin,
+  isLoadTestPlaceholderAlert,
+  isLoadTestPlaceholderScenario,
+  LOAD_TEST_PLACEHOLDER_SCENARIOS,
   normalizeLoadTestBlocklistDecisionCount,
   normalizeLoadTestBlocklistDecisionCounts,
   withoutLoadTestListAlertAddress,
 } from '../../../scripts/load-test-shape';
+import { isUnspecifiedSourceAddress } from '../../../shared/source';
 
 describe('load-test dataset shape', () => {
   test('omits parent-alert addresses for CAPI and lists origins', () => {
@@ -106,5 +111,21 @@ describe('load-test dataset shape', () => {
     )).toEqual([10_414, 12_829, 14_713]);
     expect(getLoadTestRefreshDecisionCount(31, 1337, 0, 0)).toBe(0);
     expect(getLoadTestRefreshDecisionCount(31, 1337, 25_000, 1_000)).toBe(0);
+  });
+
+  test('marks a deterministic share of alerts as blocklist importer batches with placeholder sources', () => {
+    const ids = Array.from({ length: 10_000 }, (_, index) => index + 1);
+    const placeholders = ids.filter((id) => isLoadTestPlaceholderAlert(id, 1337, 0.3));
+    expect(placeholders.length).toBeGreaterThan(2_800);
+    expect(placeholders.length).toBeLessThan(3_200);
+    expect(ids.filter((id) => isLoadTestPlaceholderAlert(id, 1337, 0.3))).toEqual(placeholders);
+    expect(ids.some((id) => isLoadTestPlaceholderAlert(id, 1337, 0))).toBe(false);
+
+    const shapes = placeholders.map((id) => getLoadTestPlaceholderAlert(id, 1337));
+    expect(shapes.every((shape) => isUnspecifiedSourceAddress(shape.address))).toBe(true);
+    expect(new Set(shapes.map((shape) => shape.address))).toEqual(new Set(['0.0.0.0', '::']));
+    expect(new Set(shapes.map((shape) => shape.scenario))).toEqual(new Set(LOAD_TEST_PLACEHOLDER_SCENARIOS));
+    expect(shapes.every((shape) => isLoadTestPlaceholderScenario(shape.scenario))).toBe(true);
+    expect(isLoadTestPlaceholderScenario('crowdsecurity/blocklist-import')).toBe(false);
   });
 });

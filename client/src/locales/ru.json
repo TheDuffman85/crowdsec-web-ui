@@ -245,6 +245,7 @@
   "server.notifications.alertSpike.title": "{ruleName}: обнаружен всплеск оповещений",
   "server.notifications.alertThreshold.message": "{count} оповещений совпали за последние {minutes} минут, превысив порог {threshold}.",
   "server.notifications.alertThreshold.title": "{ruleName}: порог превышен",
+  "server.notifications.newEvent.aggregateSource": "Сводный",
   "server.notifications.newEvent.alertMessage": "Алерт № {id} • Сценарий: {scenario} • Источник: {source} • Цель: {target} • Создан: {createdAt} • Сообщение: {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}: новый алерт",
   "server.notifications.newEvent.decisionMessage": "Решение № {id} • Тип: {type} • Значение: {value} • Сценарий: {scenario} • Цель: {target} • Создано: {createdAt} • Истекает: {stopAt}",

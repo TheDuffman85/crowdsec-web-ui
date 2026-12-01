@@ -420,6 +420,49 @@ describe('createApp dashboard API', () => {
     }
   });
 
+  test('keeps blocklist placeholder sources out of top IPs and IP facets', async () => {
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    seedAlert(database, sampleAlert({ id: 901, uuid: 'dashboard-attacker' }));
+    for (const [index, value] of ['192.0.2.10', '192.0.2.11'].entries()) {
+      seedAlert(database, sampleAlert({
+        id: 910 + index,
+        uuid: `dashboard-blocklist-${index}`,
+        scenario: 'lists:firehol_level1',
+        source: { ip: '0.0.0.0', value: '0.0.0.0', scope: 'ip' },
+        decisions: [{ id: 9100 + index, type: 'ban', value, origin: 'lists', stop_at: new Date(Date.now() + 3_600_000).toISOString(), simulated: false }],
+      }));
+    }
+
+    try {
+      const dashboard = await (await controller.fetch(new Request(
+        'http://localhost/crowdsec/api/dashboard/stats',
+      ))).json() as DashboardStatsResponse;
+      expect(dashboard.filteredTotals.alerts).toBe(3);
+      expect(dashboard.topIPs.map((item) => item.label)).toEqual(['1.2.3.4']);
+
+      const facets = await (await controller.fetch(new Request(
+        'http://localhost/crowdsec/api/alerts/facets?field=ip',
+      ))).json() as { values: Array<{ value: string; count: number }> };
+      expect(facets.values).toEqual(expect.arrayContaining([
+        expect.objectContaining({ value: '1.2.3.4', count: 1 }),
+        expect.objectContaining({ value: '', count: 2 }),
+      ]));
+      expect(facets.values.some((item) => item.value === '0.0.0.0')).toBe(false);
+
+      const listTotal = async (query: string) => ((await (await controller.fetch(new Request(
+        `http://localhost/crowdsec/api/alerts?${new URLSearchParams({ q: query, page: '1', page_size: '10' })}`,
+      ))).json()) as PaginatedResponse<SlimAlert>).pagination.total;
+      expect(await listTotal('ip:""')).toBe(2);
+      expect(await listTotal('ip:0.0.0.0')).toBe(2);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('matches filtered list totals and promotes a matching duplicate decision', async () => {
     const createdAt = new Date().toISOString();
     const source = { ip: '192.0.2.80', value: '192.0.2.80', cn: 'DE', as_name: 'Example AS' };

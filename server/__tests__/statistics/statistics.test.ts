@@ -484,6 +484,39 @@ describe('long-term statistics capture and aggregation', () => {
     expect(reopen().totals.remediations).toBe(0);
   });
 
+  it('archives blocklist placeholder sources without an IP and clears them from an older archive once', () => {
+    const f = fixture(); configureStatisticsCapture(f.source.db, true);
+    f.alert(1); f.decision(1, 1);
+    f.alert(3, { scenario: 'lists:firehol_level1', source: { ip: '0.0.0.0', scope: 'ip' } });
+    f.decision(2, 3, { origin: 'lists', value: '198.51.100.9' });
+    f.decision(3, 3, { origin: 'lists', value: '198.51.100.10' });
+    f.consolidate();
+    const current = f.query();
+    expect(current.attackers.map((row) => row.value)).toEqual(['1.2.3.4']);
+    expect(current.totals).toMatchObject({ alerts: 2, remediations: 1, decisions: 3 });
+    // Breakdowns count the same remediations as the total.
+    expect(current.remediationTypes).toEqual([{ label: 'ban', count: 1 }]);
+    expect(current.machines).toEqual([expect.objectContaining({ value: '["default","machine-1"]', remediations: 1, remediationTypes: [{ label: 'ban', count: 1 }] })]);
+    expect(current.scenarios).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'ssh', remediations: 1, remediatedIPs: 1, remediationTypes: [{ label: 'ban', count: 1 }] }),
+      expect.objectContaining({ label: 'lists:firehol_level1', remediations: 0, remediatedIPs: 0, remediationTypes: [] }),
+    ]));
+    expect((f.store.db.prepare("SELECT COUNT(*) AS n FROM cells WHERE ip = '0.0.0.0'").get() as { n: number }).n).toBe(0);
+
+    // Older versions archived the placeholder as the source IP.
+    f.store.db.exec("UPDATE cells SET ip = '0.0.0.0' WHERE ip = ''; UPDATE hours SET ip = '0.0.0.0' WHERE ip = ''; DELETE FROM metadata WHERE key = 'placeholderSources'");
+    expect(f.query().attackers.map((row) => row.value)).toEqual(['0.0.0.0', '1.2.3.4']);
+    const reopen = () => {
+      const store = new StatisticsStore(f.store.db.name);
+      cleanups.push(() => store.close());
+      return store.query({ from: '2026-01-01', to: '2026-01-31', instance: 'all', simulation: 'all', limit: 10 }, 365, ['default'], Date.parse(f.context.now));
+    };
+    const migrated = reopen();
+    expect(migrated.attackers.map((row) => row.value)).toEqual(['1.2.3.4']);
+    expect(migrated.totals).toEqual(current.totals);
+    expect((f.store.db.prepare("SELECT COUNT(*) AS n FROM hours WHERE ip = '0.0.0.0'").get() as { n: number }).n).toBe(0);
+  });
+
   it('reorganizes an archive of the first layout by date and keeps linking decisions to its alerts', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'statistics-layout-'));
     const file = path.join(dir, 'statistics.db');

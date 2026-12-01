@@ -254,6 +254,28 @@ describe('notification per-record incidents', () => {
     database.close();
   });
 
+  test('new alert messages name blocklist placeholder sources as aggregates', async () => {
+    const { database, service } = createService();
+    await service.createRule({
+      name: 'New alerts',
+      type: 'new-alert-decision',
+      enabled: true,
+      severity: 'info',
+      channel_ids: [],
+      config: { window_minutes: 5, event_type: 'alert', filters: {} },
+    });
+    insertAlert(database, createAlert(20, '2026-03-28T11:59:00.000Z', { source: { ip: '0.0.0.0' } }));
+
+    await service.evaluateRules(new Date('2026-03-28T12:00:00.000Z'));
+
+    const [notification] = service.listNotifications().data;
+    expect(notification.message).toContain('Source: Aggregate');
+    expect(notification.message).not.toContain('0.0.0.0');
+    expect(notification.metadata).toMatchObject({ source: '0.0.0.0' });
+
+    database.close();
+  });
+
   test('new alert or decision rules notify once per matching record with event details', async () => {
     const { database, service } = createService();
     await service.createRule({

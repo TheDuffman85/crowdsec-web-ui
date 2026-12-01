@@ -247,6 +247,7 @@
   "server.notifications.alertSpike.title": "{ruleName}: alert spike detected",
   "server.notifications.alertThreshold.message": "{count} alerts matched in the last {minutes} minutes, crossing the threshold of {threshold}.",
   "server.notifications.alertThreshold.title": "{ruleName}: threshold exceeded",
+  "server.notifications.newEvent.aggregateSource": "Aggregate",
   "server.notifications.newEvent.alertMessage": "Alert #{id} • Scenario: {scenario} • Source: {source} • Target: {target} • Created: {createdAt} • Message: {description}",
   "server.notifications.newEvent.alertTitle": "{ruleName}: new alert",
   "server.notifications.newEvent.decisionMessage": "Decision #{id} • Type: {type} • Value: {value} • Scenario: {scenario} • Target: {target} • Created: {createdAt} • Expires: {stopAt}",
