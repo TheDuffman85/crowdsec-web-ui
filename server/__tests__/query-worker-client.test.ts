@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -44,6 +44,20 @@ describe('DatabaseQueryWorker', () => {
 
     worker.close();
     database.close();
+  });
+
+  test('stops an idle process and starts another for the next query', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-query-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    new CrowdsecDatabase({ cachePath: dbPath }).close();
+    const worker = new DatabaseQueryWorker({ dbPath, maxWorkers: 1, idleTimeoutMs: 20 });
+    workers.push(worker);
+    const processes = (worker as unknown as { workers: Set<unknown> }).workers;
+
+    await expect(worker.get('SELECT 1 AS value')).resolves.toEqual({ value: 1 });
+    await vi.waitFor(() => expect(processes.size).toBe(0), { timeout: 5_000 });
+    await expect(worker.get('SELECT 2 AS value')).resolves.toEqual({ value: 2 });
   });
 
   test('distinguishes queue starvation from query execution timeouts', async () => {
