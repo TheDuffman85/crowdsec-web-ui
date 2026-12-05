@@ -7,6 +7,7 @@ import {
   createAttackLocationResolver,
   hasGeoNamesAttackLocationData,
 } from '../../attack-location-geocoder';
+import type { GeoNamesIndex, NearbyPlace } from '../../geonames-index';
 
 const berlinLocation: DashboardAttackLocationDatum = {
   latitude: 52.52,
@@ -16,18 +17,26 @@ const berlinLocation: DashboardAttackLocationDatum = {
   simulatedCount: 1,
 };
 
-function createClient(results: Array<Array<Record<string, unknown>>>, onInit?: () => void) {
+function createPlace(overrides: Partial<NearbyPlace>): NearbyPlace {
   return {
-    init: vi.fn((_options, callback: () => void) => {
-      onInit?.();
-      callback();
-    }),
-    lookUp: vi.fn((_points, _maxResults, callback) => callback(null, results)),
+    latitude: 52.52,
+    longitude: 13.405,
+    name: 'Berlin',
+    region: 'State of Berlin',
+    countryCode: 'DE',
+    featureCode: 'PPLC',
+    distanceKm: 0.4,
+    ...overrides,
   };
 }
 
+function createLoader(places: NearbyPlace[]) {
+  const findNearby = vi.fn<GeoNamesIndex['findNearby']>(() => places);
+  return { findNearby, loadIndex: vi.fn(async (): Promise<GeoNamesIndex> => ({ findNearby })) };
+}
+
 describe('attack location geocoder', () => {
-  test('promotes dated files before initialization and reuses stable snapshots after restart', async () => {
+  test('promotes dated files before loading and reuses stable snapshots after restart', async () => {
     const dumpDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'crowdsec-geonames-'));
     const citiesDirectory = path.join(dumpDirectory, 'cities5000');
     const admin1Directory = path.join(dumpDirectory, 'admin1_codes');
@@ -35,102 +44,31 @@ describe('attack location geocoder', () => {
     try {
       fs.mkdirSync(citiesDirectory);
       fs.mkdirSync(admin1Directory);
-      fs.writeFileSync(path.join(citiesDirectory, 'cities5000_2026-07-15.txt'), 'cities');
-      fs.writeFileSync(path.join(admin1Directory, 'admin1CodesASCII_2026-07-15.txt'), 'regions');
+      fs.writeFileSync(
+        path.join(citiesDirectory, 'cities5000_2026-07-15.txt'),
+        ['2950159', 'Berlin', 'Berlin', '', '52.52437', '13.41053', 'P', 'PPLC', 'DE', '', '16'].join('\t') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(admin1Directory, 'admin1CodesASCII_2026-07-15.txt'),
+        ['DE.16', 'State of Berlin', 'State of Berlin', '2950157'].join('\t') + '\n',
+      );
+      const resolved = [{ ...berlinLocation, city: 'Berlin', region: 'State of Berlin', countryCode: 'DE' }];
 
       expect(hasGeoNamesAttackLocationData(dumpDirectory)).toBe(false);
-      const datedClient = createClient([], () => {
-        expect(fs.existsSync(path.join(citiesDirectory, 'cities5000.txt'))).toBe(true);
-        expect(fs.existsSync(path.join(admin1Directory, 'admin1CodesASCII.txt'))).toBe(true);
-        expect(fs.existsSync(path.join(citiesDirectory, 'cities5000_2026-07-15.txt'))).toBe(false);
-        expect(fs.existsSync(path.join(admin1Directory, 'admin1CodesASCII_2026-07-15.txt'))).toBe(false);
-      });
-      const datedResolver = createAttackLocationResolver({
-        dumpDirectory,
-        client: datedClient,
-      });
-      await expect(datedResolver.resolve([berlinLocation])).resolves.toEqual([berlinLocation]);
+      await expect(createAttackLocationResolver({ dumpDirectory }).resolve([berlinLocation])).resolves.toEqual(resolved);
       expect(hasGeoNamesAttackLocationData(dumpDirectory)).toBe(true);
-      expect(datedClient.init).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(path.join(citiesDirectory, 'cities5000_2026-07-15.txt'))).toBe(false);
       expect(fs.existsSync(path.join(admin1Directory, 'admin1CodesASCII_2026-07-15.txt'))).toBe(false);
-      expect(fs.existsSync(path.join(citiesDirectory, 'cities5000.txt'))).toBe(true);
-      expect(fs.existsSync(path.join(admin1Directory, 'admin1CodesASCII.txt'))).toBe(true);
 
-      const restartedClient = createClient([]);
-      const restartedResolver = createAttackLocationResolver({
-        dumpDirectory,
-        client: restartedClient,
-      });
-      await expect(restartedResolver.resolve([berlinLocation])).resolves.toEqual([berlinLocation]);
-      expect(restartedClient.init).toHaveBeenCalledTimes(1);
-      expect(fs.existsSync(path.join(citiesDirectory, 'cities5000.txt'))).toBe(true);
-      expect(fs.existsSync(path.join(admin1Directory, 'admin1CodesASCII.txt'))).toBe(true);
+      await expect(createAttackLocationResolver({ dumpDirectory }).resolve([berlinLocation])).resolves.toEqual(resolved);
     } finally {
       fs.rmSync(dumpDirectory, { recursive: true, force: true });
     }
   });
 
-  test('resolves a nearby city, admin region, and country from cities5000', async () => {
-    const client = createClient([[
-      {
-        name: 'Berlin',
-        admin1Code: { name: 'Berlin' },
-        countryCode: 'de',
-        distance: 0.4,
-      },
-    ]]);
-    const resolver = createAttackLocationResolver({
-      dumpDirectory: '/geonames',
-      client,
-      dataAvailable: () => true,
-    });
-
-    await expect(resolver.resolve([berlinLocation])).resolves.toEqual([{
-      ...berlinLocation,
-      city: 'Berlin',
-      region: 'Berlin',
-      countryCode: 'DE',
-    }]);
-    expect(client.init).toHaveBeenCalledWith({
-      dumpDirectory: '/geonames',
-      citiesFileOverride: 'cities5000',
-      load: {
-        admin1: true,
-        admin2: false,
-        admin3And4: false,
-        alternateNames: false,
-      },
-    }, expect.any(Function));
-    expect(client.lookUp).toHaveBeenCalledWith(
-      [{ latitude: 52.52, longitude: 13.405 }],
-      10,
-      expect.any(Function),
-    );
-  });
-
-  test('prefers a city over a nearer neighborhood record', async () => {
-    const client = createClient([[
-      {
-        name: 'Mitte',
-        featureCode: 'PPLX',
-        admin1Code: { name: 'State of Berlin' },
-        countryCode: 'DE',
-        distance: 0.01,
-      },
-      {
-        name: 'Berlin',
-        featureCode: 'PPLC',
-        admin1Code: { name: 'State of Berlin' },
-        countryCode: 'DE',
-        distance: 0.61,
-      },
-    ]]);
-    const resolver = createAttackLocationResolver({
-      dumpDirectory: '/geonames',
-      client,
-      dataAvailable: () => true,
-    });
+  test('resolves a nearby city, admin region, and country', async () => {
+    const { findNearby, loadIndex } = createLoader([createPlace({ countryCode: 'de' })]);
+    const resolver = createAttackLocationResolver({ dumpDirectory: '/geonames', loadIndex, dataAvailable: () => true });
 
     await expect(resolver.resolve([berlinLocation])).resolves.toEqual([{
       ...berlinLocation,
@@ -138,87 +76,77 @@ describe('attack location geocoder', () => {
       region: 'State of Berlin',
       countryCode: 'DE',
     }]);
+    await resolver.resolve([berlinLocation]);
+    expect(loadIndex).toHaveBeenCalledExactlyOnceWith('/geonames');
+    expect(findNearby).toHaveBeenCalledWith(52.52, 13.405, 100, 10);
   });
 
-  test('does not attach a misleading city beyond the distance limit', async () => {
-    const client = createClient([[
-      {
-        name: 'Remote City',
-        admin1Code: { name: 'Remote Region' },
-        countryCode: 'AU',
-        distance: 100.01,
-      },
-    ]]);
-    const resolver = createAttackLocationResolver({
-      dumpDirectory: '/geonames',
-      client,
-      dataAvailable: () => true,
-    });
+  test('prefers a city over a nearer neighborhood record', async () => {
+    const { loadIndex } = createLoader([
+      createPlace({ name: 'Mitte', featureCode: 'PPLX', distanceKm: 0.01 }),
+      createPlace({ distanceKm: 0.61 }),
+    ]);
+    const resolver = createAttackLocationResolver({ dumpDirectory: '/geonames', loadIndex, dataAvailable: () => true });
+
+    await expect(resolver.resolve([berlinLocation])).resolves.toEqual([expect.objectContaining({ city: 'Berlin' })]);
+  });
+
+  test('keeps coordinates only when no place is close enough', async () => {
+    const { loadIndex } = createLoader([]);
+    const resolver = createAttackLocationResolver({ dumpDirectory: '/geonames', loadIndex, dataAvailable: () => true });
 
     await expect(resolver.resolve([berlinLocation])).resolves.toEqual([berlinLocation]);
   });
 
   test('falls back to coordinates and warns once when local data is unavailable', async () => {
-    const client = createClient([]);
+    const { loadIndex } = createLoader([]);
     const warn = vi.fn();
     const resolver = createAttackLocationResolver({
       dumpDirectory: '/missing-geonames',
-      client,
+      loadIndex,
       dataAvailable: () => false,
       warn,
     });
 
     await expect(resolver.resolve([berlinLocation])).resolves.toEqual([berlinLocation]);
     await expect(resolver.resolve([berlinLocation])).resolves.toEqual([berlinLocation]);
-    expect(client.init).not.toHaveBeenCalled();
-    expect(client.lookUp).not.toHaveBeenCalled();
+    expect(loadIndex).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('coordinates only'));
   });
 
-  test('falls back to coordinates when lookup fails', async () => {
+  test('falls back to coordinates when loading fails', async () => {
     const warn = vi.fn();
-    const client = {
-      init: vi.fn((_options, callback: () => void) => callback()),
-      lookUp: vi.fn((_points, _maxResults, callback) => callback(new Error('lookup failed'))),
-    };
     const resolver = createAttackLocationResolver({
       dumpDirectory: '/geonames',
-      client,
+      loadIndex: async () => { throw new Error('load failed'); },
       dataAvailable: () => true,
       warn,
     });
 
     await expect(resolver.resolve([berlinLocation])).resolves.toEqual([berlinLocation]);
-    expect(warn).toHaveBeenCalledWith('GeoNames attack-location lookup failed: lookup failed');
+    expect(warn).toHaveBeenCalledWith('GeoNames attack-location lookup failed: load failed');
   });
 });
 
-test.each(['initialization', 'lookup'] as const)('bounds stalled geocoder %s and accepts later successful lookups', async (stage) => {
+test('bounds a stalled load and uses it once it finishes', async () => {
   vi.useFakeTimers();
-  let finishInit!: () => void;
-  let finishLookup!: (error: Error | null, results: never[]) => void;
-  const client = {
-    init: vi.fn((_options, callback: () => void) => { finishInit = callback; if (stage === 'lookup') callback(); }),
-    lookUp: vi.fn((_points, _limit, callback) => { finishLookup = callback; }),
-  };
+  const { findNearby } = createLoader([createPlace({ region: undefined })]);
+  let finishLoad!: (index: GeoNamesIndex) => void;
+  const loadIndex = vi.fn(() => new Promise<GeoNamesIndex>((resolve) => { finishLoad = resolve; }));
   const warn = vi.fn();
-  const resolver = createAttackLocationResolver({ dumpDirectory: '/geonames', client, dataAvailable: () => true, timeoutMs: 1000, warn });
+  const resolver = createAttackLocationResolver({ dumpDirectory: '/geonames', loadIndex, dataAvailable: () => true, timeoutMs: 1000, warn });
   try {
     const stalled = resolver.resolve([berlinLocation]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(await stalled).toEqual([berlinLocation]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('1000ms timeout'));
-    if (stage === 'initialization') {
-      // Further requests fail promptly without reinitializing a stuck singleton.
-      expect(await resolver.resolve([berlinLocation])).toEqual([berlinLocation]);
-      finishInit();
-    } else finishLookup(null, []);
-    client.lookUp.mockImplementation((_points, _limit, callback) => callback(null, [[{
-      name: 'Berlin', distance: 1, countryCode: 'DE',
-    }]]));
+    // Further requests fail promptly without starting a second load.
+    expect(await resolver.resolve([berlinLocation])).toEqual([berlinLocation]);
+    finishLoad({ findNearby });
+    await vi.advanceTimersByTimeAsync(0);
     expect(await resolver.resolve([berlinLocation])).toEqual([{ ...berlinLocation, city: 'Berlin', region: undefined, countryCode: 'DE' }]);
-    expect(client.init).toHaveBeenCalledOnce();
+    expect(loadIndex).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
