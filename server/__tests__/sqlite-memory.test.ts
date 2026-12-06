@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { CrowdsecDatabase } from '../database';
-import { SQLITE_CACHE_KIB } from '../sqlite-memory';
+import { resolveTempStore, SQLITE_CACHE_KIB, sqliteMemoryPragmas } from '../sqlite-memory';
 
 const directories: string[] = [];
 
@@ -23,4 +23,11 @@ test('the cache database keeps a small page cache, is not memory-mapped and spil
   } finally {
     database.close();
   }
+});
+
+test('temporary tables stay in memory when no temporary directory is writable', () => {
+  expect(resolveTempStore({ TMPDIR: '/ro' }, () => false)).toBe('MEMORY');
+  expect(resolveTempStore({ TMPDIR: '/ro' }, (directory) => directory === '/tmp' || process.platform === 'win32')).toBe('FILE');
+  expect(sqliteMemoryPragmas('MEMORY')).toContain('temp_store = MEMORY');
+  expect(sqliteMemoryPragmas('FILE')).toContain('temp_store = FILE');
 });
