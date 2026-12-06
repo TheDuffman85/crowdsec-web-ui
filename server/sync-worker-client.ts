@@ -100,6 +100,8 @@ export class DatabaseSyncWorker {
   private readonly pending = new Map<number, PendingRequest>();
   private operationQueue: Promise<void> = Promise.resolve();
   private activeOperations = 0;
+  /** The helper defers search index and change tracking updates until `rebuildSearchIndexes` runs. */
+  private deferredIndexWindowOpen = false;
   private idleTimeout: NodeJS.Timeout | null = null;
   private readonly idleTimeoutMs: number;
   private readonly transactionContext = new AsyncLocalStorage<{ worker: Worker; active: boolean }>();
@@ -168,11 +170,18 @@ export class DatabaseSyncWorker {
   }
 
   beginDeferredSearchIndexUpdates(dropSecondaryIndexes = true, clearSearchIndexes = true): Promise<void> {
-    return this.execute({ type: 'begin-deferred-search-indexes', dropSecondaryIndexes, clearSearchIndexes });
+    this.deferredIndexWindowOpen = true;
+    return this.execute<void>({ type: 'begin-deferred-search-indexes', dropSecondaryIndexes, clearSearchIndexes })
+      .catch((error: unknown) => {
+        this.deferredIndexWindowOpen = false;
+        throw error;
+      });
   }
 
   rebuildSearchIndexes(scope?: SearchIndexRebuildScope): Promise<void> {
-    return this.execute({ type: 'rebuild-search-indexes', scope });
+    return this.execute<void>({ type: 'rebuild-search-indexes', scope }).finally(() => {
+      this.deferredIndexWindowOpen = false;
+    });
   }
 
   refreshDecisionDuplicateFlags(now: string): Promise<void> {
@@ -270,12 +279,14 @@ export class DatabaseSyncWorker {
    * once no operation or transaction has needed it for a while.
    */
   private retireWhenIdle(): void {
-    if (this.activeOperations > 0 || !this.worker || this.closed) return;
+    // The deferred-index window lives in the helper's memory until the rebuild
+    // ends it, so the helper must stay for the whole import.
+    if (this.activeOperations > 0 || this.deferredIndexWindowOpen || !this.worker || this.closed) return;
     this.clearIdleTimeout();
     const worker = this.worker;
     this.idleTimeout = setTimeout(() => {
       this.idleTimeout = null;
-      if (this.activeOperations > 0 || this.worker !== worker) return;
+      if (this.activeOperations > 0 || this.deferredIndexWindowOpen || this.worker !== worker) return;
       this.retireWorker(worker, new Error('idle'), { quiet: true });
     }, this.idleTimeoutMs);
     this.idleTimeout.unref();
@@ -368,6 +379,7 @@ export class DatabaseSyncWorker {
   private retireWorker(worker: Worker, error: Error, options: { quiet?: boolean } = {}): void {
     if (this.worker !== worker) return;
     this.worker = null;
+    this.deferredIndexWindowOpen = false;
     if (!this.closed && !options.quiet) console.warn(`Retiring database sync worker: ${error.message}`);
     const shutdown = new Promise<void>((resolve) => worker.once('exit', () => resolve()));
     this.workerShutdown = shutdown;
