@@ -47,7 +47,11 @@ class GrowableColumn<A extends Column> {
   }
 }
 
+type FieldLocation = { kind: 'number' | 'flag' | 'value'; column: number };
+
 class StoredTable<T> implements RecordTable<T> {
+  private readonly locations = new Map<string, FieldLocation>();
+
   constructor(
     readonly schema: RecordTableSchema<T>,
     readonly length: number,
@@ -55,19 +59,21 @@ class StoredTable<T> implements RecordTable<T> {
     readonly flagColumns: Uint8Array[],
     readonly valueColumns: Int32Array[],
     readonly dictionary: unknown[],
-  ) {}
+  ) {
+    schema.numbers.forEach((field, column) => this.locations.set(field, { kind: 'number', column }));
+    schema.flags.forEach((field, column) => this.locations.set(field, { kind: 'flag', column }));
+    schema.values.forEach((field, column) => this.locations.set(field, { kind: 'value', column }));
+  }
 
   get<K extends keyof T & string>(field: K, index: number): T[K] {
-    const numberIndex = this.schema.numbers.indexOf(field);
-    if (numberIndex >= 0) {
-      const value = this.numberColumns[numberIndex][index];
+    const location = this.locations.get(field);
+    if (!location) throw new Error(`Unknown record field ${field}`);
+    if (location.kind === 'number') {
+      const value = this.numberColumns[location.column][index];
       return (Number.isNaN(value) ? undefined : value) as T[K];
     }
-    const flagIndex = this.schema.flags.indexOf(field);
-    if (flagIndex >= 0) return (this.flagColumns[flagIndex][index] === 1) as T[K];
-    const valueIndex = this.schema.values.indexOf(field);
-    if (valueIndex < 0) throw new Error(`Unknown record field ${field}`);
-    const id = this.valueColumns[valueIndex][index];
+    if (location.kind === 'flag') return (this.flagColumns[location.column][index] === 1) as T[K];
+    const id = this.valueColumns[location.column][index];
     return (id === MISSING ? undefined : this.dictionary[id]) as T[K];
   }
 
