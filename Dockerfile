@@ -157,7 +157,7 @@ ENV NODE_ENV=production
 ENV HEALTHCHECK_PORT_FILE=/tmp/crowdsec-web-ui.port
 # glibc keeps freed memory in per-thread arenas and only returns large blocks
 # lazily. Fewer arenas and a lower mmap threshold hand memory back to the OS
-# after query bursts; this lowered peak and idle memory by about 16%.
+# after query bursts. Only applies to the glibc based image.
 ENV MALLOC_ARENA_MAX=2 \
     MALLOC_TRIM_THRESHOLD_=131072 \
     MALLOC_MMAP_THRESHOLD_=131072
