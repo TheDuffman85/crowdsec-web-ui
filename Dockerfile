@@ -1,13 +1,22 @@
 # Dockerfile (Multi-stage)
 
 # ==========================================
-# Stage 0: Node + pnpm
+# Stage 0: Node base with Debian security updates
 # ==========================================
-FROM node:24.23.0-trixie-slim AS node-pnpm
+# The upstream node image can lag behind trixie-security, so pending Debian
+# updates are applied here for every stage that builds on it.
+FROM node:24.23.0-trixie-slim AS node-base
 
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+
+# ==========================================
+# Stage 0b: Node + pnpm (build tooling only)
+# ==========================================
+FROM node-base AS node-pnpm
 
 RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-factor 2 \
@@ -71,7 +80,16 @@ RUN pnpm exec vite build \
 # ==========================================
 # Stage 2: Shared runner
 # ==========================================
-FROM node-pnpm AS runner
+# The app runs with plain node, so the runner starts from node-base instead of
+# node-pnpm, and the package managers bundled with the node image (npm, npx,
+# corepack, yarn) are removed. Their vendored dependencies (tar, glob,
+# minimatch, ...) are a recurring source of fixable CVEs in image scans.
+FROM node-base AS runner
+
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+        /opt/yarn-v* \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+        /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 WORKDIR /app
 
@@ -92,9 +110,9 @@ ENV VITE_VERSION=$VITE_VERSION
 ENV DOCKER_IMAGE_REF=$DOCKER_IMAGE_REF
 ENV NODE_ENV=production
 
-# Install gosu (for entrypoint) and apply security updates
-RUN apt-get update && apt-get upgrade -y && apt-get install -y \
-    gosu \
+# Install gosu (for entrypoint); security updates are applied in node-base
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy backend dependencies from builder
@@ -104,7 +122,7 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/geonames ./geonames
 
-# Copy runtime files for the existing pnpm start contract
+# Copy runtime files (package.json provides "type": "module" for dist/)
 COPY package.json ./
 COPY pnpm-workspace.yaml ./
 COPY scripts ./scripts
