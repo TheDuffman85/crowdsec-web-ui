@@ -18,6 +18,7 @@ import type { AttackLocationResolver } from '../attack-location-geocoder';
 import type { CrowdsecDatabase } from '../database';
 import type { NormalizedAlertRow, NormalizedDecisionRow } from '../normalized-record';
 import type { DatabaseQueryWorker } from '../query-worker-client';
+import { createStringInterner, type StringInterner } from '../utils/string-interner';
 import type {
   AlertListFilters,
   DashboardAlertStatsRecord,
@@ -2171,6 +2172,7 @@ async function buildDashboardStatsIndex(
   instanceId: string,
   primaryOnly: boolean,
 ): Promise<DashboardStatsCache> {
+  const intern = createStringInterner();
   const changePosition = await getDashboardChangePosition();
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const nowIso = new Date().toISOString();
@@ -2223,26 +2225,26 @@ async function buildDashboardStatsIndex(
       alerts.push({
         internalId: row.internal_id as number,
         id: row.id as string,
-        instanceId: row.instance_id as string,
+        instanceId: intern(row.instance_id as string),
         createdAt,
         timestamp,
-        country: row.country || undefined,
-        region: row.region || undefined,
-        city: row.city || undefined,
-        scenario: row.scenario || undefined,
-        kind: row.kind || undefined,
-        asName: row.as_name || undefined,
-        ip: row.source_ip || undefined,
-        sourceValue: row.source_value || undefined,
-        sourceRange: row.source_range || undefined,
+        country: intern(row.country),
+        region: intern(row.region),
+        city: intern(row.city),
+        scenario: intern(row.scenario),
+        kind: intern(row.kind),
+        asName: intern(row.as_name),
+        ip: intern(row.source_ip),
+        sourceValue: intern(row.source_value),
+        sourceRange: intern(row.source_range),
         latitude: normalizeDashboardCoordinate(row.latitude, -90, 90),
         longitude: normalizeDashboardCoordinate(row.longitude, -180, 180),
-        target: row.target || undefined,
-        targets: readExtraStringArray(row.extra_data, 'targets', row.target),
-        machine: row.machine || undefined,
-        machineId: row.machine_id || undefined,
-        machineAlias: row.machine_alias || undefined,
-        origins: row.origins?.split(/\s+/).filter(Boolean),
+        target: intern(row.target),
+        targets: intern.list(readExtraStringArray(row.extra_data, 'targets', row.target)),
+        machine: intern(row.machine),
+        machineId: intern(row.machine_id),
+        machineAlias: intern(row.machine_alias),
+        origins: intern.list(row.origins?.split(/\s+/).filter(Boolean)),
         simulated,
       });
     }
@@ -2312,26 +2314,26 @@ async function buildDashboardStatsIndex(
       decisions.push({
         internalId: row.internal_id as string,
         id: row.upstream_id || row.rowid as number,
-        instanceId: row.instance_id as string,
+        instanceId: intern(row.instance_id as string),
         alertId: row.alert_upstream_id || undefined,
         createdAt,
         stopAt,
         timestamp,
         stopTimestamp: normalizedStopTimestamp,
-        value: row.value || undefined,
-        country: row.country || undefined,
-        region: row.region || undefined,
-        city: row.city || undefined,
-        scenario: row.scenario || undefined,
-        asName: row.as_name || undefined,
-        target: row.target || undefined,
-        targets: readExtraStringArray(extraData, 'targets', row.target),
-        type: row.type || undefined,
-        origin: row.origin || undefined,
-        machine: row.machine || undefined,
-        machineId: readExtraString(extraData, 'machine_id'),
-        machineAlias: readExtraString(extraData, 'machine_alias'),
-        duration: row.duration || undefined,
+        value: intern(row.value),
+        country: intern(row.country),
+        region: intern(row.region),
+        city: intern(row.city),
+        scenario: intern(row.scenario),
+        asName: intern(row.as_name),
+        target: intern(row.target),
+        targets: intern.list(readExtraStringArray(extraData, 'targets', row.target)),
+        type: intern(row.type),
+        origin: intern(row.origin),
+        machine: intern(row.machine),
+        machineId: intern(readExtraString(extraData, 'machine_id')),
+        machineAlias: intern(readExtraString(extraData, 'machine_alias')),
+        duration: intern(row.duration),
         isDuplicate: row.is_duplicate === 1,
         simulated,
       });
@@ -2388,6 +2390,7 @@ async function updateDashboardStatsIndex(
   instanceId: string,
   primaryOnly: boolean,
 ): Promise<DashboardStatsCache> {
+  const intern = createStringInterner();
   const position = await getDashboardChangePosition();
   if (
     stale.changeEpoch !== position.epoch
@@ -2445,7 +2448,7 @@ async function updateDashboardStatsIndex(
   for (const row of changedAlerts) {
     const internalId = String(row.changed_id);
     alerts.delete(internalId);
-    const record = dashboardAlertRecordFromRow(row, instanceId, sinceTimestamp);
+    const record = dashboardAlertRecordFromRow(row, instanceId, sinceTimestamp, intern);
     if (record) alerts.set(internalId, record);
   }
   const decisions = new Map(stale.decisions
@@ -2465,6 +2468,7 @@ async function updateDashboardStatsIndex(
       primaryOnly,
       sinceTimestamp,
       nowTimestamp,
+      intern,
     );
     if (record) decisions.set(internalId, record);
   }
@@ -2491,6 +2495,7 @@ function dashboardAlertRecordFromRow(
   row: DashboardAlertIndexRow,
   instanceId: string,
   sinceTimestamp: number,
+  intern: StringInterner,
 ): DashboardAlertStatsRecord | null {
   if (row.internal_id === null || !row.instance_id || !row.created_at || row.id === null) return null;
   const timestamp = Date.parse(row.created_at);
@@ -2505,26 +2510,26 @@ function dashboardAlertRecordFromRow(
   return {
     internalId: row.internal_id,
     id: row.id,
-    instanceId: row.instance_id,
+    instanceId: intern(row.instance_id),
     createdAt: row.created_at,
     timestamp,
-    country: row.country || undefined,
-    region: row.region || undefined,
-    city: row.city || undefined,
-    scenario: row.scenario || undefined,
-    kind: row.kind || undefined,
-    asName: row.as_name || undefined,
-    ip: row.source_ip || undefined,
-    sourceValue: row.source_value || undefined,
-    sourceRange: row.source_range || undefined,
+    country: intern(row.country),
+    region: intern(row.region),
+    city: intern(row.city),
+    scenario: intern(row.scenario),
+    kind: intern(row.kind),
+    asName: intern(row.as_name),
+    ip: intern(row.source_ip),
+    sourceValue: intern(row.source_value),
+    sourceRange: intern(row.source_range),
     latitude: normalizeDashboardCoordinate(row.latitude, -90, 90),
     longitude: normalizeDashboardCoordinate(row.longitude, -180, 180),
-    target: row.target || undefined,
-    targets: readExtraStringArray(row.extra_data, 'targets', row.target),
-    machine: row.machine || undefined,
-    machineId: row.machine_id || undefined,
-    machineAlias: row.machine_alias || undefined,
-    origins: row.origins?.split(/\s+/).filter(Boolean),
+    target: intern(row.target),
+    targets: intern.list(readExtraStringArray(row.extra_data, 'targets', row.target)),
+    machine: intern(row.machine),
+    machineId: intern(row.machine_id),
+    machineAlias: intern(row.machine_alias),
+    origins: intern.list(row.origins?.split(/\s+/).filter(Boolean)),
     simulated,
   };
 }
@@ -2535,6 +2540,7 @@ function dashboardDecisionRecordFromRow(
   primaryOnly: boolean,
   sinceTimestamp: number,
   nowTimestamp: number,
+  intern: StringInterner,
 ): DashboardDecisionStatsRecord | null {
   if (row.internal_id === null || !row.instance_id || !row.created_at) return null;
   const timestamp = Date.parse(row.created_at);
@@ -2552,26 +2558,26 @@ function dashboardDecisionRecordFromRow(
   return {
     internalId: row.internal_id,
     id: row.upstream_id || row.rowid || row.internal_id,
-    instanceId: row.instance_id,
+    instanceId: intern(row.instance_id),
     alertId: row.alert_upstream_id || undefined,
     createdAt: row.created_at,
     stopAt: row.stop_at || undefined,
     timestamp,
     stopTimestamp: normalizedStopTimestamp,
-    value: row.value || undefined,
-    country: row.country || undefined,
-    region: row.region || undefined,
-    city: row.city || undefined,
-    scenario: row.scenario || undefined,
-    asName: row.as_name || undefined,
-    target: row.target || undefined,
-    targets: readExtraStringArray(extraData, 'targets', row.target),
-    type: row.type || undefined,
-    origin: row.origin || undefined,
-    machine: row.machine || undefined,
-    machineId: readExtraString(extraData, 'machine_id'),
-    machineAlias: readExtraString(extraData, 'machine_alias'),
-    duration: row.duration || undefined,
+    value: intern(row.value),
+    country: intern(row.country),
+    region: intern(row.region),
+    city: intern(row.city),
+    scenario: intern(row.scenario),
+    asName: intern(row.as_name),
+    target: intern(row.target),
+    targets: intern.list(readExtraStringArray(extraData, 'targets', row.target)),
+    type: intern(row.type),
+    origin: intern(row.origin),
+    machine: intern(row.machine),
+    machineId: intern(readExtraString(extraData, 'machine_id')),
+    machineAlias: intern(readExtraString(extraData, 'machine_alias')),
+    duration: intern(row.duration),
     isDuplicate: row.is_duplicate === 1,
     simulated: row.simulated === 1,
   };
