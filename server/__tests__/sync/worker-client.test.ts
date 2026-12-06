@@ -39,6 +39,48 @@ describe('DatabaseSyncWorker', () => {
     database.close();
   }, 10_000);
 
+  test('exits while idle and starts a fresh helper for the next operation', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    const database = new CrowdsecDatabase({ cachePath: dbPath });
+    const worker = new DatabaseSyncWorker({ dbPath, idleTimeoutMs: 100 });
+    workers.push(worker);
+    const helper = () => (worker as unknown as { worker: unknown }).worker;
+
+    await worker.setMeta('idle-test', 'before');
+    const first = helper();
+    expect(first).not.toBeNull();
+    await expect.poll(helper, { timeout: 5_000 }).toBeNull();
+
+    await worker.setMeta('idle-test', 'after');
+    expect(helper()).not.toBeNull();
+    expect(helper()).not.toBe(first);
+    expect(database.getMeta('idle-test')?.value).toBe('after');
+    worker.close();
+    database.close();
+  }, 15_000);
+
+  test('keeps the helper while a transaction is open', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    const database = new CrowdsecDatabase({ cachePath: dbPath });
+    const worker = new DatabaseSyncWorker({ dbPath, idleTimeoutMs: 50 });
+    workers.push(worker);
+    const helper = () => (worker as unknown as { worker: unknown }).worker;
+
+    await worker.runTransaction(async () => {
+      await worker.setMeta('idle-transaction', 'value');
+      const started = helper();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(helper()).toBe(started);
+    });
+    expect(database.getMeta('idle-transaction')?.value).toBe('value');
+    worker.close();
+    database.close();
+  }, 15_000);
+
   test('serializes authentication, settings, and notification writes with alert sync', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
     tempDirs.push(dir);

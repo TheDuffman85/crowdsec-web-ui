@@ -1,7 +1,7 @@
 import type { StatisticsOutboxRow, StatisticsPendingBound } from './statistics-capture';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseWorker as Worker } from './database-worker';
-import { isWorkerReadyMessage, terminateWorker, type WorkerReadyMessage } from './worker-lifecycle';
+import { isWorkerReadyMessage, terminateWorker, WORKER_IDLE_TIMEOUT_MS, type WorkerReadyMessage } from './worker-lifecycle';
 import type {
   AlertInsertParams,
   CachedAllowlist,
@@ -125,6 +125,9 @@ export class DatabaseSyncWorker {
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private operationQueue: Promise<void> = Promise.resolve();
+  private activeOperations = 0;
+  private idleTimeout: NodeJS.Timeout | null = null;
+  private readonly idleTimeoutMs: number;
   private readonly transactionContext = new AsyncLocalStorage<{ worker: Worker; active: boolean }>();
 
   constructor(options: {
@@ -138,6 +141,7 @@ export class DatabaseSyncWorker {
      * cache size rather than with one batch of work.
      */
     maintenanceTimeoutMs?: number;
+    idleTimeoutMs?: number;
   }) {
     this.dbPath = options.dbPath;
     this.walEnabled = options.walEnabled ?? true;
@@ -145,6 +149,7 @@ export class DatabaseSyncWorker {
     this.journalSizeLimitBytes = options.journalSizeLimitBytes ?? 128 * 1024 * 1024;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maintenanceTimeoutMs = options.maintenanceTimeoutMs ?? DEFAULT_MAINTENANCE_TIMEOUT_MS;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? WORKER_IDLE_TIMEOUT_MS;
   }
 
   configureStatistics(enabled: boolean): Promise<void> {
@@ -239,6 +244,8 @@ export class DatabaseSyncWorker {
   }
 
   runExclusive<T>(operation: () => T | Promise<T>): Promise<T> {
+    this.activeOperations += 1;
+    this.clearIdleTimeout();
     const result = this.operationQueue.then(() => {
       // Main-thread writes share this queue too. They must wait until a failed
       // worker has closed its SQLite connection and released its write lock.
@@ -249,6 +256,10 @@ export class DatabaseSyncWorker {
       return this.workerShutdown ? this.workerShutdown.then(run) : run();
     });
     this.operationQueue = result.then(() => undefined, () => undefined);
+    void this.operationQueue.then(() => {
+      this.activeOperations -= 1;
+      this.retireWhenIdle();
+    });
     return result;
   }
 
@@ -291,8 +302,32 @@ export class DatabaseSyncWorker {
     });
   }
 
+  private clearIdleTimeout(): void {
+    if (this.idleTimeout) clearTimeout(this.idleTimeout);
+    this.idleTimeout = null;
+  }
+
+  /**
+   * The helper holds no state that its database does not: duplicate tracking
+   * and deletion tombstones are reloaded from committed data, exactly as after
+   * an aborted refresh. Between refreshes it only occupies memory, so it exits
+   * once no operation or transaction has needed it for a while.
+   */
+  private retireWhenIdle(): void {
+    if (this.activeOperations > 0 || !this.worker || this.closed) return;
+    this.clearIdleTimeout();
+    const worker = this.worker;
+    this.idleTimeout = setTimeout(() => {
+      this.idleTimeout = null;
+      if (this.activeOperations > 0 || this.worker !== worker) return;
+      this.retireWorker(worker, new Error('idle'), { quiet: true });
+    }, this.idleTimeoutMs);
+    this.idleTimeout.unref();
+  }
+
   close(): void {
     this.closed = true;
+    this.clearIdleTimeout();
     if (this.worker) this.retireWorker(this.worker, new Error('Database sync worker is closed'));
   }
 
@@ -413,10 +448,10 @@ export class DatabaseSyncWorker {
     }
   }
 
-  private retireWorker(worker: Worker, error: Error): void {
+  private retireWorker(worker: Worker, error: Error, options: { quiet?: boolean } = {}): void {
     if (this.worker !== worker) return;
     this.worker = null;
-    if (!this.closed) console.warn(`Retiring database sync worker: ${error.message}`);
+    if (!this.closed && !options.quiet) console.warn(`Retiring database sync worker: ${error.message}`);
     const shutdown = new Promise<void>((resolve) => worker.once('exit', () => resolve()));
     this.workerShutdown = shutdown;
     void shutdown.then(() => {
