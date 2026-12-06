@@ -61,6 +61,26 @@ describe('DatabaseSyncWorker', () => {
     database.close();
   }, 15_000);
 
+  test('keeps the helper while search index updates are deferred', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    const database = new CrowdsecDatabase({ cachePath: dbPath });
+    const worker = new DatabaseSyncWorker({ dbPath, idleTimeoutMs: 50 });
+    workers.push(worker);
+    const helper = () => (worker as unknown as { worker: unknown }).worker;
+
+    await worker.beginDeferredSearchIndexUpdates();
+    const started = helper();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(helper()).toBe(started);
+
+    await worker.rebuildSearchIndexes();
+    await expect.poll(helper, { timeout: 5_000 }).toBeNull();
+    worker.close();
+    database.close();
+  }, 15_000);
+
   test('keeps the helper while a transaction is open', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
     tempDirs.push(dir);
