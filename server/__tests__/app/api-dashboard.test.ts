@@ -782,6 +782,58 @@ describe('createApp dashboard API', () => {
     destroyTempDir();
   });
 
+  test('applies a dashboard delta of added and deleted alerts to the cached record tables', async () => {
+    const now = Date.now();
+    const alertAt = (id: number, ip: string, scenario: string) => sampleAlert({
+      id,
+      uuid: `dashboard-delta-${id}`,
+      created_at: new Date(now - id).toISOString(),
+      scenario,
+      source: { ...sampleAlert().source, ip, value: ip },
+      decisions: [],
+    });
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    const analyticsQueryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+    const analyticsAllSpy = vi.spyOn(analyticsQueryWorker, 'all');
+    const { controller } = createController({
+      database,
+      analyticsQueryWorker,
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+      alertDetailPayload: alertAt(401, '1.1.1.1', 'crowdsecurity/ssh-bf'),
+    });
+    seedAlert(database, alertAt(401, '1.1.1.1', 'crowdsecurity/ssh-bf'));
+    seedAlert(database, alertAt(402, '2.2.2.2', 'crowdsecurity/ssh-bf'));
+
+    try {
+      const stats = async () => await (await controller.fetch(
+        new Request('http://localhost/crowdsec/api/dashboard/stats'),
+      )).json() as DashboardStatsResponse;
+      expect((await stats()).totals.alerts).toBe(2);
+      analyticsAllSpy.mockClear();
+
+      seedAlert(database, alertAt(403, '3.3.3.3', 'crowdsecurity/http-probing'));
+      const deleteResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts/401', {
+        method: 'DELETE',
+      }));
+      expect(deleteResponse.status).toBe(200);
+
+      vi.spyOn(database, 'countAlerts').mockReturnValue(100_001);
+      const updated = await stats();
+      expect(analyticsAllSpy.mock.calls.some(([, , options]) => options?.label === 'dashboard alert delta')).toBe(true);
+      expect(analyticsAllSpy.mock.calls.some(([, , options]) => options?.label === 'dashboard alert index')).toBe(false);
+      expect(updated.totals.alerts).toBe(2);
+      expect(updated.topScenarios.map((entry) => entry.label).sort()).toEqual([
+        'crowdsecurity/http-probing',
+        'crowdsecurity/ssh-bf',
+      ]);
+      expect(updated.topIPs.map((entry) => entry.label).sort()).toEqual(['2.2.2.2', '3.3.3.3']);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('dashboard scenario filters only include exact scenario matches', async () => {
     const envAccessAlert = sampleAlert({
       id: 201,
