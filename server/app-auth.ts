@@ -3,14 +3,7 @@ import { readAuthReturnTo } from '../shared/authReturnTo';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import {
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse,
-  type VerifiedAuthenticationResponse,
-  type VerifiedRegistrationResponse,
-} from '@simplewebauthn/server';
+import type { VerifiedAuthenticationResponse, VerifiedRegistrationResponse } from '@simplewebauthn/server';
 import { generateSecret, generateURI, verify } from 'otplib';
 import * as oidcClient from 'openid-client';
 import * as jose from 'jose';
@@ -588,12 +581,16 @@ function verifySessionToken(
   }
 }
 
+/** Passkey support is only needed once someone uses a passkey, so it is loaded on demand. */
+const loadWebAuthn = () => import('@simplewebauthn/server');
+
 async function createRegistrationOptions(
   user: SessionData,
   database: CrowdsecDatabase,
   rpID: string,
 ) {
   const existingCredentials = database.listWebAuthnCredentialsByUser(user.userId);
+  const { generateRegistrationOptions } = await loadWebAuthn();
   return generateRegistrationOptions({
     rpName: getAppName(database),
     rpID,
@@ -614,6 +611,7 @@ async function verifyRegistration(
   expectedOrigin: string,
   rpID: string,
 ): Promise<VerifiedRegistrationResponse> {
+  const { verifyRegistrationResponse } = await loadWebAuthn();
   return verifyRegistrationResponse({
     response: credential as Parameters<typeof verifyRegistrationResponse>[0]['response'],
     expectedChallenge,
@@ -631,6 +629,7 @@ async function createAuthenticationOptions(database: CrowdsecDatabase, username:
     }
   }
 
+  const { generateAuthenticationOptions } = await loadWebAuthn();
   return generateAuthenticationOptions({
     rpID,
     allowCredentials: credentials.length > 0
@@ -651,6 +650,7 @@ async function verifyAuthentication(
     signCount: number;
   },
 ): Promise<VerifiedAuthenticationResponse> {
+  const { verifyAuthenticationResponse } = await loadWebAuthn();
   return verifyAuthenticationResponse({
     response: credential as Parameters<typeof verifyAuthenticationResponse>[0]['response'],
     expectedChallenge,
