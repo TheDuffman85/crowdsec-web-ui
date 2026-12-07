@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -18,7 +19,11 @@ import { fetchFacet } from '../lib/api';
 import { getBrowserTimeZone, useDateTime } from '../lib/dateTime';
 import { useI18n } from '../lib/i18n';
 import {
+    compileAlertSearch,
+    compileDecisionSearch,
     getSearchFacetSelection,
+    removeSearchField,
+    serializeSearchNode,
     type SearchDateRange,
     type SearchFacetSelection,
     type SearchNode,
@@ -867,18 +872,19 @@ function FacetGroup({
     const [debouncedSearch, setDebouncedSearch] = useState('');
     const [retryKey, setRetryKey] = useState(0);
     const [pagination, setPagination] = useState({ baseKey: '', offset: 0 });
-    const [result, setResult] = useState<{
-        baseKey: string;
-        requestKey: string;
-        values: FacetValue[];
-        hasMore: boolean;
-        error: boolean;
-    }>({
+    const [result, setResult] = useState<FacetResult>({
         baseKey: '',
+        refreshKey: '',
         requestKey: '',
         values: [],
         hasMore: false,
         error: false,
+        reloading: false,
+        nextOffset: 0,
+    });
+    const resultRef = useRef(result);
+    useLayoutEffect(() => {
+        resultRef.current = result;
     });
     const requestGenerationRef = useRef(0);
     const numberFormatter = useMemo(() => new Intl.NumberFormat(language), [language]);
@@ -886,11 +892,31 @@ function FacetGroup({
         () => debouncedSearch ? getSearchValues?.(definition.field, debouncedSearch) || [] : [],
         [debouncedSearch, definition.field, getSearchValues],
     );
-    const filterKey = JSON.stringify(filters);
+    // The server ignores a facet's own selection when listing its values, so
+    // toggling one of them must not reset the values loaded through "Show more".
+    const scopeKey = useMemo(
+        () => getFacetScopeKey(page, definition.field, filters),
+        [definition.field, filters, page],
+    );
+    const filtersRef = useRef(filters);
+    useLayoutEffect(() => {
+        filtersRef.current = filters;
+    });
+    // The server lists a facet's selected values first. "Show more" asks with the
+    // filters that loaded the first page, so a selection changed since then
+    // keeps that order and no value is skipped or repeated across pages.
+    const firstPageFiltersRef = useRef<{ baseKey: string; filters: Record<string, string> } | null>(null);
     const searchValuesKey = JSON.stringify(searchValues);
-    const requestBaseKey = `${filterKey}\u0000${debouncedSearch}\u0000${searchValuesKey}\u0000${String(refreshKey)}`;
-    const offset = pagination.baseKey === requestBaseKey ? pagination.offset : 0;
-    const requestKey = `${requestBaseKey}\u0000${offset}\u0000${retryKey}`;
+    // A data refresh is not part of this key: it reloads the values already shown
+    // instead of collapsing a list expanded through "Show more".
+    const requestBaseKey = `${scopeKey}\u0000${debouncedSearch}\u0000${searchValuesKey}`;
+    const refreshValue = String(refreshKey);
+    // A later page only continues the list it was asked for. Once another scope
+    // replaced that list, returning to the scope starts again from the first page.
+    const offset = pagination.baseKey === requestBaseKey && result.baseKey === requestBaseKey
+        ? pagination.offset
+        : 0;
+    const requestKey = `${requestBaseKey}\u0000${refreshValue}\u0000${offset}\u0000${retryKey}`;
     // Keep the last successful values visible while a changed filter waits for the
     // primary list and its replacement facet request to settle. Clearing here
     // makes every checkbox interaction flash an empty/loading state.
@@ -898,7 +924,18 @@ function FacetGroup({
     const hasMore = result.baseKey === requestBaseKey && result.hasMore;
     const error = result.requestKey === requestKey && result.error;
     const applicable = definition.applicable !== false;
-    const loading = open && enabled && applicable && result.requestKey !== requestKey;
+    const active = open && enabled && applicable;
+    // Reopening a facet reloads the values it shows, so counts that depend on the
+    // current time are up to date. Marking that here, while rendering, keeps
+    // "Show more" hidden until the reload has finished.
+    const [wasActive, setWasActive] = useState(active);
+    if (active !== wasActive) {
+        setWasActive(active);
+        if (active && result.baseKey === requestBaseKey && result.requestKey === requestKey) {
+            setResult((current) => ({ ...current, reloading: true, error: false }));
+        }
+    }
+    const loading = active && (result.requestKey !== requestKey || (result.reloading && !result.error));
     const selection = getSelection?.(
         definition.field,
         getSearchFacetSelection(searchAst, definition.field),
@@ -911,26 +948,100 @@ function FacetGroup({
     }, [search]);
 
     useEffect(() => {
-        if (!open || !enabled || !applicable) return;
-        const controller = new AbortController();
+        if (!active) return;
+        // Every run makes earlier responses stale, including runs that fetch
+        // nothing: a response for another scope must not replace this one.
         const generation = ++requestGenerationRef.current;
+        const shown = resultRef.current;
+        // A reload already loaded this request and moved the pagination to match.
+        if (shown.requestKey === requestKey && !shown.error && !shown.reloading) return;
+        const controller = new AbortController();
 
-        void fetchFacet(page, definition.field, filters, {
+        if (
+            shown.baseKey === requestBaseKey
+            && (shown.refreshKey !== refreshValue || shown.reloading)
+        ) {
+            // A data refresh, or reopening the facet, reloads as many values as the
+            // list shows, so values loaded through "Show more" stay visible and
+            // counts that depend on the current time are up to date. It asks with
+            // the filters that loaded the first page, so values selected since
+            // then keep their place instead of moving to the top.
+            const firstPage = firstPageFiltersRef.current;
+            const requestFilters = firstPage?.baseKey === requestBaseKey
+                ? firstPage.filters
+                : filtersRef.current;
+            void reloadFacetValues(
+                page,
+                definition.field,
+                requestFilters,
+                debouncedSearch,
+                searchValues,
+                Math.max(FACET_FIRST_PAGE_LIMIT, shown.values.length),
+                controller.signal,
+            ).then((reloaded) => {
+                if (controller.signal.aborted || generation !== requestGenerationRef.current) return;
+                firstPageFiltersRef.current = { baseKey: requestBaseKey, filters: requestFilters };
+                // The last batch's offset stands for the list: "Show more" then asks
+                // for a larger offset, and stays a different request. The result
+                // carries the matching request key, so it is not fetched again.
+                const lastOffset = reloaded.lastOffset;
+                const nextRequestKey = `${requestBaseKey}\u0000${refreshValue}\u0000${lastOffset}\u0000${retryKey}`;
+                setPagination({ baseKey: requestBaseKey, offset: lastOffset });
+                setResult({
+                    baseKey: requestBaseKey,
+                    refreshKey: refreshValue,
+                    requestKey: nextRequestKey,
+                    values: reloaded.values,
+                    hasMore: reloaded.hasMore,
+                    error: false,
+                    reloading: false,
+                    nextOffset: reloaded.nextOffset,
+                });
+            }).catch((requestError) => {
+                if (controller.signal.aborted) return;
+                console.error(`Failed to load ${definition.field} facet`, requestError);
+                if (generation === requestGenerationRef.current) {
+                    setResult((current) => ({
+                        ...current,
+                        requestKey,
+                        hasMore: false,
+                        error: true,
+                        reloading: true,
+                    }));
+                }
+            });
+            return () => controller.abort();
+        }
+
+        const firstPage = firstPageFiltersRef.current;
+        const requestFilters = offset > 0 && firstPage?.baseKey === requestBaseKey
+            ? firstPage.filters
+            : filtersRef.current;
+
+        void fetchFacet(page, definition.field, requestFilters, {
             search: debouncedSearch,
             searchValues,
             offset,
-            limit: offset === 0 ? 10 : 25,
+            limit: offset === 0 ? FACET_FIRST_PAGE_LIMIT : FACET_NEXT_PAGE_LIMIT,
             signal: controller.signal,
         }).then((response) => {
-            if (generation !== requestGenerationRef.current) return;
+            if (controller.signal.aborted || generation !== requestGenerationRef.current) return;
+            if (offset === 0) {
+                firstPageFiltersRef.current = { baseKey: requestBaseKey, filters: requestFilters };
+                // A new first page collapses the list, so an earlier "Show more" is not resumed.
+                setPagination((current) => (current.offset === 0 ? current : { baseKey: '', offset: 0 }));
+            }
             setResult((current) => ({
                 baseKey: requestBaseKey,
+                refreshKey: refreshValue,
                 requestKey,
                 values: offset === 0 || current.baseKey !== requestBaseKey
                     ? response.values
                     : mergeFacetValues(current.values, response.values),
-                hasMore: response.has_more,
+                hasMore: response.has_more && response.values.length > 0,
                 error: false,
+                reloading: false,
+                nextOffset: offset + response.values.length,
             }));
         }).catch((requestError) => {
             if (controller.signal.aborted) return;
@@ -938,25 +1049,25 @@ function FacetGroup({
             if (generation === requestGenerationRef.current) {
                 setResult((current) => ({
                     baseKey: requestBaseKey,
+                    refreshKey: refreshValue,
                     requestKey,
                     values: current.values,
                     hasMore: false,
                     error: true,
+                    reloading: false,
+                    nextOffset: current.nextOffset,
                 }));
             }
         });
 
         return () => controller.abort();
     }, [
+        active,
         debouncedSearch,
         definition.field,
-        enabled,
-        applicable,
-        filterKey,
-        filters,
         offset,
-        open,
         page,
+        refreshValue,
         requestBaseKey,
         requestKey,
         retryKey,
@@ -1134,7 +1245,7 @@ function FacetGroup({
                             type="button"
                             onClick={() => setPagination({
                                 baseKey: requestBaseKey,
-                                offset: values.length,
+                                offset: result.nextOffset,
                             })}
                             className="min-h-11 w-full rounded-md px-2 text-left text-sm font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
                         >
@@ -1179,6 +1290,88 @@ function ActiveFilterControls({
             </button>
         </div>
     );
+}
+
+// Request parameters the server drops when it lists a facet's own values
+// (withoutAlertFacetFilter / withoutDecisionFacetFilter and the status facet).
+const FACET_OWN_FILTER_PARAMS: Partial<Record<FacetField, string[]>> = {
+    instance: ['instance'],
+    country: ['country'],
+    scenario: ['scenario'],
+    as: ['as'],
+    ip: ['ip'],
+    target: ['target'],
+    alert: ['alert_id'],
+    status: ['include_expired'],
+};
+
+/** Filters as the server scopes a facet: without the facet's own selection. */
+function getFacetScopeKey(
+    page: 'alerts' | 'decisions',
+    field: FacetField,
+    filters: Record<string, string>,
+): string {
+    const scoped = { ...filters };
+    for (const key of FACET_OWN_FILTER_PARAMS[field] ?? []) delete scoped[key];
+    if (scoped.q) {
+        const compile = page === 'alerts' ? compileAlertSearch : compileDecisionSearch;
+        const compiled = compile(scoped.q, { machineEnabled: true, originEnabled: true });
+        if (compiled.ok) scoped.q = serializeSearchNode(removeSearchField(compiled.ast, field));
+    }
+    // A query that held only this facet's selection prunes to "": the same scope as no query.
+    if (!scoped.q?.trim()) delete scoped.q;
+    return JSON.stringify(scoped);
+}
+
+// The server returns at most 50 values per facet request.
+const FACET_FIRST_PAGE_LIMIT = 10;
+const FACET_NEXT_PAGE_LIMIT = 25;
+const FACET_RELOAD_LIMIT = 50;
+
+interface FacetResult {
+    baseKey: string;
+    refreshKey: string;
+    requestKey: string;
+    values: FacetValue[];
+    hasMore: boolean;
+    error: boolean;
+    // The values shown wait for a reload; it stays set when the reload fails,
+    // so "Retry" reloads them instead of fetching only the first page.
+    reloading: boolean;
+    // The server offset after the rows loaded so far. Values that moved between
+    // batches show up twice and are merged, so this can exceed values.length.
+    nextOffset: number;
+}
+
+async function reloadFacetValues(
+    page: 'alerts' | 'decisions',
+    field: FacetField,
+    filters: Record<string, string>,
+    search: string,
+    searchValues: string[],
+    count: number,
+    signal: AbortSignal,
+): Promise<{ values: FacetValue[]; hasMore: boolean; lastOffset: number; nextOffset: number }> {
+    let values: FacetValue[] = [];
+    let hasMore = true;
+    let lastOffset = 0;
+    let nextOffset = 0;
+    // Batches follow the server's rows, not the merged values: a value that moved
+    // between batches appears twice, and another batch makes up for it.
+    while (hasMore && values.length < count) {
+        lastOffset = nextOffset;
+        const response = await fetchFacet(page, field, filters, {
+            search,
+            searchValues,
+            offset: nextOffset,
+            limit: Math.min(FACET_RELOAD_LIMIT, count - values.length),
+            signal,
+        });
+        values = mergeFacetValues(values, response.values);
+        nextOffset += response.values.length;
+        hasMore = response.has_more && response.values.length > 0;
+    }
+    return { values, hasMore, lastOffset, nextOffset };
 }
 
 function mergeFacetValues(current: FacetValue[], next: FacetValue[]): FacetValue[] {

@@ -559,7 +559,17 @@ describe('createApp deletion workflows', () => {
   });
 
   test('cleanup by IP expires decisions before deleting their alerts', async () => {
-    const { controller, database, lapiClient, fetchCalls } = createController();
+    const { controller, database, lapiClient, fetchCalls } = createController({
+      fetchResolver: (url, init) => {
+        // Decision 10 of alert 1 is expired by ID first, so expiring by value only finds the standalone decision 90.
+        if (url.includes('/v1/decisions?') && init?.method === 'DELETE') {
+          const linkedExpired = fetchCalls.some((call) => call.url.endsWith('/v1/decisions/10') && call.method === 'DELETE');
+          return Response.json({ nbDeleted: linkedExpired ? '1' : '2' });
+        }
+        if (url.includes('/v1/alerts?') && new URL(url).searchParams.get('value') === '1.2.3.4') return Response.json([sampleAlert()]);
+        return undefined;
+      },
+    });
     seedAlert(database, sampleAlert());
     seedAlert(database, sampleSimulatedAlert());
     database.insertDecision({
@@ -607,11 +617,14 @@ describe('createApp deletion workflows', () => {
     await vi.waitFor(() => {
       expect(fetchCalls.some((call) => call.url.endsWith('/v1/alerts/1') && call.method === 'DELETE')).toBe(true);
     });
-    const decisionDeleteIndexes = fetchCalls.flatMap((call, index) => /\/v1\/decisions\/(10|90)$/.test(call.url) && call.method === 'DELETE' ? [index] : []);
+    const valueDeleteIndex = fetchCalls.findIndex((call) => call.url.endsWith('/v1/decisions?value=1.2.3.4') && call.method === 'DELETE');
     const alertDeleteIndex = fetchCalls.findIndex((call) => call.url.endsWith('/v1/alerts/1') && call.method === 'DELETE');
-    expect(decisionDeleteIndexes).toHaveLength(2);
     const linkedDecisionDeleteIndex = fetchCalls.findIndex((call) => call.url.endsWith('/v1/decisions/10') && call.method === 'DELETE');
+    // The alert's own decision is expired once, by the request, before its alert and before the others by value.
+    expect(fetchCalls.filter((call) => call.url.endsWith('/v1/decisions/10') && call.method === 'DELETE')).toHaveLength(1);
+    expect(linkedDecisionDeleteIndex).toBeGreaterThanOrEqual(0);
     expect(alertDeleteIndex).toBeGreaterThan(linkedDecisionDeleteIndex);
+    expect(valueDeleteIndex).toBeGreaterThan(linkedDecisionDeleteIndex);
     expect(database.countAlerts()).toBe(1);
     expect(database.getDecisionById('10')).toBeNull();
     expect(database.getDecisionById('90')).toBeNull();

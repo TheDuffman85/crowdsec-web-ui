@@ -616,6 +616,11 @@ async function fetchAlertsForSync(
     for (const alert of resultSet) {
       const typedAlert = alert as AlertRecord;
       if (!typedAlert?.id) continue;
+      // The cache is reconciled by time window, so a complete list must place
+      // every alert in time; one it cannot would look deleted from its window.
+      if (options.requireComplete && !Number.isFinite(Date.parse(resolveAlertHistoryAt(typedAlert)))) {
+        throw new Error(`LAPI returned alert ${typedAlert.id} without a valid start_at or created_at`);
+      }
       merged.set(String(typedAlert.id), typedAlert);
     }
   }

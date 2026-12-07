@@ -1721,6 +1721,12 @@ export class CrowdsecDatabase {
     if (internalId !== null) this.deleteCachedAlerts([internalId]);
   }
 
+  /** Internal IDs of one instance's cached decisions for exactly this value that have not expired yet. */
+  getActiveDecisionIdsByValue(instanceId: string, value: string, now: string): string[] {
+    return (this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND value = ? AND stop_at > ?')
+      .all(instanceId, value, now) as IdRow[]).map((row) => String(row.id));
+  }
+
   deleteDecisionByInstanceId(instanceId: string, upstreamId: string | number): void {
     const internalId = this.getDecisionInternalId(instanceId, upstreamId);
     if (internalId !== null) this.deleteDecision(internalId);
@@ -1886,6 +1892,19 @@ export class CrowdsecDatabase {
           attempt_count = attempt_count + 1, last_attempt_at = ?, last_error = NULL
       WHERE alert_id = ? AND completed_at IS NULL
     `).run(deletedAt, deleteAfter, deletedAt, String(alertId));
+  }
+
+  /**
+   * Records that a request expired a queued alert's decisions itself, so the
+   * queue only deletes the alert after `deleteAfter`. A row the queue already
+   * moved past that step keeps its own times.
+   */
+  markQueuedAlertDecisionsExpired(alertId: string | number, deletedAt: string, deleteAfter: string): void {
+    this.db.prepare(`
+      UPDATE pending_alert_deletions
+      SET decisions_deleted_at = ?, delete_after = ?
+      WHERE alert_id = ? AND decisions_deleted_at IS NULL AND completed_at IS NULL
+    `).run(deletedAt, deleteAfter, String(alertId));
   }
 
   recordAlertDeletionFailure(alertId: string | number, attemptedAt: string, error: string): void {

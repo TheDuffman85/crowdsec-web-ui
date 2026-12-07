@@ -485,6 +485,152 @@ describe('LapiClient', () => {
     await expect(client.fetchAlerts(null, null, { requireAllScopes: true })).rejects.toThrow('ip scope failed');
   });
 
+  test('sends a value filter as one unscoped request', async () => {
+    const calls: string[] = [];
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes('/v1/alerts?')) calls.push(url);
+        if (url.endsWith('/v1/watchers/login')) return Response.json({ code: 200, token: 'token' });
+        return Response.json([{ id: 42 }]);
+      },
+    });
+
+    await expect(client.fetchAlerts('168h', null, { value: '10.0.0.0/24' })).resolves.toEqual([{ id: 42 }]);
+    expect(calls).toHaveLength(1);
+    const params = new URL(calls[0]).searchParams;
+    expect(params.get('value')).toBe('10.0.0.0/24');
+    expect(params.get('since')).toBe('168h');
+    expect(params.has('scope')).toBe(false);
+  });
+
+  test('expires decisions by exact value and returns the LAPI count', async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/v1/watchers/login')) return Response.json({ code: 200, token: 'token' });
+        calls.push({ url, method: init?.method || 'GET' });
+        return Response.json({ nbDeleted: '3' });
+      },
+    });
+
+    await expect(client.deleteDecisionsByValue('10.0.0.0/24')).resolves.toBe(3);
+    expect(calls).toEqual([{ url: 'http://crowdsec:8080/v1/decisions?value=10.0.0.0%2F24', method: 'DELETE' }]);
+  });
+
+  test.each([
+    ['a sign-in page', () => new Response('<html>Sign in</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })],
+    ['an object without a count', () => Response.json({ message: 'ok' })],
+    ['a negative count', () => Response.json({ nbDeleted: '-1' })],
+  ])('rejects a value deletion answered with %s', async (_label, respond) => {
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => (String(input).endsWith('/v1/watchers/login')
+        ? Response.json({ code: 200, token: 'token' })
+        : respond()),
+    });
+
+    await expect(client.deleteDecisionsByValue('1.2.3.4')).rejects.toThrow('invalid decision deletion count');
+  });
+
+  test('accepts a zero deletion count as a number or a string', async () => {
+    const bodies = [{ nbDeleted: 0 }, { nbDeleted: '0' }];
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => (String(input).endsWith('/v1/watchers/login')
+        ? Response.json({ code: 200, token: 'token' })
+        : Response.json(bodies.shift())),
+    });
+
+    await expect(client.deleteDecisionsByValue('1.2.3.4')).resolves.toBe(0);
+    await expect(client.deleteDecisionsByValue('1.2.3.4')).resolves.toBe(0);
+  });
+
+  test('treats an alert list answered with a sign-in page as a failure, and null as no alerts', async () => {
+    const bodies = [
+      new Response('<html>Sign in</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      // LAPI encodes an empty list as null.
+      Response.json(null),
+    ];
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => (String(input).endsWith('/v1/watchers/login')
+        ? Response.json({ code: 200, token: 'token' })
+        : bodies.shift()!),
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(client.fetchAlerts(null, null, { value: '1.2.3.4' })).rejects.toThrow('invalid alert list');
+    await expect(client.fetchAlerts(null, null, { value: '1.2.3.4' })).resolves.toEqual([]);
+  });
+
+  test.each([
+    ['no ID', { scenario: 'test' }],
+    ['a null ID', { id: null, scenario: 'test' }],
+    ['an empty ID', { id: '', scenario: 'test' }],
+    ['a fractional ID', { id: 1.5, scenario: 'test' }],
+    ['a non-object record', 'alert'],
+  ])('fails a complete alert lookup when a record has %s, and skips it otherwise', async (_label, record) => {
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => (String(input).endsWith('/v1/watchers/login')
+        ? Response.json({ code: 200, token: 'token' })
+        : Response.json([{ id: 1, scenario: 'test' }, record])),
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(client.fetchAlerts(null, null, { value: '1.2.3.4', requireAllScopes: true })).rejects.toThrow('without a valid ID');
+    await expect(client.fetchAlerts(null, null, { value: '1.2.3.4' })).resolves.toEqual([{ id: 1, scenario: 'test' }]);
+  });
+
+  test('throws when a value-filtered request fails instead of returning the other scopes', async () => {
+    // #612: unscoped and ip-scoped alert queries timed out while the range scope
+    // answered with an empty list, so delete-by-IP found nothing and reported success.
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      simulationsEnabled: true,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith('/v1/watchers/login')) return Response.json({ code: 200, token: 'token' });
+        if (url.includes('scope=range')) return Response.json([]);
+        throw new Error('Request timeout');
+      },
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(client.fetchAlerts(null, null, { value: '1.2.3.4' })).rejects.toThrow('Request timeout');
+  });
+
   test('does not request simulated alerts when simulations are disabled', async () => {
     const calls: string[] = [];
     const client = new LapiClient({

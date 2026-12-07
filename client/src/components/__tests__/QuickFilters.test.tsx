@@ -351,11 +351,11 @@ describe('QuickFilters', () => {
       resolveRefresh = resolve;
     }));
 
-    rerender(renderQuickFilters({ q: 'scenario:ssh AND country:DE' }, true));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND ip:1.2.3.4' }, true));
     expect(screen.getByText('DE')).toBeInTheDocument();
     expect(screen.queryByText('No values')).not.toBeInTheDocument();
 
-    rerender(renderQuickFilters({ q: 'scenario:ssh AND country:DE' }, false));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND ip:1.2.3.4' }, false));
     await waitFor(() => expect(api.fetchFacet).toHaveBeenCalledTimes(2));
     expect(screen.getByText('DE')).toBeInTheDocument();
     expect(screen.getByText('Loading values...')).toHaveClass('sr-only');
@@ -370,6 +370,482 @@ describe('QuickFilters', () => {
     });
     await waitFor(() => expect(screen.getByText('US')).toBeInTheDocument());
     expect(screen.queryByText('DE')).not.toBeInTheDocument();
+  });
+
+  test('keeps values loaded through "Show more" when the facet\'s own selection changes', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'First AS', count: 9 }],
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Second AS', count: 4 }],
+        offset: 1,
+        has_more: false,
+      });
+    const { rerender } = render(renderQuickFilters({ q: 'scenario:ssh' }));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"Second AS"' }));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"Second AS" AND -as:"First AS"' }));
+
+    expect(screen.getByText('First AS')).toBeInTheDocument();
+    expect(screen.getByText('Second AS')).toBeInTheDocument();
+    expect(screen.queryByText('Loading values...')).not.toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+  });
+
+  test('keeps values loaded through "Show more" when the facet is the only filter', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'First AS', count: 9 }],
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Second AS', count: 4 }],
+        offset: 1,
+        has_more: false,
+      });
+    const { rerender } = render(renderQuickFilters({}));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: '-as:"Second AS"' }));
+    rerender(renderQuickFilters({ q: '-as:"Second AS" AND -as:"First AS"' }));
+
+    expect(screen.getByText('First AS')).toBeInTheDocument();
+    expect(screen.getByText('Second AS')).toBeInTheDocument();
+    expect(screen.queryByText('Loading values...')).not.toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+  });
+
+  test('keeps values loaded through "Show more" when the data refreshes', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (refreshKey: number) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={{ q: 'scenario:ssh' }}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+          refreshKey={refreshKey}
+        />
+      </I18nContext.Provider>
+    );
+    const asValues = (from: number, to: number) => Array.from(
+      { length: to - from },
+      (_, index) => ({ value: `AS ${from + index}`, count: 1 }),
+    );
+    vi.mocked(api.fetchFacet).mockImplementation(async (_page, field, _filters, options = {}) => {
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? 10;
+      const total = 70;
+      return {
+        field,
+        values: asValues(offset, Math.min(total, offset + limit)),
+        offset,
+        has_more: offset + limit < total,
+      };
+    });
+    const { rerender } = render(renderQuickFilters(1));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 34')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 59')).toBeInTheDocument();
+    vi.mocked(api.fetchFacet).mockClear();
+
+    rerender(renderQuickFilters(2));
+
+    await waitFor(() => expect(api.fetchFacet).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.fetchFacet).mock.calls.map(([, , , options]) => [options?.offset, options?.limit]))
+      .toEqual([[0, 50], [50, 10]]);
+    expect(await screen.findByRole('button', { name: 'Show more' })).toBeInTheDocument();
+    expect(screen.getByText('AS 59')).toBeInTheDocument();
+    expect(screen.queryByText('AS 60')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 69')).toBeInTheDocument();
+    expect(vi.mocked(api.fetchFacet).mock.calls.at(-1)?.[3]).toMatchObject({ offset: 60, limit: 25 });
+    expect(api.fetchFacet).toHaveBeenCalledTimes(3);
+  });
+
+  test('keeps the order and the length of a refreshed list when values change or the facet reopens', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>, refreshKey: number) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+          refreshKey={refreshKey}
+        />
+      </I18nContext.Provider>
+    );
+    let valueCount = 1;
+    // Like the server, list the facet's selected values first.
+    vi.mocked(api.fetchFacet).mockImplementation(async (_page, field, filters, options = {}) => {
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? 10;
+      const all = Array.from({ length: 70 }, (_, index) => `AS ${index}`);
+      const ordered = [
+        ...all.filter((value) => filters?.q?.includes(`"${value}"`)),
+        ...all.filter((value) => !filters?.q?.includes(`"${value}"`)),
+      ];
+      return {
+        field,
+        values: ordered.slice(offset, offset + limit).map((value) => ({ value, count: valueCount })),
+        offset,
+        has_more: offset + limit < ordered.length,
+      };
+    });
+    const shownValues = () => screen.getAllByText(/^AS \d+$/).map((element) => element.textContent);
+    const { rerender } = render(renderQuickFilters({ q: 'scenario:ssh' }, 1));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 34')).toBeInTheDocument();
+    const expanded = shownValues();
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"AS 30"' }, 1));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"AS 30"' }, 2));
+
+    await waitFor(() => expect(vi.mocked(api.fetchFacet).mock.calls.at(-1)?.[3]).toMatchObject({ offset: 0, limit: 35 }));
+    expect(vi.mocked(api.fetchFacet).mock.calls.at(-1)?.[2]).toEqual({ q: 'scenario:ssh' });
+    await waitFor(() => expect(screen.queryByText('Loading values...')).not.toBeInTheDocument());
+    expect(shownValues()).toEqual(expanded);
+    vi.mocked(api.fetchFacet).mockClear();
+    // Counts can change without a refresh, as expiration counts do over time.
+    valueCount = 7;
+
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+
+    await waitFor(() => expect(screen.getAllByText('7')).toHaveLength(35));
+    expect(shownValues()).toEqual(expanded);
+    expect(api.fetchFacet).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.fetchFacet).mock.calls[0]?.[2]).toEqual({ q: 'scenario:ssh' });
+    expect(vi.mocked(api.fetchFacet).mock.calls[0]?.[3]).toMatchObject({ offset: 0, limit: 35 });
+  });
+
+  test('hides "Show more" while a reopened facet reloads and retries the whole list after a failure', async () => {
+    const user = userEvent.setup();
+    let reload: 'pending' | 'fail' | null = null;
+    let finishReload: () => void = () => undefined;
+    const respond = (field: FacetField, offset: number, limit: number) => ({
+      field,
+      values: Array.from({ length: Math.min(70, offset + limit) - offset }, (_, index) => ({
+        value: `AS ${offset + index}`,
+        count: 1,
+      })),
+      offset,
+      has_more: offset + limit < 70,
+    });
+    vi.mocked(api.fetchFacet).mockImplementation(async (_page, field, _filters, options = {}) => {
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? 10;
+      if (reload === 'fail') throw new Error('offline');
+      if (reload === 'pending') {
+        await new Promise<void>((resolve) => {
+          finishReload = resolve;
+        });
+      }
+      return respond(field, offset, limit);
+    });
+    render(
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={{ q: 'scenario:ssh' }}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>,
+    );
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 34')).toBeInTheDocument();
+
+    reload = 'pending';
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+
+    expect(screen.getByText('AS 34')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument();
+    await act(async () => finishReload());
+    expect(await screen.findByRole('button', { name: 'Show more' })).toBeInTheDocument();
+
+    reload = 'fail';
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(screen.getByText('AS 34')).toBeInTheDocument();
+
+    reload = null;
+    vi.mocked(api.fetchFacet).mockClear();
+    await user.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByRole('button', { name: 'Show more' })).toBeInTheDocument();
+    expect(screen.getByText('AS 34')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.fetchFacet).mock.calls[0]?.[3]).toMatchObject({ offset: 0, limit: 35 });
+    consoleError.mockRestore();
+  });
+
+  test('keeps "Show more" when values move between the batches of a reload', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (refreshKey: number) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={{ q: 'scenario:ssh' }}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+          refreshKey={refreshKey}
+        />
+      </I18nContext.Provider>
+    );
+    const ranking = Array.from({ length: 70 }, (_, index) => `AS ${index}`);
+    let swapAfterNextCall = false;
+    vi.mocked(api.fetchFacet).mockImplementation(async (_page, field, _filters, options = {}) => {
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? 10;
+      const values = ranking.slice(offset, offset + limit).map((value) => ({ value, count: 1 }));
+      if (swapAfterNextCall) {
+        // Two values swap places across the boundary between the reload's batches.
+        swapAfterNextCall = false;
+        [ranking[49], ranking[50]] = [ranking[50], ranking[49]];
+      }
+      return { field, values, offset, has_more: offset + limit < ranking.length };
+    });
+    const { rerender } = render(renderQuickFilters(1));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 34')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('AS 59')).toBeInTheDocument();
+    vi.mocked(api.fetchFacet).mockClear();
+
+    swapAfterNextCall = true;
+    rerender(renderQuickFilters(2));
+
+    expect(await screen.findByText('AS 60')).toBeInTheDocument();
+    expect(vi.mocked(api.fetchFacet).mock.calls.map(([, , , options]) => [options?.offset, options?.limit]))
+      .toEqual([[0, 50], [50, 10], [60, 1]]);
+    expect(screen.getAllByText(/^AS \d+$/)).toHaveLength(60);
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+
+    expect(await screen.findByText('AS 69')).toBeInTheDocument();
+    expect(vi.mocked(api.fetchFacet).mock.calls.at(-1)?.[3]).toMatchObject({ offset: 61, limit: 25 });
+  });
+
+  test('ignores a late response for a scope the user already left', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    let resolveOtherScope: (response: Awaited<ReturnType<typeof api.fetchFacet>>) => void = () => undefined;
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'SSH AS', count: 3 }],
+        offset: 0,
+        has_more: false,
+      })
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveOtherScope = resolve;
+      }));
+    const { rerender } = render(renderQuickFilters({ q: 'scenario:ssh' }));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    expect(await screen.findByText('SSH AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:http' }));
+    await waitFor(() => expect(api.fetchFacet).toHaveBeenCalledTimes(2));
+    rerender(renderQuickFilters({ q: 'scenario:ssh' }));
+    await act(async () => {
+      resolveOtherScope({
+        field: 'as',
+        values: [{ value: 'HTTP AS', count: 5 }],
+        offset: 0,
+        has_more: false,
+      });
+    });
+
+    expect(screen.getByText('SSH AS')).toBeInTheDocument();
+    expect(screen.queryByText('HTTP AS')).not.toBeInTheDocument();
+    expect(screen.queryByText('Loading values...')).not.toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+  });
+
+  test('asks for the next page in the order of the first page after the facet\'s selection changes', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    // The selected value is pinned to the top of the first page.
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Pinned AS', count: 1 }, { value: 'First AS', count: 9 }],
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Second AS', count: 4 }],
+        offset: 2,
+        has_more: false,
+      });
+    const selected = { q: 'scenario:ssh AND as:"Pinned AS"' };
+    const { rerender } = render(renderQuickFilters(selected));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    expect(await screen.findByText('Pinned AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh' }));
+    await user.click(screen.getByRole('button', { name: 'Show more' }));
+
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+    expect(api.fetchFacet).toHaveBeenLastCalledWith('alerts', 'as', selected, expect.objectContaining({ offset: 2 }));
+  });
+
+  test('starts again from the first page when returning to a scope that another scope replaced', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'First AS', count: 9 }], offset: 0, has_more: true })
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'Second AS', count: 4 }], offset: 1, has_more: false })
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'Other AS', count: 2 }], offset: 0, has_more: false })
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'First AS', count: 9 }], offset: 0, has_more: true });
+    const { rerender } = render(renderQuickFilters({ q: 'scenario:ssh' }));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:http' }));
+    expect(await screen.findByText('Other AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"First AS"' }));
+    expect(await screen.findByText('First AS')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(4);
+    expect(api.fetchFacet).toHaveBeenLastCalledWith(
+      'alerts',
+      'as',
+      { q: 'scenario:ssh AND -as:"First AS"' },
+      expect.objectContaining({ offset: 0 }),
+    );
+    expect(screen.queryByText('Second AS')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show more' })).toBeInTheDocument();
   });
 
   test('uses the same lazy drawer interaction at desktop widths', async () => {

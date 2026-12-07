@@ -13,6 +13,8 @@ import type { DatabaseQueryWorker } from '../query-worker-client';
 const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 // Per instance, so a slow LAPI cannot hold up another one. Kept low because bouncers use the same LAPI.
 const PENDING_DELETION_CONCURRENCY = 4;
+/** How many of one alert's decisions are expired at once when a request does not leave them to the queue. */
+const IMMEDIATE_DECISION_EXPIRY_CONCURRENCY = 8;
 
 type HonoContext = any;
 type PendingAlertDeletionRow = ReturnType<CrowdsecDatabase['getPendingAlertDeletions']>[number];
@@ -23,11 +25,6 @@ type AnyError = Error & {
   helpLink?: string;
   helpText?: string;
 };
-
-interface CachedDecisionRecord {
-  id: string;
-  value?: string;
-}
 
 interface CachedAlertRecord {
   id: string;
@@ -70,6 +67,10 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
     syncWorker,
     updateCacheDelta,
   } = dependencies;
+  // Queued alerts whose decisions a request is expiring itself, each with a promise
+  // that settles when it is done. The queue leaves them alone and does not schedule
+  // them meanwhile, and another request waits for them.
+  const alertDeletionsExpiringNow = new Map<string, Promise<void>>();
 
 function normalizeDeleteIds(ids: Array<string | number> | undefined): string[] {
   if (!Array.isArray(ids)) {
@@ -189,35 +190,6 @@ async function deleteDecisionFromLapi(id: string, client: LapiClient = lapiClien
   }
 }
 
-function getCachedAlertsForDeletion(): CachedAlertRecord[] {
-  const since = new Date(Date.now() - config.lookbackMs).toISOString();
-  return database.getAlertsSince(since).flatMap((row) => {
-    try {
-      const alert = JSON.parse(row.raw_data) as AlertRecord;
-      if (!alert?.id) {
-        return [];
-      }
-
-      return [{
-        id: String(alert.id),
-        sourceValue: getAlertSourceValue(alert.source),
-        raw_data: row.raw_data,
-      }];
-    } catch {
-      return [];
-    }
-  });
-}
-
-function getCachedDecisionsForDeletion(): CachedDecisionRecord[] {
-  const since = new Date(Date.now() - config.lookbackMs).toISOString();
-  const now = new Date().toISOString();
-  return database.getDecisionsSince(since, now).map((row) => ({
-    id: String(row.id),
-    value: typeof row.value === 'string' ? row.value : undefined,
-  }));
-}
-
 function createDeleteResult(overrides: Partial<BulkDeleteResult> = {}): BulkDeleteResult {
   return {
     requested_alerts: 0,
@@ -306,6 +278,8 @@ function getPendingAlertDeletionNextRunAt(
   // A loop, because spreading a queue of this size into Math.min overflows the stack.
   let nextRunAt = Number.POSITIVE_INFINITY;
   for (const row of rows) {
+    // A run would skip the row; the request that holds it runs the queue when it is done.
+    if (alertDeletionsExpiringNow.has(row.alert_id)) continue;
     const lastAttempt = row.last_attempt_at ? Date.parse(row.last_attempt_at) : 0;
     const retryAt = row.last_error && lastAttempt > 0 ? lastAttempt + retryDelayMs : 0;
     const requestedAt = Date.parse(row.requested_at);
@@ -318,7 +292,7 @@ function getPendingAlertDeletionNextRunAt(
       : Math.min(retryAt || now, expiresAt);
     if (rowRunAt < nextRunAt) nextRunAt = rowRunAt;
   }
-  return nextRunAt;
+  return Number.isFinite(nextRunAt) ? nextRunAt : null;
 }
 
 function logPendingAlertDeletionQueue(
@@ -348,8 +322,9 @@ function schedulePendingAlertDeletionProcessing(): void {
   }
 
   const now = Date.now();
-  const nextAt = getPendingAlertDeletionNextRunAt(rows, now) ?? now;
+  const nextAt = getPendingAlertDeletionNextRunAt(rows, now);
   logPendingAlertDeletionQueue(rows, 'scheduler', nextAt);
+  if (nextAt === null) return;
   state.pendingAlertDeletionTimeout = setTimeout(() => {
     state.pendingAlertDeletionTimeout = null;
     processPendingAlertDeletionsInBackground('scheduled retry');
@@ -383,6 +358,8 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
     };
 
     const processRow = async (row: PendingAlertDeletionRow): Promise<void> => {
+      // The request runs the queue again when it is done with the row.
+      if (alertDeletionsExpiringNow.has(row.alert_id)) return;
       if (writes.length >= PENDING_DELETION_WRITE_BATCH_SIZE) await flushWrites();
       const requestedAt = Date.parse(row.requested_at);
       if (
@@ -535,7 +512,18 @@ async function queueAlertsForDeletion(linkedDecisionIdsByAlert: Map<string, stri
   processPendingAlertDeletionsInBackground('new deletion request');
 }
 
-async function deleteAlertsByRefs(refs: InstanceEntityRef[], knownAlerts?: Map<string, AlertRecord>): Promise<BulkDeleteResult> {
+/**
+ * Queues alerts from LAPI instances for deletion. With `expireDecisionsNow`, the
+ * queued alerts' decisions are then expired before this returns instead of by
+ * the queue, so that a later request sees them expired. An alert whose
+ * decisions could not all be expired leaves them to the queue; a permission
+ * error stops this step and is reported as a failure.
+ */
+async function deleteAlertsByRefs(
+  refs: InstanceEntityRef[],
+  knownAlerts?: Map<string, AlertRecord>,
+  options: { expireDecisionsNow?: boolean } = {},
+): Promise<BulkDeleteResult> {
   const result = createDeleteResult({ requested_alerts: refs.length });
   const entries: Array<{ key: string; ref: InstanceEntityRef; decisionIds: string[] }> = [];
   for (const ref of refs) {
@@ -556,27 +544,107 @@ async function deleteAlertsByRefs(refs: InstanceEntityRef[], knownAlerts?: Map<s
     const knownDecisionIds = (knownAlerts?.get(String(ref.id))?.decisions || []).map((decision) => String(decision.id)).filter((id) => /^\d+$/.test(id));
     entries.push({ key, ref, decisionIds: Array.from(new Set([...decisionIds, ...knownDecisionIds])) });
   }
-  await syncWorker.runExclusive(() => {
-    try {
-      database.transaction<void>(() => {
-        const internalIds: number[] = [];
-        for (const { key, ref, decisionIds } of entries) {
-          database.queueAlertDeletion(key, decisionIds, new Date().toISOString());
-          const internalId = database.getAlertInternalId(ref.instance_id, ref.id);
-          if (internalId !== null) internalIds.push(internalId);
-        }
-        database.deleteCachedAlerts(internalIds);
-        database.refreshDecisionDuplicateFlags(new Date().toISOString());
-      })(undefined);
-    } finally {
-      database.refreshAlertDeletionTombstones();
-    }
-  });
-  result.deleted_alerts = entries.length;
-  result.requested_decisions = result.deleted_decisions = new Set(entries.flatMap(({ ref, decisionIds }) => decisionIds.map((id) => `${ref.instance_id}\u0000${id}`))).size;
-  invalidateDashboardStatsCache();
+  const expiringNowKeys = options.expireDecisionsNow ? entries.map(({ key }) => key) : [];
+  // An alert another request is expiring the decisions of is waited for: its
+  // caller may expire by value next, which would count those decisions again.
+  // Afterwards the row shows what that request expired, and the rest is expired here.
+  for (;;) {
+    const pending = expiringNowKeys.flatMap((key) => alertDeletionsExpiringNow.get(key) ?? []);
+    if (pending.length === 0) break;
+    await Promise.all(pending);
+  }
+  // Registered before the rows are queued, so that no queue run starts on them first.
+  let releaseExpiringNow = () => {};
+  const expiringNow = new Promise<void>((resolve) => { releaseExpiringNow = resolve; });
+  for (const key of expiringNowKeys) alertDeletionsExpiringNow.set(key, expiringNow);
+  try {
+    // The queue holds the work before any of it is done upstream, so whatever
+    // happens below, every alert is still deleted and its decisions expired.
+    await syncWorker.runExclusive(() => {
+      try {
+        database.transaction<void>(() => {
+          const internalIds: number[] = [];
+          for (const { key, ref, decisionIds } of entries) {
+            database.queueAlertDeletion(key, decisionIds, new Date().toISOString());
+            const internalId = database.getAlertInternalId(ref.instance_id, ref.id);
+            if (internalId !== null) internalIds.push(internalId);
+          }
+          database.deleteCachedAlerts(internalIds);
+          database.refreshDecisionDuplicateFlags(new Date().toISOString());
+        })(undefined);
+      } finally {
+        database.refreshAlertDeletionTombstones();
+      }
+    });
+    result.deleted_alerts = entries.length;
+    result.requested_decisions = result.deleted_decisions = new Set(entries.flatMap(({ ref, decisionIds }) => decisionIds.map((id) => `${ref.instance_id}\u0000${id}`))).size;
+    invalidateDashboardStatsCache();
+    if (options.expireDecisionsNow) await expireQueuedAlertDecisionsNow(entries, result);
+  } finally {
+    for (const key of expiringNowKeys) alertDeletionsExpiringNow.delete(key);
+    releaseExpiringNow();
+  }
   processPendingAlertDeletionsInBackground('instance deletion request');
   return result;
+}
+
+/** Expires the decisions of queued alerts that the queue has not expired yet, as `deleteAlertsByRefs` describes. */
+async function expireQueuedAlertDecisionsNow(
+  entries: Array<{ key: string; ref: InstanceEntityRef; decisionIds: string[] }>,
+  result: BulkDeleteResult,
+): Promise<void> {
+  for (const { key, ref, decisionIds } of entries) {
+    // An alert queued by an earlier request is included: until the queue gets
+    // to it, its decisions may still be active.
+    const row = database.getAlertDeletionTombstone(key);
+    if (decisionIds.length === 0 || !row || row.decisions_deleted_at || row.completed_at) continue;
+    try {
+      const expired = await expireAlertDecisionsNow(ref.instance_id, decisionIds);
+      if (expired) {
+        await syncWorker.runExclusive(() => database.markQueuedAlertDecisionsExpired(key, expired.at, expired.deleteAfter));
+      }
+    } catch (error) {
+      // Without permission no other expiry can succeed; the queue keeps the rest.
+      result.failed.push(toFailure('decision', `${ref.instance_id}:${ref.id}`, error as AnyError));
+      break;
+    }
+  }
+}
+
+/**
+ * Expires an alert's decisions on its LAPI, as the deletion queue's first step
+ * would. Returns when the alert may then be deleted, or null when a decision
+ * could not be expired and the queue has to retry. A permission error is
+ * thrown once the requests already sent have finished.
+ */
+async function expireAlertDecisionsNow(
+  instanceId: string,
+  decisionIds: string[],
+): Promise<{ at: string; deleteAfter: string } | null> {
+  const instance = config.instances.find((candidate) => candidate.id === instanceId);
+  const client = lapiClients?.get(instanceId) as LapiClient | undefined;
+  if (!instance || !client) return null;
+  let expiredAll = true;
+  let permissionError: AnyError | null = null;
+  for (let offset = 0; offset < decisionIds.length && !permissionError; offset += IMMEDIATE_DECISION_EXPIRY_CONCURRENCY) {
+    await Promise.all(decisionIds.slice(offset, offset + IMMEDIATE_DECISION_EXPIRY_CONCURRENCY).map(async (id) => {
+      try {
+        await deleteDecisionFromLapi(id, client);
+      } catch (error) {
+        expiredAll = false;
+        if (isPermissionError(error as AnyError)) {
+          permissionError ??= error as AnyError;
+          return;
+        }
+        console.error(`Failed to expire decision ${id} on ${instance.name}; the deletion queue retries it: ${(error as AnyError).message}`);
+      }
+    }));
+  }
+  if (permissionError) throw permissionError;
+  if (!expiredAll) return null;
+  const delayMs = instance.sync.bouncerPropagationDelayMs ?? config.bouncerPropagationDelayMs;
+  const now = Date.now();
+  return { at: new Date(now).toISOString(), deleteAfter: new Date(now + delayMs).toISOString() };
 }
 
 async function deleteAlertsByIds(ids: string[]): Promise<BulkDeleteResult> {
@@ -657,58 +725,31 @@ async function deleteDecisionsByIdsInChunks(ids: string[]): Promise<BulkDeleteRe
   return aggregate;
 }
 
-async function deleteEntriesByIp(ip: string): Promise<BulkDeleteResult> {
-  const alerts = getCachedAlertsForDeletion().filter((alert) => alert.sourceValue === ip);
-  const decisions = getCachedDecisionsForDeletion().filter((decision) => decision.value === ip);
-  const linkedDecisionIdsByAlert = new Map<string, string[]>();
-  const linkedDecisionIds = new Set<string>();
-
-  for (const alert of alerts) {
-    const ids = getLinkedDecisionIds(alert);
-    linkedDecisionIdsByAlert.set(alert.id, ids);
-    for (const decisionId of ids) linkedDecisionIds.add(decisionId);
-  }
-
-  const standaloneDecisionIds = decisions
-    .map((decision) => decision.id)
-    .filter((decisionId) => !linkedDecisionIds.has(decisionId));
-  const requestedDecisionIds = new Set([...linkedDecisionIds, ...standaloneDecisionIds]);
-  const result = createDeleteResult({
-    requested_alerts: alerts.length,
-    requested_decisions: requestedDecisionIds.size,
-    ip,
-  });
-
-  if (linkedDecisionIdsByAlert.size > 0) {
-    await queueAlertsForDeletion(linkedDecisionIdsByAlert);
-  }
-
-  const deletedStandaloneDecisionIds: string[] = [];
-  for (const decisionId of standaloneDecisionIds) {
-    try {
-      await deleteDecisionFromLapi(decisionId);
-      deletedStandaloneDecisionIds.push(decisionId);
-    } catch (error) {
-      const typedError = error as AnyError;
-      if (isPermissionError(typedError)) throw typedError;
-      result.failed.push(toFailure('decision', decisionId, typedError));
-    }
-  }
-
-  if (deletedStandaloneDecisionIds.length > 0) {
-    await syncWorker.runExclusive(() => {
-      const removeDecisions = database.transaction<string[]>((decisionIds) => {
-        for (const decisionId of decisionIds) database.deleteDecision(decisionId);
-      });
-      removeDecisions(deletedStandaloneDecisionIds);
+/**
+ * Expires on one LAPI every active decision for exactly this value, also those
+ * in alerts whose source is something else (a blocklist import, for example),
+ * and drops them from the cache. Returns how many decisions LAPI expired.
+ */
+async function expireDecisionsByValueOnInstance(instanceId: string, value: string): Promise<number> {
+  const client = lapiClients.get(instanceId) as LapiClient | undefined;
+  if (!client) throw new Error(`Unknown CrowdSec instance ${instanceId}`);
+  // LAPI expires the decisions that are active when it handles the request and
+  // only returns a count. Cached decisions that existed before the request are
+  // among them; a ban synced while the request runs may be newer and still in
+  // force, so it stays cached until the next sync settles it.
+  const coveredIds = await syncWorker.runExclusive(
+    () => database.getActiveDecisionIdsByValue(instanceId, value, new Date().toISOString()),
+  );
+  const expired = await client.deleteDecisionsByValue(value);
+  if (coveredIds.length === 0) return expired;
+  await syncWorker.runExclusive(() => {
+    database.transaction<void>(() => {
+      database.deleteCachedDecisions(coveredIds);
       database.refreshDecisionDuplicateFlags(new Date().toISOString());
-    });
-    invalidateDashboardStatsCache();
-  }
-
-  result.deleted_alerts = linkedDecisionIdsByAlert.size;
-  result.deleted_decisions = linkedDecisionIds.size + deletedStandaloneDecisionIds.length;
-  return result;
+    })(undefined);
+  });
+  invalidateDashboardStatsCache();
+  return expired;
 }
 
 async function handleApiError(
@@ -761,7 +802,7 @@ async function handleApiError(
     deleteAlertsByIds,
     deleteAlertsByRefs,
     deleteDecisionsByIdsInChunks,
-    deleteEntriesByIp,
+    expireDecisionsByValueOnInstance,
     handleApiError,
   };
 }

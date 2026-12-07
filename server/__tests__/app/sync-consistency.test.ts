@@ -525,6 +525,150 @@ describe('createApp synchronization consistency and pruning', () => {
     destroyTempDir();
   });
 
+  test('does not prune a cached alert when LAPI returns its record without an ID', async () => {
+    const createdAt = new Date(Date.now() - 30_000).toISOString();
+    const syncedAlert = sampleAlert({
+      id: 240,
+      uuid: 'alert-240',
+      created_at: createdAt,
+      decisions: [
+        {
+          id: 2401,
+          type: 'ban',
+          value: '7.7.7.7',
+          duration: '30m',
+          stop_at: new Date(Date.now() + 30 * 60 * 1_000).toISOString(),
+          origin: 'manual',
+          scenario: 'crowdsecurity/ssh-bf',
+          simulated: false,
+        },
+      ],
+    });
+    const cachedOnlyAlert = sampleAlert({
+      id: 241,
+      uuid: 'alert-241',
+      created_at: createdAt,
+      decisions: [
+        {
+          id: 2411,
+          type: 'ban',
+          value: '8.8.8.8',
+          duration: '30m',
+          stop_at: new Date(Date.now() + 30 * 60 * 1_000).toISOString(),
+          origin: 'manual',
+          scenario: 'crowdsecurity/ssh-bf',
+          simulated: false,
+        },
+      ],
+    });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { controller, database } = createController({
+      fetchResolver: (url) => {
+        if (url.endsWith('/v1/watchers/login')) {
+          return Response.json({ code: 200, token: 'token' });
+        }
+        if (url.includes('/v1/alerts?')) {
+          // The cached alert is still in LAPI, but its record cannot be matched to it.
+          const { id: _id, ...cachedOnlyWithoutId } = cachedOnlyAlert;
+          return Response.json([syncedAlert, cachedOnlyWithoutId]);
+        }
+        return undefined;
+      },
+    });
+
+    seedAlert(database, syncedAlert);
+    seedAlert(database, cachedOnlyAlert);
+
+    const alertsResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts?page=1&page_size=50'));
+    expect(alertsResponse.status).toBe(200);
+    const alertsJson = await alertsResponse.json() as {
+      data: Array<{ id: number }>;
+      pagination: { total: number };
+    };
+
+    expect(alertsJson.pagination.total).toBe(2);
+    expect(alertsJson.data.map((alert) => alert.id).sort()).toEqual([240, 241]);
+    expect(database.getDecisionById('2411')).not.toBeNull();
+
+    controller.stopBackgroundTasks();
+    database.close();
+    errorSpy.mockRestore();
+    destroyTempDir();
+  });
+
+  test('does not prune a cached alert when LAPI returns its record without a time', async () => {
+    const createdAt = new Date(Date.now() - 30_000).toISOString();
+    const syncedAlert = sampleAlert({
+      id: 240,
+      uuid: 'alert-240',
+      created_at: createdAt,
+      decisions: [
+        {
+          id: 2401,
+          type: 'ban',
+          value: '7.7.7.7',
+          duration: '30m',
+          stop_at: new Date(Date.now() + 30 * 60 * 1_000).toISOString(),
+          origin: 'manual',
+          scenario: 'crowdsecurity/ssh-bf',
+          simulated: false,
+        },
+      ],
+    });
+    const cachedOnlyAlert = sampleAlert({
+      id: 241,
+      uuid: 'alert-241',
+      created_at: createdAt,
+      decisions: [
+        {
+          id: 2411,
+          type: 'ban',
+          value: '8.8.8.8',
+          duration: '30m',
+          stop_at: new Date(Date.now() + 30 * 60 * 1_000).toISOString(),
+          origin: 'manual',
+          scenario: 'crowdsecurity/ssh-bf',
+          simulated: false,
+        },
+      ],
+    });
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { controller, database } = createController({
+      fetchResolver: (url) => {
+        if (url.endsWith('/v1/watchers/login')) {
+          return Response.json({ code: 200, token: 'token' });
+        }
+        if (url.includes('/v1/alerts?')) {
+          // The cached alert is still in LAPI, but its record cannot be placed in a window.
+          const { created_at: _createdAt, ...cachedOnlyWithoutTime } = cachedOnlyAlert;
+          return Response.json([syncedAlert, cachedOnlyWithoutTime]);
+        }
+        return undefined;
+      },
+    });
+
+    seedAlert(database, syncedAlert);
+    seedAlert(database, cachedOnlyAlert);
+
+    const alertsResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts?page=1&page_size=50'));
+    expect(alertsResponse.status).toBe(200);
+    const alertsJson = await alertsResponse.json() as {
+      data: Array<{ id: number }>;
+      pagination: { total: number };
+    };
+
+    expect(alertsJson.pagination.total).toBe(2);
+    expect(alertsJson.data.map((alert) => alert.id).sort()).toEqual([240, 241]);
+    expect(database.getDecisionById('2411')).not.toBeNull();
+
+    controller.stopBackgroundTasks();
+    database.close();
+    errorSpy.mockRestore();
+    destroyTempDir();
+  });
+
   test('uses replay alert start time for cache history, visibility, and dashboard buckets', async () => {
     const replayStartMs = Date.now() - 2 * 24 * 60 * 60 * 1_000;
     const replayStartAt = new Date(replayStartMs).toISOString();
