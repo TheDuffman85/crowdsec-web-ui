@@ -1894,6 +1894,19 @@ export class CrowdsecDatabase {
     `).run(deletedAt, deleteAfter, deletedAt, String(alertId));
   }
 
+  /**
+   * Records that a request expired a queued alert's decisions itself, so the
+   * queue only deletes the alert after `deleteAfter`. A row the queue already
+   * moved past that step keeps its own times.
+   */
+  markQueuedAlertDecisionsExpired(alertId: string | number, deletedAt: string, deleteAfter: string): void {
+    this.db.prepare(`
+      UPDATE pending_alert_deletions
+      SET decisions_deleted_at = ?, delete_after = ?
+      WHERE alert_id = ? AND decisions_deleted_at IS NULL AND completed_at IS NULL
+    `).run(deletedAt, deleteAfter, String(alertId));
+  }
+
   recordAlertDeletionFailure(alertId: string | number, attemptedAt: string, error: string): void {
     this.db.prepare(`
       UPDATE pending_alert_deletions

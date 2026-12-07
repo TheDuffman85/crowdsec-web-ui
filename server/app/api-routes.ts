@@ -119,7 +119,6 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     deleteAlertsByRefs,
     deleteDecisionFromLapi,
     deleteDecisionsByIdsInChunks,
-    deleteEntriesByIp,
     deleteEntriesByIpOnInstance,
     enrichAlertLocations,
     enrichAlertRecordLocations,
@@ -1201,9 +1200,8 @@ app.post(`${config.basePath}/api/cleanup/by-ip`, ensureAuth, async (context) => 
     if ('error' in targets) return context.json({ error: targets.error }, 400);
     const results = await Promise.all(targets.map(async (instance: RuntimeConfig['instances'][number]) => {
       try {
-        const result = instance.id === primaryInstance.id && body.scope === undefined
-          ? await deleteEntriesByIp(ip)
-          : await deleteEntriesByIpOnInstance(instance.id, ip);
+        // Without a scope the primary instance is cleaned up the same way; only the response stays unwrapped.
+        const result = await deleteEntriesByIpOnInstance(instance.id, ip);
         return {
           instance_id: instance.id,
           instance_name: instance.name,

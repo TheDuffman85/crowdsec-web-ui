@@ -56,11 +56,21 @@ export interface LapiAllowlist {
   items?: LapiAllowlistItem[] | null;
 }
 
+/** The ID of an alert record from LAPI, or null when the record has none that can identify it. */
+function getLapiAlertId(alert: unknown): string | null {
+  if (typeof alert !== 'object' || alert === null || !('id' in alert)) return null;
+  const { id } = alert as { id: unknown };
+  if (typeof id === 'number') return Number.isSafeInteger(id) && id > 0 ? String(id) : null;
+  if (typeof id === 'string') return id.trim() !== '' && id.trim() !== '0' ? id : null;
+  return null;
+}
+
 export interface FetchAlertsFilters {
   origin?: string;
   scenario?: string;
   includeCapi?: boolean;
   singleScopeOnly?: boolean;
+  /** Fail unless every scoped request succeeds and every alert record carries an ID. */
   requireAllScopes?: boolean;
   /**
    * Only alerts that still carry an active decision, regardless of their age.
@@ -429,14 +439,26 @@ export class LapiClient {
     for (const scope of scopes) {
       const scopeLabel = scope || 'unscoped';
       try {
-        const response = await this.fetchLapi<unknown[]>(`/v1/alerts?${buildParams(scope).toString()}`);
-        successfulScopes += 1;
-        const resultSet = Array.isArray(response.data) ? response.data : [];
-        for (const alert of resultSet) {
-          const id = typeof alert === 'object' && alert !== null && 'id' in alert ? String(alert.id) : null;
-          if (!id) continue;
-          merged.set(id, alert);
+        const response = await this.fetchLapi<unknown>(`/v1/alerts?${buildParams(scope).toString()}`);
+        // LAPI answers an empty list with null. Anything else that is not a list,
+        // such as a proxy's sign-in page, is a failure rather than "no alerts".
+        if (response.data !== null && !Array.isArray(response.data)) {
+          throw new Error('LAPI returned an invalid alert list');
         }
+        const resultSet: unknown[] = response.data ?? [];
+        const scopeAlerts: Array<[string, unknown]> = [];
+        for (const alert of resultSet) {
+          const id = getLapiAlertId(alert);
+          if (id === null) {
+            // A complete list is used to prune the cache or to decide what to
+            // delete, so a record it cannot place makes the list incomplete.
+            if (filters.requireAllScopes) throw new Error('LAPI returned an alert without a valid ID');
+            continue;
+          }
+          scopeAlerts.push([id, alert]);
+        }
+        successfulScopes += 1;
+        for (const [id, alert] of scopeAlerts) merged.set(id, alert);
       } catch (error: any) {
         lastError = error instanceof Error ? error : new Error(String(error));
         console.error(`Failed to fetch ${scopeLabel} alerts: ${error.message}`);
@@ -549,9 +571,17 @@ export class LapiClient {
    */
   async deleteDecisionsByValue(value: string): Promise<number> {
     const params = new URLSearchParams({ value });
-    const response = await this.fetchLapi<{ nbDeleted?: string | number }>(`/v1/decisions?${params.toString()}`, { method: 'DELETE' });
-    const count = Number(response.data?.nbDeleted);
-    return Number.isFinite(count) && count > 0 ? count : 0;
+    const response = await this.fetchLapi<unknown>(`/v1/decisions?${params.toString()}`, { method: 'DELETE' });
+    // Only LAPI's count confirms the expiry; without it, such as from a proxy's
+    // sign-in page, the decisions may still be active and must stay cached.
+    const nbDeleted = typeof response.data === 'object' && response.data !== null && 'nbDeleted' in response.data
+      ? response.data.nbDeleted
+      : undefined;
+    const count = typeof nbDeleted === 'number' || (typeof nbDeleted === 'string' && /^\d+$/.test(nbDeleted.trim()))
+      ? Number(nbDeleted)
+      : Number.NaN;
+    if (!Number.isInteger(count) || count < 0) throw new Error('LAPI returned an invalid decision deletion count');
+    return count;
   }
 
   async deleteAlert(alertId: string | number): Promise<unknown> {
