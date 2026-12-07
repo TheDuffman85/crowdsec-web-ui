@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -18,7 +19,11 @@ import { fetchFacet } from '../lib/api';
 import { getBrowserTimeZone, useDateTime } from '../lib/dateTime';
 import { useI18n } from '../lib/i18n';
 import {
+    compileAlertSearch,
+    compileDecisionSearch,
     getSearchFacetSelection,
+    removeSearchField,
+    serializeSearchNode,
     type SearchDateRange,
     type SearchFacetSelection,
     type SearchNode,
@@ -886,9 +891,18 @@ function FacetGroup({
         () => debouncedSearch ? getSearchValues?.(definition.field, debouncedSearch) || [] : [],
         [debouncedSearch, definition.field, getSearchValues],
     );
-    const filterKey = JSON.stringify(filters);
+    // The server ignores a facet's own selection when listing its values, so
+    // toggling one of them must not reset the values loaded through "Show more".
+    const scopeKey = useMemo(
+        () => getFacetScopeKey(page, definition.field, filters),
+        [definition.field, filters, page],
+    );
+    const filtersRef = useRef(filters);
+    useLayoutEffect(() => {
+        filtersRef.current = filters;
+    });
     const searchValuesKey = JSON.stringify(searchValues);
-    const requestBaseKey = `${filterKey}\u0000${debouncedSearch}\u0000${searchValuesKey}\u0000${String(refreshKey)}`;
+    const requestBaseKey = `${scopeKey}\u0000${debouncedSearch}\u0000${searchValuesKey}\u0000${String(refreshKey)}`;
     const offset = pagination.baseKey === requestBaseKey ? pagination.offset : 0;
     const requestKey = `${requestBaseKey}\u0000${offset}\u0000${retryKey}`;
     // Keep the last successful values visible while a changed filter waits for the
@@ -915,7 +929,7 @@ function FacetGroup({
         const controller = new AbortController();
         const generation = ++requestGenerationRef.current;
 
-        void fetchFacet(page, definition.field, filters, {
+        void fetchFacet(page, definition.field, filtersRef.current, {
             search: debouncedSearch,
             searchValues,
             offset,
@@ -952,8 +966,6 @@ function FacetGroup({
         definition.field,
         enabled,
         applicable,
-        filterKey,
-        filters,
         offset,
         open,
         page,
@@ -1179,6 +1191,35 @@ function ActiveFilterControls({
             </button>
         </div>
     );
+}
+
+// Request parameters the server drops when it lists a facet's own values
+// (withoutAlertFacetFilter / withoutDecisionFacetFilter and the status facet).
+const FACET_OWN_FILTER_PARAMS: Partial<Record<FacetField, string[]>> = {
+    instance: ['instance'],
+    country: ['country'],
+    scenario: ['scenario'],
+    as: ['as'],
+    ip: ['ip'],
+    target: ['target'],
+    alert: ['alert_id'],
+    status: ['include_expired'],
+};
+
+/** Filters as the server scopes a facet: without the facet's own selection. */
+function getFacetScopeKey(
+    page: 'alerts' | 'decisions',
+    field: FacetField,
+    filters: Record<string, string>,
+): string {
+    const scoped = { ...filters };
+    for (const key of FACET_OWN_FILTER_PARAMS[field] ?? []) delete scoped[key];
+    if (scoped.q) {
+        const compile = page === 'alerts' ? compileAlertSearch : compileDecisionSearch;
+        const compiled = compile(scoped.q, { machineEnabled: true, originEnabled: true });
+        if (compiled.ok) scoped.q = serializeSearchNode(removeSearchField(compiled.ast, field));
+    }
+    return JSON.stringify(scoped);
 }
 
 function mergeFacetValues(current: FacetValue[], next: FacetValue[]): FacetValue[] {

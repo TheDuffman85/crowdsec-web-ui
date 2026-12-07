@@ -351,11 +351,11 @@ describe('QuickFilters', () => {
       resolveRefresh = resolve;
     }));
 
-    rerender(renderQuickFilters({ q: 'scenario:ssh AND country:DE' }, true));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND ip:1.2.3.4' }, true));
     expect(screen.getByText('DE')).toBeInTheDocument();
     expect(screen.queryByText('No values')).not.toBeInTheDocument();
 
-    rerender(renderQuickFilters({ q: 'scenario:ssh AND country:DE' }, false));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND ip:1.2.3.4' }, false));
     await waitFor(() => expect(api.fetchFacet).toHaveBeenCalledTimes(2));
     expect(screen.getByText('DE')).toBeInTheDocument();
     expect(screen.getByText('Loading values...')).toHaveClass('sr-only');
@@ -370,6 +370,52 @@ describe('QuickFilters', () => {
     });
     await waitFor(() => expect(screen.getByText('US')).toBeInTheDocument());
     expect(screen.queryByText('DE')).not.toBeInTheDocument();
+  });
+
+  test('keeps values loaded through "Show more" when the facet\'s own selection changes', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'First AS', count: 9 }],
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Second AS', count: 4 }],
+        offset: 1,
+        has_more: false,
+      });
+    const { rerender } = render(renderQuickFilters({ q: 'scenario:ssh' }));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"Second AS"' }));
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"Second AS" AND -as:"First AS"' }));
+
+    expect(screen.getByText('First AS')).toBeInTheDocument();
+    expect(screen.getByText('Second AS')).toBeInTheDocument();
+    expect(screen.queryByText('Loading values...')).not.toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
   });
 
   test('uses the same lazy drawer interaction at desktop widths', async () => {
