@@ -1162,6 +1162,8 @@ Run `pnpm loadtest:benchmark:statistics` for an isolated A/B comparison of captu
 
 `cache.db` uses SQLite incremental auto-vacuum by default and reclaims free pages while idle. A cache created with `storage.incrementalVacuumEnabled: false` keeps that format. If startup reports reclaimable space, stop CrowdSec Web UI, delete `cache.db`, `cache.db-wal`, and `cache.db-shm`, and start it again. The cache is recreated with incremental auto-vacuum and refilled by a full synchronization.
 
+SQLite keeps temporary tables and sort spills in temporary files when the system temporary directory (`/tmp` in the container, or the directory named by `SQLITE_TMPDIR` or `TMPDIR`) is writable, which keeps them off the process heap. If no temporary directory is writable, for example with a read-only container filesystem, it falls back to in-memory temporary tables and nothing breaks; mounting a writable `tmpfs` at `/tmp` restores the lower memory use. Helper processes for queries, statistics and synchronization exit after a minute without work and start again on demand.
+
 ## Documentation
 
 | Guide | Contents |

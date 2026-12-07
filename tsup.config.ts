@@ -17,5 +17,5 @@ export default defineConfig({
   sourcemap: true,
   splitting: false,
   dts: false,
-  external: ['better-sqlite3', 'local-reverse-geocoder'],
+  external: ['better-sqlite3'],
 });

@@ -5,6 +5,7 @@ import type {
   FacetField,
 } from '../../shared/contracts';
 import type { DashboardAttackLocationAccumulator } from '../dashboard-locations';
+import type { RecordTable } from '../utils/record-table';
 
 export interface PageRequest {
   page: number;
@@ -75,8 +76,8 @@ export interface DashboardStatsCache {
   primaryOnly: boolean;
   changeEpoch: number;
   changeRevision: number;
-  alerts: DashboardAlertStatsRecord[];
-  decisions: DashboardDecisionStatsRecord[];
+  alerts: RecordTable<DashboardAlertStatsRecord>;
+  decisions: RecordTable<DashboardDecisionStatsRecord>;
   totals: DashboardStatsTotals;
 }
 

@@ -1,0 +1,47 @@
+/**
+ * Memory settings shared by every SQLite connection of the application.
+ *
+ * Memory-mapping the database makes every page a connection touches count as
+ * resident memory of that process, which for a large cache database meant
+ * hundreds of megabytes per process. Regular reads leave those pages to the
+ * operating system's file cache, which it can reclaim at any time. The page
+ * cache of a connection is kept small for the same reason, and temporary
+ * tables and sort spills go to temporary files instead of the process heap,
+ * where the long-running sync worker would otherwise retain them.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+
+export const SQLITE_CACHE_KIB = 8 * 1024;
+export const SQLITE_MMAP_BYTES = 0;
+
+/** Directories SQLite tries, in order, for temporary files on this platform. */
+function temporaryDirectoryCandidates(env: NodeJS.ProcessEnv): string[] {
+  if (process.platform === 'win32') return [os.tmpdir()];
+  return [env.SQLITE_TMPDIR, env.TMPDIR, '/var/tmp', '/usr/tmp', '/tmp'].filter((entry): entry is string => Boolean(entry));
+}
+
+/**
+ * Temporary files need a writable directory. A container with a read-only root
+ * filesystem and no writable /tmp would make every query that needs a temporary
+ * table fail, so such an environment keeps the previous in-memory behaviour.
+ */
+export function resolveTempStore(
+  env: NodeJS.ProcessEnv = process.env,
+  isWritable: (directory: string) => boolean = (directory) => {
+    try {
+      fs.accessSync(directory, fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+): 'FILE' | 'MEMORY' {
+  return temporaryDirectoryCandidates(env).some(isWritable) ? 'FILE' : 'MEMORY';
+}
+
+export function sqliteMemoryPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempStore()): string[] {
+  return [`cache_size = -${SQLITE_CACHE_KIB}`, `temp_store = ${tempStore}`, `mmap_size = ${SQLITE_MMAP_BYTES}`];
+}
+
+export const SQLITE_MEMORY_PRAGMAS = sqliteMemoryPragmas();

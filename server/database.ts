@@ -1,4 +1,5 @@
 import { initStatisticsCaptureSchema } from './statistics-capture';
+import { SQLITE_MEMORY_PRAGMAS } from './sqlite-memory';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'node:crypto';
@@ -3080,10 +3081,8 @@ function configureDatabase(database: Database, walEnabled: boolean, journalSizeL
   }
   database.exec('PRAGMA foreign_keys = ON');
   database.exec('PRAGMA synchronous = NORMAL');
-  database.exec('PRAGMA cache_size = -32000');
-  database.exec('PRAGMA temp_store = MEMORY');
+  for (const pragma of SQLITE_MEMORY_PRAGMAS) database.exec(`PRAGMA ${pragma}`);
   database.exec('PRAGMA busy_timeout = 5000');
-  database.exec('PRAGMA mmap_size = 268435456');
   registerDatabaseFunctions(database);
   return database;
 }
