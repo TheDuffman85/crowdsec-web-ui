@@ -418,6 +418,140 @@ describe('QuickFilters', () => {
     expect(api.fetchFacet).toHaveBeenCalledTimes(2);
   });
 
+  test('keeps values loaded through "Show more" when the facet is the only filter', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'First AS', count: 9 }],
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Second AS', count: 4 }],
+        offset: 1,
+        has_more: false,
+      });
+    const { rerender } = render(renderQuickFilters({}));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: '-as:"Second AS"' }));
+    rerender(renderQuickFilters({ q: '-as:"Second AS" AND -as:"First AS"' }));
+
+    expect(screen.getByText('First AS')).toBeInTheDocument();
+    expect(screen.getByText('Second AS')).toBeInTheDocument();
+    expect(screen.queryByText('Loading values...')).not.toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+  });
+
+  test('asks for the next page in the order of the first page after the facet\'s selection changes', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    // The selected value is pinned to the top of the first page.
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Pinned AS', count: 1 }, { value: 'First AS', count: 9 }],
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        field: 'as',
+        values: [{ value: 'Second AS', count: 4 }],
+        offset: 2,
+        has_more: false,
+      });
+    const selected = { q: 'scenario:ssh AND as:"Pinned AS"' };
+    const { rerender } = render(renderQuickFilters(selected));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    expect(await screen.findByText('Pinned AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh' }));
+    await user.click(screen.getByRole('button', { name: 'Show more' }));
+
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(2);
+    expect(api.fetchFacet).toHaveBeenLastCalledWith('alerts', 'as', selected, expect.objectContaining({ offset: 2 }));
+  });
+
+  test('starts again from the first page when returning to a scope that another scope replaced', async () => {
+    const user = userEvent.setup();
+    const renderQuickFilters = (filters: Record<string, string>) => (
+      <I18nContext.Provider value={i18n}>
+        <QuickFilters
+          page="alerts"
+          fields={[{ field: 'as', label: 'AS' }]}
+          filters={filters}
+          searchAst={null}
+          onSelectionChange={vi.fn()}
+          dateRange={{ start: '', end: '' }}
+          onDateRangeChange={vi.fn()}
+          onClearAll={vi.fn()}
+        />
+      </I18nContext.Provider>
+    );
+    vi.mocked(api.fetchFacet)
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'First AS', count: 9 }], offset: 0, has_more: true })
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'Second AS', count: 4 }], offset: 1, has_more: false })
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'Other AS', count: 2 }], offset: 0, has_more: false })
+      .mockResolvedValueOnce({ field: 'as', values: [{ value: 'First AS', count: 9 }], offset: 0, has_more: true });
+    const { rerender } = render(renderQuickFilters({ q: 'scenario:ssh' }));
+
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'AS' }));
+    await user.click(await screen.findByRole('button', { name: 'Show more' }));
+    expect(await screen.findByText('Second AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:http' }));
+    expect(await screen.findByText('Other AS')).toBeInTheDocument();
+
+    rerender(renderQuickFilters({ q: 'scenario:ssh AND -as:"First AS"' }));
+    expect(await screen.findByText('First AS')).toBeInTheDocument();
+    expect(api.fetchFacet).toHaveBeenCalledTimes(4);
+    expect(api.fetchFacet).toHaveBeenLastCalledWith(
+      'alerts',
+      'as',
+      { q: 'scenario:ssh AND -as:"First AS"' },
+      expect.objectContaining({ offset: 0 }),
+    );
+    expect(screen.queryByText('Second AS')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show more' })).toBeInTheDocument();
+  });
+
   test('uses the same lazy drawer interaction at desktop widths', async () => {
     const user = userEvent.setup();
     const { rerender } = renderFilters({ busy: true });

@@ -901,9 +901,17 @@ function FacetGroup({
     useLayoutEffect(() => {
         filtersRef.current = filters;
     });
+    // The server lists a facet's selected values first. "Show more" asks with the
+    // filters that loaded the first page, so a selection changed since then
+    // keeps that order and no value is skipped or repeated across pages.
+    const firstPageFiltersRef = useRef<{ baseKey: string; filters: Record<string, string> } | null>(null);
     const searchValuesKey = JSON.stringify(searchValues);
     const requestBaseKey = `${scopeKey}\u0000${debouncedSearch}\u0000${searchValuesKey}\u0000${String(refreshKey)}`;
-    const offset = pagination.baseKey === requestBaseKey ? pagination.offset : 0;
+    // A later page only continues the list it was asked for. Once another scope
+    // replaced that list, returning to the scope starts again from the first page.
+    const offset = pagination.baseKey === requestBaseKey && result.baseKey === requestBaseKey
+        ? pagination.offset
+        : 0;
     const requestKey = `${requestBaseKey}\u0000${offset}\u0000${retryKey}`;
     // Keep the last successful values visible while a changed filter waits for the
     // primary list and its replacement facet request to settle. Clearing here
@@ -929,7 +937,12 @@ function FacetGroup({
         const controller = new AbortController();
         const generation = ++requestGenerationRef.current;
 
-        void fetchFacet(page, definition.field, filtersRef.current, {
+        const firstPage = firstPageFiltersRef.current;
+        const requestFilters = offset > 0 && firstPage?.baseKey === requestBaseKey
+            ? firstPage.filters
+            : filtersRef.current;
+
+        void fetchFacet(page, definition.field, requestFilters, {
             search: debouncedSearch,
             searchValues,
             offset,
@@ -937,6 +950,11 @@ function FacetGroup({
             signal: controller.signal,
         }).then((response) => {
             if (generation !== requestGenerationRef.current) return;
+            if (offset === 0) {
+                firstPageFiltersRef.current = { baseKey: requestBaseKey, filters: requestFilters };
+                // A new first page collapses the list, so an earlier "Show more" is not resumed.
+                setPagination((current) => (current.offset === 0 ? current : { baseKey: '', offset: 0 }));
+            }
             setResult((current) => ({
                 baseKey: requestBaseKey,
                 requestKey,
@@ -1219,6 +1237,8 @@ function getFacetScopeKey(
         const compiled = compile(scoped.q, { machineEnabled: true, originEnabled: true });
         if (compiled.ok) scoped.q = serializeSearchNode(removeSearchField(compiled.ast, field));
     }
+    // A query that held only this facet's selection prunes to "": the same scope as no query.
+    if (!scoped.q?.trim()) delete scoped.q;
     return JSON.stringify(scoped);
 }
 
