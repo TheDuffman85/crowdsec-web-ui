@@ -33,6 +33,7 @@ function fakeClient(name: string, options: { failAdd?: boolean } = {}) {
     checkAllowlist: vi.fn(async (): Promise<{ allowlisted: boolean; reason?: string }> => ({ allowlisted: false })),
     deleteAlert: vi.fn(async () => ({ message: `${name} alert deleted` })),
     deleteDecision: vi.fn(async () => ({ message: `${name} decision deleted` })),
+    deleteDecisionsByValue: vi.fn(async (): Promise<number> => 0),
   };
 }
 
@@ -1014,6 +1015,8 @@ describe('multi-instance API', () => {
       expect(primary.deleteAlert).toHaveBeenCalledExactlyOnceWith('7');
       expect(secondary.deleteDecision).toHaveBeenCalledExactlyOnceWith('9');
       expect(secondary.deleteAlert).toHaveBeenCalledExactlyOnceWith('7');
+      expect(primary.deleteDecisionsByValue).toHaveBeenCalledExactlyOnceWith('1.2.3.4');
+      expect(secondary.deleteDecisionsByValue).toHaveBeenCalledExactlyOnceWith('1.2.3.4');
       expect(await response.json()).toMatchObject({ succeeded: 2, failed: 0 });
     } finally {
       controller.stopBackgroundTasks();

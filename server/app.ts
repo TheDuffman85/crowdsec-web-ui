@@ -1160,6 +1160,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     deleteAlertsByRefs,
     deleteDecisionsByIdsInChunks,
     deleteEntriesByIp,
+    expireDecisionsByValueOnInstance,
     handleApiError,
   } = createDeletionService({
     state: deletionServiceState,
@@ -1776,13 +1777,58 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     if (!client.hasToken() && !await client.login(`cleanup ${instance.name}`)) {
       throw new Error(client.getStatus().lastError || 'Authentication failed');
     }
-    const alerts = (await client.fetchAlerts(instance.sync.lookbackPeriod || config.lookbackPeriod)) as AlertRecord[];
-    const matching = alerts.filter((alert) => getAlertSourceValue(alert.source) === ip);
+    // Ask LAPI for this source value only, and let any failed request fail the
+    // cleanup: loading every alert can time out, and a partial list would look
+    // like "nothing to delete" while the ban stays in place (#612). The second
+    // request finds long-lived decisions whose alert is older than the lookback.
+    const filters = { value: ip, requireAllScopes: true };
+    const [recentAlerts, activeAlerts] = await Promise.all([
+      client.fetchAlerts(instance.sync.lookbackPeriod || config.lookbackPeriod, null, filters),
+      client.fetchAlerts(null, null, { ...filters, hasActiveDecision: true }),
+    ]);
+    const alertsById = new Map<string, AlertRecord>();
+    for (const alert of [...recentAlerts, ...activeAlerts] as AlertRecord[]) {
+      if (alert?.id !== undefined && alert.id !== null) alertsById.set(String(alert.id), alert);
+    }
+    // LAPI already matched the value; this also keeps a server that ignores the filter from widening the cleanup.
+    const matching = Array.from(alertsById.values()).filter((alert) => getAlertSourceValue(alert.source) === ip);
+
+    // Decisions for the IP can also sit in alerts with another source, such as a
+    // blocklist import, so expire them by value as well. This runs before the
+    // alerts are queued: LAPI's count then also holds the matched alerts' own
+    // active decisions, which are subtracted so they are not counted twice.
+    const nowMs = Date.now();
+    const linkedActiveDecisionIds = new Set(matching.flatMap((alert) => (alert.decisions || [])
+      .filter((decision) => String(decision.value) === ip && isUpstreamDecisionActive(decision, nowMs))
+      .map((decision) => String(decision.id))));
+    let expiredByValue = 0;
+    let expireError: unknown = null;
+    try {
+      expiredByValue = await expireDecisionsByValueOnInstance(instanceId, ip);
+    } catch (error) {
+      if (isPermissionError(error as Error)) throw error;
+      expireError = error;
+    }
+
     const result = await deleteAlertsByRefs(
       matching.map((alert) => ({ instance_id: instanceId, id: String(alert.id) })),
       new Map(matching.map((alert) => [String(alert.id), alert])),
     );
+    const standaloneDecisions = Math.max(0, expiredByValue - linkedActiveDecisionIds.size);
+    result.requested_decisions += standaloneDecisions;
+    result.deleted_decisions += standaloneDecisions;
+    if (expireError) result.failed.push(toFailure('decision', ip, expireError as Error));
     return { ...result, ip };
+  }
+
+  /** Whether a decision from a LAPI alert response had not expired at `nowMs`; without an end it counts as active. */
+  function isUpstreamDecisionActive(decision: { stop_at?: string; until?: string; duration?: string }, nowMs: number): boolean {
+    const end = decision.stop_at || decision.until;
+    if (end) {
+      const endMs = Date.parse(end);
+      if (Number.isFinite(endMs)) return endMs > nowMs;
+    }
+    return decision.duration ? !decision.duration.trim().startsWith('-') : true;
   }
 
   function scheduleInstanceRefresh(instanceId: string): void {

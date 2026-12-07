@@ -255,6 +255,193 @@ describe('audit log', () => {
     }
   });
 
+  test('per-instance IP cleanup asks LAPI for the IP only, so slow unfiltered alert queries do not hide it (#612)', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Like the LAPI in #612: unfiltered queries load a large blocklist import and
+    // time out, the range scope answers fast, and a value-filtered query is cheap.
+    const { controller, database, lapiClient, fetchCalls } = createController({
+      fetchResolver: (url, init) => {
+        // The alert's own decision is still active, so LAPI expires and counts it here too.
+        if (url.includes('/v1/decisions?') && init?.method === 'DELETE') return Response.json({ nbDeleted: '1' });
+        if (!url.includes('/v1/alerts?') || (init?.method && init.method !== 'GET')) return undefined;
+        const params = new URL(url).searchParams;
+        if (params.get('value') === '1.2.3.4') return Response.json([sampleAlert()]);
+        if (params.get('scope') === 'range') return Response.json([]);
+        return Response.json({ message: 'timeout' }, { status: 500 });
+      },
+    });
+    try {
+      await lapiClient.login();
+
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/cleanup/by-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: '1.2.3.4', scope: 'instance', instance_id: 'default' }),
+      }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        succeeded: 1,
+        failed: 0,
+        results: [{ instance_id: 'default', success: true, result: { deleted_alerts: 1, deleted_decisions: 1 } }],
+      });
+
+      expect(fetchCalls.filter((call) => call.method === 'DELETE' && call.url.includes('/v1/decisions?')).map((call) => call.url))
+        .toEqual(['http://crowdsec:8080/v1/decisions?value=1.2.3.4']);
+      const alertQueries = fetchCalls.filter((call) => call.method === 'GET' && call.url.includes('/v1/alerts?'));
+      expect(alertQueries.length).toBeGreaterThan(0);
+      expect(alertQueries.every((call) => new URL(call.url).searchParams.get('value') === '1.2.3.4')).toBe(true);
+      expect(auditEntries(logSpy)).toEqual([expect.objectContaining({
+        action: 'cleanup.by-ip',
+        instance_results: [{ instance_id: 'default', instance: 'CrowdSec', outcome: 'queued' }],
+        deleted_alerts: 1,
+        deleted_decisions: 1,
+        outcome: 'queued',
+      })]);
+      await vi.waitFor(() => expect(fetchCalls.some((call) => call.method === 'DELETE' && call.url.endsWith('/v1/decisions/10'))).toBe(true));
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      logSpy.mockRestore();
+      errorSpy.mockRestore();
+      destroyTempDir();
+    }
+  });
+
+  test('per-instance IP cleanup reports a failure, not success, when the alert lookup fails (#612)', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { controller, database, lapiClient, fetchCalls } = createController({
+      fetchResolver: (url, init) => {
+        if (!url.includes('/v1/alerts?') || (init?.method && init.method !== 'GET')) return undefined;
+        // Only the range scope answers; every other alert query times out.
+        if (new URL(url).searchParams.get('scope') === 'range') return Response.json([]);
+        return Response.json({ message: 'timeout' }, { status: 500 });
+      },
+    });
+    try {
+      await lapiClient.login();
+
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/cleanup/by-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: '1.2.3.4', scope: 'instance', instance_id: 'default' }),
+      }));
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({
+        succeeded: 0,
+        failed: 1,
+        results: [{ instance_id: 'default', success: false, error: expect.stringContaining('500') }],
+      });
+      expect(fetchCalls.some((call) => call.method === 'DELETE')).toBe(false);
+      expect(auditEntries(logSpy)).toEqual([expect.objectContaining({
+        action: 'cleanup.by-ip',
+        instance_results: [{ instance_id: 'default', instance: 'CrowdSec', outcome: 'failure' }],
+        deleted_alerts: 0,
+        deleted_decisions: 0,
+        outcome: 'failure',
+      })]);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      logSpy.mockRestore();
+      errorSpy.mockRestore();
+      destroyTempDir();
+    }
+  });
+
+  test('per-instance IP cleanup also expires decisions for the IP that sit in alerts with another source', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // A blocklist import: one alert whose source is the list, with a decision per IP.
+    const blocklistAlert = sampleAlert({
+      id: 30,
+      uuid: 'blocklist-30',
+      scenario: 'lists:firehol',
+      source: { scope: 'lists:firehol', value: 'firehol' },
+      decisions: [
+        { id: 31, type: 'ban', value: '1.2.3.4', duration: '24h', origin: 'lists', simulated: false },
+        { id: 32, type: 'ban', value: '5.6.7.8', duration: '24h', origin: 'lists', simulated: false },
+      ],
+    });
+    const { controller, database, lapiClient, fetchCalls } = createController({
+      fetchResolver: (url, init) => {
+        if (url.includes('/v1/decisions?') && init?.method === 'DELETE') return Response.json({ nbDeleted: '1' });
+        return undefined;
+      },
+    });
+    try {
+      seedAlert(database, blocklistAlert);
+      await lapiClient.login();
+
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/cleanup/by-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: '1.2.3.4', scope: 'instance', instance_id: 'default' }),
+      }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        succeeded: 1,
+        results: [{ instance_id: 'default', success: true, result: { deleted_alerts: 0, deleted_decisions: 1 } }],
+      });
+
+      expect(fetchCalls.filter((call) => call.method === 'DELETE').map((call) => call.url))
+        .toEqual(['http://crowdsec:8080/v1/decisions?value=1.2.3.4']);
+      // The cache drops the expired decision but keeps the list's other IPs and the alert.
+      expect(database.getDecisionById('31')).toBeFalsy();
+      expect(database.getDecisionById('32')).toBeTruthy();
+      expect(database.getAlertInternalId('default', 30)).not.toBeNull();
+      expect(auditEntries(logSpy)).toEqual([expect.objectContaining({
+        action: 'cleanup.by-ip',
+        deleted_alerts: 0,
+        deleted_decisions: 1,
+        outcome: 'success',
+      })]);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      logSpy.mockRestore();
+      destroyTempDir();
+    }
+  });
+
+  test('per-instance IP cleanup reports a partial result when expiring decisions by value fails', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { controller, database, lapiClient } = createController({
+      fetchResolver: (url, init) => {
+        if (url.includes('/v1/decisions?') && init?.method === 'DELETE') return Response.json({ message: 'boom' }, { status: 500 });
+        if (url.includes('/v1/alerts?') && new URL(url).searchParams.get('value') === '1.2.3.4') return Response.json([sampleAlert()]);
+        return undefined;
+      },
+    });
+    try {
+      await lapiClient.login();
+
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/cleanup/by-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: '1.2.3.4', scope: 'instance', instance_id: 'default' }),
+      }));
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({
+        results: [{
+          instance_id: 'default',
+          success: false,
+          result: { deleted_alerts: 1, deleted_decisions: 1, failed: [{ kind: 'decision', id: '1.2.3.4' }] },
+        }],
+      });
+      expect(auditEntries(logSpy)).toEqual([expect.objectContaining({
+        action: 'cleanup.by-ip',
+        instance_results: [{ instance_id: 'default', instance: 'CrowdSec', outcome: 'partial' }],
+        outcome: 'partial',
+      })]);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      logSpy.mockRestore();
+      destroyTempDir();
+    }
+  });
+
   test('identifies successful and failed targets in partial bulk deletions', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { controller, database, lapiClient } = createController({

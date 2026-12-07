@@ -1721,6 +1721,12 @@ export class CrowdsecDatabase {
     if (internalId !== null) this.deleteCachedAlerts([internalId]);
   }
 
+  /** Internal IDs of one instance's cached decisions for exactly this value that have not expired yet. */
+  getActiveDecisionIdsByValue(instanceId: string, value: string, now: string): string[] {
+    return (this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND value = ? AND stop_at > ?')
+      .all(instanceId, value, now) as IdRow[]).map((row) => String(row.id));
+  }
+
   deleteDecisionByInstanceId(instanceId: string, upstreamId: string | number): void {
     const internalId = this.getDecisionInternalId(instanceId, upstreamId);
     if (internalId !== null) this.deleteDecision(internalId);

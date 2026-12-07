@@ -711,6 +711,28 @@ async function deleteEntriesByIp(ip: string): Promise<BulkDeleteResult> {
   return result;
 }
 
+/**
+ * Expires on one LAPI every active decision for exactly this value, also those
+ * in alerts whose source is something else (a blocklist import, for example),
+ * and drops them from the cache. Returns how many decisions LAPI expired.
+ */
+async function expireDecisionsByValueOnInstance(instanceId: string, value: string): Promise<number> {
+  const client = lapiClients.get(instanceId) as LapiClient | undefined;
+  if (!client) throw new Error(`Unknown CrowdSec instance ${instanceId}`);
+  const expired = await client.deleteDecisionsByValue(value);
+  await syncWorker.runExclusive(() => {
+    const now = new Date().toISOString();
+    const ids = database.getActiveDecisionIdsByValue(instanceId, value, now);
+    if (ids.length === 0) return;
+    database.transaction<void>(() => {
+      database.deleteCachedDecisions(ids);
+      database.refreshDecisionDuplicateFlags(now);
+    })(undefined);
+  });
+  invalidateDashboardStatsCache();
+  return expired;
+}
+
 async function handleApiError(
   error: AnyError,
   context: HonoContext,
@@ -762,6 +784,7 @@ async function handleApiError(
     deleteAlertsByRefs,
     deleteDecisionsByIdsInChunks,
     deleteEntriesByIp,
+    expireDecisionsByValueOnInstance,
     handleApiError,
   };
 }

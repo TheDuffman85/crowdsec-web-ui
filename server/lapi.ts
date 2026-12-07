@@ -68,6 +68,12 @@ export interface FetchAlertsFilters {
    * the newest alert.
    */
   hasActiveDecision?: boolean;
+  /**
+   * Only alerts whose source value is exactly this IP or range (LAPI `value=`,
+   * an exact match on the alert's source value). Sent as one unscoped request
+   * so that a failure is thrown instead of returning a partial list.
+   */
+  value?: string;
   relativeWindow?: {
     /** Ignored when `hasActiveDecision` is set. */
     startMs: number;
@@ -405,12 +411,15 @@ export class LapiClient {
       params.append('simulated', String(this.simulationsEnabled));
       if (filters.origin) params.append('origin', filters.origin);
       if (filters.scenario) params.append('scenario', filters.scenario);
+      if (filters.value) params.append('value', filters.value);
       params.append('include_capi', String(includeCapi));
       if (scope) params.append('scope', scope);
       return params;
     };
 
-    const singleScopeOnly = filters.singleScopeOnly ?? (isCapiOrigin || isListsOrigin);
+    // A value filter already narrows the result to one source, so the scoped
+    // requests would only repeat it and could each fail on their own.
+    const singleScopeOnly = filters.singleScopeOnly ?? (isCapiOrigin || isListsOrigin || Boolean(filters.value));
     const scopes: Array<'ip' | 'range' | undefined> = singleScopeOnly
       ? [undefined]
       : [undefined, 'ip', 'range'];
@@ -531,6 +540,18 @@ export class LapiClient {
   async deleteDecision(decisionId: string | number): Promise<unknown> {
     const response = await this.fetchLapi(`/v1/decisions/${decisionId}`, { method: 'DELETE' });
     return response.data;
+  }
+
+  /**
+   * Expires every active decision whose value is exactly `value` and returns how
+   * many LAPI expired. Unlike `cscli decisions delete --ip`, which sends `ip=`,
+   * this does not also expire a range decision that only contains the value.
+   */
+  async deleteDecisionsByValue(value: string): Promise<number> {
+    const params = new URLSearchParams({ value });
+    const response = await this.fetchLapi<{ nbDeleted?: string | number }>(`/v1/decisions?${params.toString()}`, { method: 'DELETE' });
+    const count = Number(response.data?.nbDeleted);
+    return Number.isFinite(count) && count > 0 ? count : 0;
   }
 
   async deleteAlert(alertId: string | number): Promise<unknown> {
