@@ -307,7 +307,7 @@
   "components.worldMap.attackMarkers": "علامات الهجوم",
   "components.worldMap.entryActivity": "{alerts} تنبيهات، {decisions} قرارات نشطة",
   "components.worldMap.instanceLayer": "المثيلات",
-  "components.worldMap.ipGeolocationAttribution": "تحديد الموقع الجغرافي لعناوين IP بواسطة DB-IP",
+  "components.worldMap.dataAttribution": "بيانات الخريطة",
   "components.worldMap.layers": "طبقات الخريطة",
   "components.worldMap.localAddresses": "العناوين المحلية",
   "components.worldMap.localAddressesAt": "العناوين المحلية في {location}",

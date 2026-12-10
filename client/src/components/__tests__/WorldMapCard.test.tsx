@@ -294,7 +294,7 @@ describe('WorldMapCard', () => {
       expect(canvasContext.arc).toHaveBeenCalledWith(
         -400 + markerX * 4,
         -225 + markerY * 4,
-        2.5,
+        3,
         0,
         Math.PI * 2,
       );
@@ -362,7 +362,7 @@ describe('WorldMapCard', () => {
     expect(canvasContext.arc).toHaveBeenLastCalledWith(
       -200 + markerX * 1.5,
       -112.5 + markerY * 1.5,
-      2.5,
+      3,
       0,
       Math.PI * 2,
     );
@@ -371,7 +371,7 @@ describe('WorldMapCard', () => {
     expect(canvasContext.arc).toHaveBeenLastCalledWith(
       -400 + markerX * 2,
       -225 + markerY * 2,
-      2.5,
+      3,
       0,
       Math.PI * 2,
     );
@@ -464,7 +464,10 @@ describe('WorldMapCard', () => {
     const overlay = await screen.findByTestId('world-map-layer-markers');
     expect(overlay).toHaveAttribute('data-allowlist-marker-count', '1');
     expect(overlay).toHaveAttribute('data-instance-marker-count', '1');
-    expect(screen.getByRole('link', { name: 'IP geolocation by DB-IP' })).toHaveAttribute('href', 'https://db-ip.com');
+    expect(within(overlay).getByTestId('world-map-layer-marker-pulses')).toBeInstanceOf(HTMLCanvasElement);
+    expect(screen.getByRole('link', { name: 'DB-IP' })).toHaveAttribute('href', 'https://db-ip.com');
+    expect(screen.getByRole('link', { name: 'GeoNames' })).toHaveAttribute('href', 'https://www.geonames.org');
+    expect(screen.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/');
 
     vi.spyOn(screen.getByTestId('world-map-content'), 'getBoundingClientRect').mockReturnValue({
       bottom: 450, height: 450, left: 0, right: 800, top: 0, width: 800, x: 0, y: 0, toJSON: () => ({}),
@@ -500,7 +503,7 @@ describe('WorldMapCard', () => {
     await waitFor(() => expect(screen.queryByTestId('world-map-layer-markers')).not.toBeInTheDocument());
   });
 
-  test('shows no layer legend or attribution without map layers', async () => {
+  test('shows only the attack marker toggle and GeoNames credit without map layers', async () => {
     render(
       <WorldMapCard
         data={[]}
@@ -510,8 +513,10 @@ describe('WorldMapCard', () => {
       />,
     );
     await waitFor(() => expect(screen.getByTestId('choropleth')).toBeInTheDocument());
-    expect(screen.queryByRole('group', { name: 'Map layers' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'IP geolocation by DB-IP' })).not.toBeInTheDocument();
+    const legend = screen.getByRole('group', { name: 'Map layers' });
+    expect(within(legend).getAllByRole('button').map((button) => button.textContent)).toEqual(['Attack markers']);
+    expect(screen.queryByRole('link', { name: 'DB-IP' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'GeoNames' })).toBeInTheDocument();
   });
 
   test('does not render the marker overlay when animation is disabled', async () => {
@@ -588,17 +593,17 @@ describe('WorldMapCard', () => {
       <WorldMapCard data={[]} onCountrySelect={vi.fn()} selectedCountry={null} />,
     );
 
-    const toggle = screen.getByRole('switch', { name: 'Attack markers' });
-    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    const toggle = await screen.findByRole('button', { name: 'Attack markers' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => expect(window.localStorage.getItem('crowdsec-web-ui:dashboard:map-animation-enabled')).toBe('true'));
 
     fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
     await waitFor(() => expect(window.localStorage.getItem('crowdsec-web-ui:dashboard:map-animation-enabled')).toBe('false'));
 
     unmount();
     render(<WorldMapCard data={[]} onCountrySelect={vi.fn()} selectedCountry={null} />);
-    expect(screen.getByRole('switch', { name: 'Attack markers' })).toHaveAttribute('aria-checked', 'false');
+    expect(await screen.findByRole('button', { name: 'Attack markers' })).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('defaults attack markers off for reduced motion but honors an explicit opt-in', async () => {
@@ -622,8 +627,8 @@ describe('WorldMapCard', () => {
       />,
     );
 
-    const toggle = screen.getByRole('switch', { name: 'Attack markers' });
-    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    const toggle = await screen.findByRole('button', { name: 'Attack markers' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByTestId('world-map-attack-markers')).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
@@ -642,7 +647,7 @@ describe('WorldMapCard', () => {
       />,
     );
     expect(await screen.findByTestId('world-map-attack-markers')).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: 'Attack markers' })).toHaveAttribute('aria-checked', 'true');
+    expect(await screen.findByRole('button', { name: 'Attack markers' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('does not remount the choropleth when selectedCountry changes', async () => {

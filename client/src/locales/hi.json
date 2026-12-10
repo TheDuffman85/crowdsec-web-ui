@@ -307,7 +307,7 @@
   "components.worldMap.attackMarkers": "आक्रमण मार्कर",
   "components.worldMap.entryActivity": "{alerts} अलर्ट, {decisions} सक्रिय निर्णय",
   "components.worldMap.instanceLayer": "इंस्टेंस",
-  "components.worldMap.ipGeolocationAttribution": "DB-IP द्वारा IP भू-स्थान",
+  "components.worldMap.dataAttribution": "मानचित्र डेटा",
   "components.worldMap.layers": "मानचित्र परतें",
   "components.worldMap.localAddresses": "स्थानीय पते",
   "components.worldMap.localAddressesAt": "{location} पर स्थानीय पते",

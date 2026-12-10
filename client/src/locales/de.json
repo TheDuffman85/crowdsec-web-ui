@@ -307,7 +307,7 @@
   "components.worldMap.attackMarkers": "Angriffsmarkierungen",
   "components.worldMap.entryActivity": "{alerts} Alarme, {decisions} aktive Entscheidungen",
   "components.worldMap.instanceLayer": "Instanzen",
-  "components.worldMap.ipGeolocationAttribution": "IP-Geolokalisierung von DB-IP",
+  "components.worldMap.dataAttribution": "Kartendaten",
   "components.worldMap.layers": "Kartenebenen",
   "components.worldMap.localAddresses": "Lokale Adressen",
   "components.worldMap.localAddressesAt": "Lokale Adressen bei {location}",

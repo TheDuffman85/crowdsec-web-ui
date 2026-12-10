@@ -309,7 +309,7 @@
   "components.worldMap.attackMarkers": "공격 마커",
   "components.worldMap.entryActivity": "경고 {alerts}개, 활성 결정 {decisions}개",
   "components.worldMap.instanceLayer": "인스턴스",
-  "components.worldMap.ipGeolocationAttribution": "IP 위치 정보 제공: DB-IP",
+  "components.worldMap.dataAttribution": "지도 데이터",
   "components.worldMap.layers": "지도 레이어",
   "components.worldMap.localAddresses": "로컬 주소",
   "components.worldMap.localAddressesAt": "{location}의 로컬 주소",

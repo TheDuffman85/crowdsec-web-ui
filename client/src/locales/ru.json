@@ -307,7 +307,7 @@
   "components.worldMap.attackMarkers": "Маркеры атак",
   "components.worldMap.entryActivity": "оповещений: {alerts}, активных решений: {decisions}",
   "components.worldMap.instanceLayer": "Экземпляры",
-  "components.worldMap.ipGeolocationAttribution": "IP-геолокация от DB-IP",
+  "components.worldMap.dataAttribution": "Данные карты",
   "components.worldMap.layers": "Слои карты",
   "components.worldMap.localAddresses": "Локальные адреса",
   "components.worldMap.localAddressesAt": "Локальные адреса: {location}",

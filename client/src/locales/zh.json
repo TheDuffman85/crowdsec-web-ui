@@ -307,7 +307,7 @@
   "components.worldMap.attackMarkers": "攻击标记",
   "components.worldMap.entryActivity": "{alerts} 条告警，{decisions} 条有效决策",
   "components.worldMap.instanceLayer": "实例",
-  "components.worldMap.ipGeolocationAttribution": "IP 地理位置数据来自 DB-IP",
+  "components.worldMap.dataAttribution": "地图数据",
   "components.worldMap.layers": "地图图层",
   "components.worldMap.localAddresses": "本地地址",
   "components.worldMap.localAddressesAt": "位于 {location} 的本地地址",

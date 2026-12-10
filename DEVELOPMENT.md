@@ -29,7 +29,7 @@ pnpm run geoip:data
 - `geocoder:data` downloads the `cities5000` and admin-1 extracts used for location labels.
 - Delete `geonames/` and rerun the command to refresh the local snapshot.
 - Packaged images contain a build-time snapshot and never download it at runtime.
-- GeoNames data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- GeoNames data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the world map always credits GeoNames.
 
 ### IP geolocation data
 

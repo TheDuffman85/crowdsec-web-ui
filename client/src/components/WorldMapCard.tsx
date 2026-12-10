@@ -9,7 +9,6 @@ import {
     type ReactZoomPanPinchRef,
 } from 'react-zoom-pan-pinch';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
-import { Switch } from './ui/Switch';
 import { Globe, ZoomIn, ZoomOut, RotateCcw, ShieldAlert, Gavel, MapPin, ShieldCheck, Server, TriangleAlert } from 'lucide-react';
 import { assetUrl } from '../lib/basePath';
 import type {
@@ -29,15 +28,21 @@ const geoUrl = assetUrl("/world-50m.json");
 const MAP_ANIMATION_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-animation-enabled';
 const MAP_ALLOWLIST_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-allowlist-layer-enabled';
 const MAP_INSTANCE_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-instance-layer-enabled';
+// Attack, allowlist and instance dots share one size.
+const MAP_MARKER_RADIUS = 3;
+const ATTACK_MARKER_COLOR = '#dc2626';
 const ALLOWLIST_MARKER_COLOR = '#16a34a';
 const ALLOWLIST_FLAGGED_RING_COLOR = '#dc2626';
 const INSTANCE_MARKER_COLOR = '#1d4ed8';
-const MAX_CONCURRENT_ATTACK_MARKER_PULSES = 25;
-const ATTACK_MARKER_PULSE_MIN_INTERVAL_MS = 60;
-const ATTACK_MARKER_PULSE_MAX_INTERVAL_MS = 120;
-const ATTACK_MARKER_PULSE_DURATION_MS = 2_200;
-const ATTACK_MARKER_PULSE_VISIBLE_DURATION_MS = ATTACK_MARKER_PULSE_DURATION_MS * 0.7;
-const ATTACK_MARKER_FRAME_INTERVAL_MS = 1_000 / 30;
+const ATTACK_MARKER_PULSE_COLOR = '#7f1d1d';
+const ALLOWLIST_MARKER_PULSE_COLOR = '#14532d';
+const INSTANCE_MARKER_PULSE_COLOR = '#1e3a8a';
+const MAX_CONCURRENT_MARKER_PULSES = 25;
+const MARKER_PULSE_MIN_INTERVAL_MS = 60;
+const MARKER_PULSE_MAX_INTERVAL_MS = 120;
+const MARKER_PULSE_DURATION_MS = 2_200;
+const MARKER_PULSE_VISIBLE_DURATION_MS = MARKER_PULSE_DURATION_MS * 0.7;
+const MARKER_PULSE_FRAME_INTERVAL_MS = 1_000 / 30;
 const MAX_STATIC_CANVAS_PIXEL_RATIO = 2;
 const MAX_ANIMATED_CANVAS_PIXEL_RATIO = 1;
 const MAP_WIDTH = 800;
@@ -101,9 +106,13 @@ type LayerMarker =
     | { kind: 'allowlist'; data: DashboardAllowlistLocationDatum; x: number; y: number }
     | { kind: 'instance'; data: DashboardInstanceLocationDatum; x: number; y: number };
 
-interface AttackMarkerPulse {
+interface PulseMarker {
     x: number;
     y: number;
+    color: string;
+}
+
+interface MarkerPulse extends PulseMarker {
     startedAt: number;
 }
 
@@ -176,6 +185,25 @@ function prepareAttackMarkerCanvas(
     return context;
 }
 
+function MapLayerToggle({ label, color, enabled, onToggle }: {
+    label: string;
+    color: string;
+    enabled: boolean;
+    onToggle: () => void;
+}) {
+    return (
+        <button
+            type="button"
+            aria-pressed={enabled}
+            onClick={onToggle}
+            className={`flex items-center gap-1.5 rounded border bg-white/90 px-2 py-1 text-[11px] font-medium shadow-sm dark:border-gray-600 dark:bg-gray-800/90 ${enabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400 line-through dark:text-gray-500'}`}
+        >
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />
+            {label}
+        </button>
+    );
+}
+
 function drawAttackMarkerDots(
     canvas: HTMLCanvasElement | null,
     markers: AttackMarker[],
@@ -191,7 +219,7 @@ function drawAttackMarkerDots(
     );
     if (!context) return;
 
-    context.fillStyle = '#dc2626';
+    context.fillStyle = ATTACK_MARKER_COLOR;
     context.strokeStyle = '#ffffff';
     context.lineWidth = 0.75;
 
@@ -200,7 +228,7 @@ function drawAttackMarkerDots(
         context.arc(
             viewportTransform.offsetX + marker.x * viewportTransform.scaleX,
             viewportTransform.offsetY + marker.y * viewportTransform.scaleY,
-            2.5,
+            MAP_MARKER_RADIUS,
             0,
             Math.PI * 2,
         );
@@ -242,7 +270,7 @@ function drawLayerMarkers(
             context.stroke();
         }
         context.beginPath();
-        context.arc(x, y, 3, 0, Math.PI * 2);
+        context.arc(x, y, MAP_MARKER_RADIUS, 0, Math.PI * 2);
         context.fillStyle = ALLOWLIST_MARKER_COLOR;
         context.fill();
         context.strokeStyle = '#ffffff';
@@ -254,15 +282,11 @@ function drawLayerMarkers(
         if (marker.kind !== 'instance') continue;
         const [x, y] = point(marker);
         context.beginPath();
-        context.arc(x, y, 8, 0, Math.PI * 2);
-        context.fillStyle = 'rgba(29, 78, 216, 0.2)';
-        context.fill();
-        context.beginPath();
-        context.arc(x, y, 4.5, 0, Math.PI * 2);
+        context.arc(x, y, MAP_MARKER_RADIUS, 0, Math.PI * 2);
         context.fillStyle = INSTANCE_MARKER_COLOR;
         context.fill();
         context.strokeStyle = '#ffffff';
-        context.lineWidth = 1.25;
+        context.lineWidth = 0.75;
         context.stroke();
     }
 }
@@ -279,9 +303,9 @@ function formatLocation(
     }, []).join(', ');
 }
 
-function drawAttackMarkerPulses(
+function drawMarkerPulses(
     canvas: HTMLCanvasElement | null,
-    pulses: AttackMarkerPulse[],
+    pulses: MarkerPulse[],
     now: number,
     viewportTransform: AttackMarkerViewport,
     mapWidth: number,
@@ -297,9 +321,9 @@ function drawAttackMarkerPulses(
 
     for (const pulse of pulses) {
         const elapsed = now - pulse.startedAt;
-        if (elapsed < 0 || elapsed >= ATTACK_MARKER_PULSE_VISIBLE_DURATION_MS) continue;
+        if (elapsed < 0 || elapsed >= MARKER_PULSE_VISIBLE_DURATION_MS) continue;
 
-        const progress = elapsed / ATTACK_MARKER_PULSE_VISIBLE_DURATION_MS;
+        const progress = elapsed / MARKER_PULSE_VISIBLE_DURATION_MS;
         const easedProgress = 1 - Math.pow(1 - progress, 3);
         const radius = 3 * (1 + 1.5 * easedProgress);
         const x = viewportTransform.offsetX + pulse.x * viewportTransform.scaleX;
@@ -308,7 +332,7 @@ function drawAttackMarkerPulses(
 
         context.beginPath();
         context.arc(x, y, radius, 0, Math.PI * 2);
-        context.strokeStyle = '#7f1d1d';
+        context.strokeStyle = pulse.color;
         context.lineWidth = 2.5;
         context.stroke();
 
@@ -319,6 +343,94 @@ function drawAttackMarkerPulses(
         context.stroke();
     }
     context.globalAlpha = 1;
+}
+
+// Pulses a random rotation of the markers on the canvas until the returned cleanup runs.
+function startMarkerPulses(
+    pulseCanvas: HTMLCanvasElement,
+    markers: PulseMarker[],
+    getViewport: () => AttackMarkerViewport,
+): () => void {
+    const markerOrder = markers.map((_, index) => index);
+    const shuffleMarkerOrder = () => {
+        for (let index = markerOrder.length - 1; index > 0; index -= 1) {
+            const swapIndex = Math.floor(Math.random() * (index + 1));
+            [markerOrder[index], markerOrder[swapIndex]] = [markerOrder[swapIndex], markerOrder[index]];
+        }
+    };
+    const nextRandomDelay = () => (
+        MARKER_PULSE_MIN_INTERVAL_MS
+        + Math.random() * (MARKER_PULSE_MAX_INTERVAL_MS - MARKER_PULSE_MIN_INTERVAL_MS)
+    );
+
+    shuffleMarkerOrder();
+    const pulses: MarkerPulse[] = Array.from({
+        length: Math.min(MAX_CONCURRENT_MARKER_PULSES, markers.length),
+    }, () => ({ x: 0, y: 0, color: '', startedAt: Number.NEGATIVE_INFINITY }));
+    let nextMarkerOrderIndex = 0;
+    let nextPulseIndex = 0;
+    let timeoutId: number | undefined;
+    let animationTimerId: number | undefined;
+
+    const pulseNextMarker = () => {
+        const now = performance.now();
+        const pulse = pulses[nextPulseIndex];
+        const pulseWait = pulse.startedAt + MARKER_PULSE_DURATION_MS - now;
+        if (pulseWait > 0) {
+            timeoutId = window.setTimeout(pulseNextMarker, pulseWait);
+            return;
+        }
+
+        const markerIndex = markerOrder[nextMarkerOrderIndex];
+        const marker = markers[markerIndex];
+        pulse.x = marker.x;
+        pulse.y = marker.y;
+        pulse.color = marker.color;
+        pulse.startedAt = now;
+        nextPulseIndex = (nextPulseIndex + 1) % pulses.length;
+        nextMarkerOrderIndex += 1;
+
+        if (nextMarkerOrderIndex >= markerOrder.length) {
+            nextMarkerOrderIndex = 0;
+            shuffleMarkerOrder();
+        }
+
+        timeoutId = window.setTimeout(pulseNextMarker, nextRandomDelay());
+    };
+
+    const drawFrame = () => {
+        const viewport = getViewport();
+        drawMarkerPulses(
+            pulseCanvas,
+            pulses,
+            performance.now(),
+            viewport,
+            viewport.width,
+            viewport.height,
+        );
+        animationTimerId = window.setTimeout(drawFrame, MARKER_PULSE_FRAME_INTERVAL_MS);
+    };
+
+    pulseNextMarker();
+    drawFrame();
+
+    return () => {
+        if (timeoutId !== undefined) {
+            window.clearTimeout(timeoutId);
+        }
+        if (animationTimerId !== undefined) {
+            window.clearTimeout(animationTimerId);
+        }
+        // Resetting the backing store clears the transient pulse layer
+        // without acquiring another rendering context during teardown.
+        pulseCanvas.width = Math.max(
+            1,
+            Math.round(
+                getViewport().width
+                * Math.min(window.devicePixelRatio || 1, MAX_ANIMATED_CANVAS_PIXEL_RATIO),
+            ),
+        );
+    };
 }
 
 interface WorldMapCardProps {
@@ -441,6 +553,15 @@ export function WorldMapCard({
     const [instanceLayerEnabled, setInstanceLayerEnabled] = useState(() => getInitialLayerEnabled(MAP_INSTANCE_LAYER_STORAGE_KEY));
     const layerOverlayRef = useRef<HTMLDivElement | null>(null);
     const layerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const layerPulsesCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const layerViewportRef = useRef<AttackMarkerViewport>({
+        offsetX: 0,
+        offsetY: 0,
+        scaleX: 1,
+        scaleY: 1,
+        width: 1,
+        height: 1,
+    });
 
     useEffect(() => {
         window.localStorage.setItem(MAP_ALLOWLIST_LAYER_STORAGE_KEY, String(allowlistLayerEnabled));
@@ -830,6 +951,18 @@ export function WorldMapCard({
         return markers;
     }, [allowlistLayerEnabled, geoFeatures.length, instanceLayerEnabled, mapHeight, mapLayers, mapWidth, projectionScale]);
 
+    const layerPulseMarkers = useMemo<PulseMarker[]>(() => layerMarkers.map((marker) => ({
+        x: marker.x,
+        y: marker.y,
+        color: marker.kind === 'allowlist' ? ALLOWLIST_MARKER_PULSE_COLOR : INSTANCE_MARKER_PULSE_COLOR,
+    })), [layerMarkers]);
+
+    const attackPulseMarkers = useMemo<PulseMarker[]>(() => attackMarkers.map((marker) => ({
+        x: marker.x,
+        y: marker.y,
+        color: ATTACK_MARKER_PULSE_COLOR,
+    })), [attackMarkers]);
+
     const drawLayerMarkersInViewport = useCallback(() => {
         // Without markers the layer canvas is not mounted, so there is nothing to draw.
         if (layerMarkers.length === 0) return;
@@ -839,6 +972,7 @@ export function WorldMapCard({
             mapWidth,
             mapHeight,
         );
+        layerViewportRef.current = viewport;
         drawLayerMarkers(layerCanvasRef.current, layerMarkers, viewport, viewport.width, viewport.height);
     }, [layerMarkers, mapHeight, mapWidth]);
 
@@ -869,88 +1003,16 @@ export function WorldMapCard({
 
     useEffect(() => {
         const pulseCanvas = attackMarkerPulsesCanvasRef.current;
-        if (!pulseCanvas || pulsesPaused || attackMarkers.length === 0) return;
+        if (!pulseCanvas || pulsesPaused || attackPulseMarkers.length === 0) return;
 
-        const markerOrder = attackMarkers.map((_, index) => index);
-        const shuffleMarkerOrder = () => {
-            for (let index = markerOrder.length - 1; index > 0; index -= 1) {
-                const swapIndex = Math.floor(Math.random() * (index + 1));
-                [markerOrder[index], markerOrder[swapIndex]] = [markerOrder[swapIndex], markerOrder[index]];
-            }
-        };
-        const nextRandomDelay = () => (
-            ATTACK_MARKER_PULSE_MIN_INTERVAL_MS
-            + Math.random() * (ATTACK_MARKER_PULSE_MAX_INTERVAL_MS - ATTACK_MARKER_PULSE_MIN_INTERVAL_MS)
-        );
+        return startMarkerPulses(pulseCanvas, attackPulseMarkers, () => attackMarkerViewportRef.current);
+    }, [attackPulseMarkers, pulsesPaused]);
 
-        shuffleMarkerOrder();
-        const pulses: AttackMarkerPulse[] = Array.from({
-            length: Math.min(MAX_CONCURRENT_ATTACK_MARKER_PULSES, attackMarkers.length),
-        }, () => ({ x: 0, y: 0, startedAt: Number.NEGATIVE_INFINITY }));
-        let nextMarkerOrderIndex = 0;
-        let nextPulseIndex = 0;
-        let timeoutId: number | undefined;
-        let animationTimerId: number | undefined;
-
-        const pulseNextMarker = () => {
-            const now = performance.now();
-            const pulse = pulses[nextPulseIndex];
-            const pulseWait = pulse.startedAt + ATTACK_MARKER_PULSE_DURATION_MS - now;
-            if (pulseWait > 0) {
-                timeoutId = window.setTimeout(pulseNextMarker, pulseWait);
-                return;
-            }
-
-            const markerIndex = markerOrder[nextMarkerOrderIndex];
-            const marker = attackMarkers[markerIndex];
-            pulse.x = marker.x;
-            pulse.y = marker.y;
-            pulse.startedAt = now;
-            nextPulseIndex = (nextPulseIndex + 1) % pulses.length;
-            nextMarkerOrderIndex += 1;
-
-            if (nextMarkerOrderIndex >= markerOrder.length) {
-                nextMarkerOrderIndex = 0;
-                shuffleMarkerOrder();
-            }
-
-            timeoutId = window.setTimeout(pulseNextMarker, nextRandomDelay());
-        };
-
-        const drawFrame = () => {
-            const viewport = attackMarkerViewportRef.current;
-            drawAttackMarkerPulses(
-                pulseCanvas,
-                pulses,
-                performance.now(),
-                viewport,
-                viewport.width,
-                viewport.height,
-            );
-            animationTimerId = window.setTimeout(drawFrame, ATTACK_MARKER_FRAME_INTERVAL_MS);
-        };
-
-        pulseNextMarker();
-        drawFrame();
-
-        return () => {
-            if (timeoutId !== undefined) {
-                window.clearTimeout(timeoutId);
-            }
-            if (animationTimerId !== undefined) {
-                window.clearTimeout(animationTimerId);
-            }
-            // Resetting the backing store clears the transient pulse layer
-            // without acquiring another rendering context during teardown.
-            pulseCanvas.width = Math.max(
-                1,
-                Math.round(
-                    attackMarkerViewportRef.current.width
-                    * Math.min(window.devicePixelRatio || 1, MAX_ANIMATED_CANVAS_PIXEL_RATIO),
-                ),
-            );
-        };
-    }, [attackMarkers, pulsesPaused]);
+    useEffect(() => {
+        const pulseCanvas = layerPulsesCanvasRef.current;
+        if (!pulseCanvas || pulsesPaused || layerPulseMarkers.length === 0) return;
+        return startMarkerPulses(pulseCanvas, layerPulseMarkers, () => layerViewportRef.current);
+    }, [layerPulseMarkers, pulsesPaused]);
 
     const updateHoveredLayerMarker = useCallback((clientX: number, clientY: number) => {
         const mapBounds = mapContentRef.current?.getBoundingClientRect();
@@ -1089,21 +1151,6 @@ export function WorldMapCard({
                     <Globe className="w-5 h-5 text-primary-600 dark:text-primary-400" />
                     {t('components.worldMap.title')}
                 </CardTitle>
-                <div className="flex items-center gap-2">
-                    <label
-                        id="world-map-attack-markers-label"
-                        htmlFor="world-map-attack-markers-toggle"
-                        className="whitespace-nowrap text-xs font-medium text-gray-600 dark:text-gray-300"
-                    >
-                        {t('components.worldMap.attackMarkers')}
-                    </label>
-                    <Switch
-                        id="world-map-attack-markers-toggle"
-                        checked={animationEnabled}
-                        onCheckedChange={setAnimationEnabled}
-                        ariaLabelledBy="world-map-attack-markers-label"
-                    />
-                </div>
             </CardHeader>
             <CardContent className="flex-1 flex flex-col overflow-hidden relative !p-0">
                 {isLoadingStats ? (
@@ -1278,7 +1325,7 @@ export function WorldMapCard({
                                 aria-hidden="true"
                                 data-testid="world-map-attack-markers"
                                 data-marker-count={attackMarkers.length}
-                                data-max-concurrent-pulses={MAX_CONCURRENT_ATTACK_MARKER_PULSES}
+                                data-max-concurrent-pulses={MAX_CONCURRENT_MARKER_PULSES}
                                 data-first-marker-location={`${attackMarkers[0].latitude}:${attackMarkers[0].longitude}`}
                                 data-first-marker-x={attackMarkers[0].x}
                                 data-first-marker-y={attackMarkers[0].y}
@@ -1304,49 +1351,55 @@ export function WorldMapCard({
                                 data-allowlist-marker-count={layerMarkers.filter((marker) => marker.kind === 'allowlist').length}
                                 data-instance-marker-count={layerMarkers.filter((marker) => marker.kind === 'instance').length}
                             >
+                                <canvas
+                                    ref={layerPulsesCanvasRef}
+                                    className="absolute inset-0 h-full w-full"
+                                    data-testid="world-map-layer-marker-pulses"
+                                />
                                 <canvas ref={layerCanvasRef} className="absolute inset-0 h-full w-full" />
                             </div>
                         )}
-                        {mapLayers && (mapLayers.allowlists.length > 0 || mapLayers.instances.length > 0) && (
-                            <div
-                                className="absolute bottom-2 left-2 z-10 flex flex-wrap gap-1"
-                                role="group"
-                                aria-label={t('components.worldMap.layers')}
-                            >
-                                {mapLayers.allowlists.length > 0 && (
-                                    <button
-                                        type="button"
-                                        aria-pressed={allowlistLayerEnabled}
-                                        onClick={() => setAllowlistLayerEnabled((current) => !current)}
-                                        className={`flex items-center gap-1.5 rounded border bg-white/90 px-2 py-1 text-[11px] font-medium shadow-sm dark:border-gray-600 dark:bg-gray-800/90 ${allowlistLayerEnabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400 line-through dark:text-gray-500'}`}
-                                    >
-                                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: ALLOWLIST_MARKER_COLOR }} />
-                                        {t('components.worldMap.allowlistLayer')}
-                                    </button>
-                                )}
-                                {mapLayers.instances.length > 0 && (
-                                    <button
-                                        type="button"
-                                        aria-pressed={instanceLayerEnabled}
-                                        onClick={() => setInstanceLayerEnabled((current) => !current)}
-                                        className={`flex items-center gap-1.5 rounded border bg-white/90 px-2 py-1 text-[11px] font-medium shadow-sm dark:border-gray-600 dark:bg-gray-800/90 ${instanceLayerEnabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400 line-through dark:text-gray-500'}`}
-                                    >
-                                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: INSTANCE_MARKER_COLOR }} />
-                                        {t('components.worldMap.instanceLayer')}
-                                    </button>
-                                )}
-                            </div>
-                        )}
-                        {mapLayers?.ipGeolocation.attribution === 'db-ip' && (
-                            <a
-                                href="https://db-ip.com"
-                                target="_blank"
-                                rel="noreferrer"
-                                className="absolute bottom-1 right-2 z-10 text-[10px] text-gray-400 hover:underline dark:text-gray-500"
-                            >
-                                {t('components.worldMap.ipGeolocationAttribution')}
-                            </a>
-                        )}
+                        <div
+                            className="absolute bottom-2 left-2 z-10 flex flex-wrap gap-1"
+                            role="group"
+                            aria-label={t('components.worldMap.layers')}
+                        >
+                            <MapLayerToggle
+                                label={t('components.worldMap.attackMarkers')}
+                                color={ATTACK_MARKER_COLOR}
+                                enabled={animationEnabled}
+                                onToggle={() => setAnimationEnabled((current) => !current)}
+                            />
+                            {mapLayers && mapLayers.allowlists.length > 0 && (
+                                <MapLayerToggle
+                                    label={t('components.worldMap.allowlistLayer')}
+                                    color={ALLOWLIST_MARKER_COLOR}
+                                    enabled={allowlistLayerEnabled}
+                                    onToggle={() => setAllowlistLayerEnabled((current) => !current)}
+                                />
+                            )}
+                            {mapLayers && mapLayers.instances.length > 0 && (
+                                <MapLayerToggle
+                                    label={t('components.worldMap.instanceLayer')}
+                                    color={INSTANCE_MARKER_COLOR}
+                                    enabled={instanceLayerEnabled}
+                                    onToggle={() => setInstanceLayerEnabled((current) => !current)}
+                                />
+                            )}
+                        </div>
+                        {/* GeoNames (location names) and DB-IP Lite (IP geolocation) are CC BY 4.0 and must be credited. */}
+                        <p className="absolute bottom-1 right-2 z-10 text-[10px] text-gray-400 dark:text-gray-500 [&_a:hover]:underline">
+                            <span className="sr-only">{t('components.worldMap.dataAttribution')}: </span>
+                            <a href="https://www.geonames.org" target="_blank" rel="noreferrer">GeoNames</a>
+                            {mapLayers?.ipGeolocation.attribution === 'db-ip' && (
+                                <>
+                                    {' · '}
+                                    <a href="https://db-ip.com" target="_blank" rel="noreferrer">DB-IP</a>
+                                </>
+                            )}
+                            {' · '}
+                            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+                        </p>
                     </div>
                 )}
             </CardContent>

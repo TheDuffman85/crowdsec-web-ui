@@ -307,7 +307,7 @@
   "components.worldMap.attackMarkers": "攻撃マーカー",
   "components.worldMap.entryActivity": "アラート {alerts} 件、有効な判定 {decisions} 件",
   "components.worldMap.instanceLayer": "インスタンス",
-  "components.worldMap.ipGeolocationAttribution": "IP 位置情報: DB-IP",
+  "components.worldMap.dataAttribution": "地図データ",
   "components.worldMap.layers": "地図レイヤー",
   "components.worldMap.localAddresses": "ローカルアドレス",
   "components.worldMap.localAddressesAt": "{location} のローカルアドレス",
