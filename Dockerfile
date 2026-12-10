@@ -109,6 +109,8 @@ ENV VITE_BRANCH=$VITE_BRANCH
 ENV VITE_VERSION=$VITE_VERSION
 ENV DOCKER_IMAGE_REF=$DOCKER_IMAGE_REF
 ENV NODE_ENV=production
+# The server records the port it listens on here for the health check
+ENV HEALTHCHECK_PORT_FILE=/tmp/crowdsec-web-ui.port
 
 # Install gosu (for entrypoint); security updates are applied in node-base
 RUN apt-get update \
@@ -138,9 +140,9 @@ RUN mkdir -p /app/data && chown node:node /app/data
 # Expose port
 EXPOSE 3000
 
-# Health check using Node to hit the health endpoint
+# Health check against the port the server actually listens on
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://localhost:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+  CMD ["node", "/app/dist/server/healthcheck.js"]
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "dist/server/index.js"]

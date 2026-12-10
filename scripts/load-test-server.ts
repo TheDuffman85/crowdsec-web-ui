@@ -5,6 +5,7 @@ import { DEFAULT_MANUAL_DECISION_SCENARIO, type AlertDecision, type AlertRecord 
 import { createApp } from '../server/app';
 import { CrowdsecDatabase } from '../server/database';
 import { attachCacheUpdateWebSocket } from '../server/cache-update-websocket';
+import { HEALTHCHECK_PORT_FILE_ENV, writeHealthPortFile } from '../server/container-health';
 import { installTimestampedConsole } from '../server/logging';
 import { parseGoDuration } from '../server/utils/duration';
 import {
@@ -1369,7 +1370,7 @@ async function fetchWithApiLogging(...args: Parameters<typeof controller.fetch>)
 const server = serve({
   fetch: fetchWithApiLogging,
   port: controller.config.port,
-});
+}, (info) => writeHealthPortFile(info.port, process.env[HEALTHCHECK_PORT_FILE_ENV]));
 const cacheUpdateWebSocket = attachCacheUpdateWebSocket(server, controller);
 
 console.log(`Load-test backend running at http://127.0.0.1:${controller.config.port}/`);

@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server';
 import { createApp } from './app';
 import { attachCacheUpdateWebSocket } from './cache-update-websocket';
+import { HEALTHCHECK_PORT_FILE_ENV, writeHealthPortFile } from './container-health';
 import { installTimestampedConsole } from './logging';
 import { formatStartupError } from './startup-error';
 
@@ -15,7 +16,7 @@ try {
   server = serve({
     fetch: controller.fetch,
     port: controller.config.port,
-  });
+  }, (info) => writeHealthPortFile(info.port, process.env[HEALTHCHECK_PORT_FILE_ENV]));
   cacheUpdateWebSocket = attachCacheUpdateWebSocket(server, controller);
 
   console.log(`CrowdSec Web UI backend running at http://0.0.0.0:${controller.config.port}${controller.config.basePath || ''}/`);

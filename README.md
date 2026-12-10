@@ -871,7 +871,9 @@ The built-in check runs every 30 seconds with a five-second timeout, a 10-second
 docker inspect --format='{{.State.Health.Status}}' crowdsec_web_ui
 ```
 
-`server.basePath` does not affect the internal check at `localhost:3000/api/health`. If `server.port` changes, update the health-check command and port mapping.
+The check calls `/api/health` on the port the server actually listens on, which the server records in `/tmp/crowdsec-web-ui.port` at startup. Changing `server.port` therefore only needs a matching port mapping, and `server.basePath` does not affect the check. If `/tmp` is not writable (for example with `read_only: true` and no tmpfs), the server logs a warning and the check falls back to `CONFIG_SERVER_PORT`, then `PORT`, then `3000`.
+
+The image contains neither `curl` nor `wget`, so a custom `healthcheck:` in Compose must use Node, for example `["CMD", "node", "/app/dist/server/healthcheck.js"]`.
 
 ## Runtime Behavior
 
