@@ -66,4 +66,38 @@ describe('EventCard', () => {
     expect(screen.getByText('target_uri')).toBeInTheDocument();
     expect(screen.getByText('/.git/config')).toBeInTheDocument();
   });
+
+  test('builds its metadata only once opened', () => {
+    render(
+      <EventCard
+        index={0}
+        event={{ timestamp: '2025-01-01T12:34:56.000Z', meta: [{ key: 'service', value: 'crowdsec' }] }}
+      />,
+    );
+
+    expect(screen.queryByText('service')).not.toBeInTheDocument();
+    expect(screen.queryByText('Timestamp')).not.toBeInTheDocument();
+  });
+
+  test('shows the metadata in the saved field order after the timestamp', async () => {
+    const { container } = render(
+      <EventCard
+        index={0}
+        fieldRanks={new Map([['matched_parameter', 0], ['httpMethod', 1]])}
+        event={{
+          timestamp: '2025-01-01T12:34:56.000Z',
+          meta: [
+            { key: 'datasource_type', value: 'file' },
+            { key: 'httpMethod', value: 'PATCH' },
+            { key: 'matched_parameter', value: 'q' },
+          ],
+        }}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: '#1' }));
+
+    const labels = Array.from(container.querySelectorAll('dt')).map((term) => term.textContent);
+    expect(labels).toEqual(['Timestamp', 'matched_parameter', 'httpMethod', 'datasource_type']);
+  });
 });
