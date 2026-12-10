@@ -4,7 +4,7 @@ import { AlertCircle, Info, ListChecks, RefreshCw, Search, X } from 'lucide-reac
 
 import { checkAllowlist, fetchAllowlistEntries, fetchAllowlists } from '../lib/api';
 import { useRefresh } from '../contexts/useRefresh';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { InstanceIcon } from '../components/InstanceIcon';
 import { useI18n } from '../lib/i18n';
@@ -105,11 +105,11 @@ function AllowlistCheckCard({ instanceScope, multipleInstances }: { instanceScop
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+        <CardTitle>
           <Search className="h-5 w-5 text-primary-600 dark:text-primary-400" aria-hidden="true" />
           {t('pages.allowlists.checkTitle')}
         </CardTitle>
-        <p className="mt-2 text-sm leading-6 text-gray-500 dark:text-gray-400">{t('pages.allowlists.checkDescription')}</p>
+        <CardDescription>{t('pages.allowlists.checkDescription')}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <form onSubmit={submit} className="flex flex-col gap-2 sm:flex-row">
@@ -284,7 +284,7 @@ function AllowlistEntriesCard({
           {allowlist.console_managed && <Badge variant="info">{t('pages.allowlists.consoleManaged')}</Badge>}
         </div>
         {allowlist.description && (
-          <p className="mt-2 break-words text-sm leading-6 text-gray-500 dark:text-gray-400">{allowlist.description}</p>
+          <CardDescription className="break-words">{allowlist.description}</CardDescription>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
           {multipleInstances && instanceLabels(allowlist.instance_ids, instances)}

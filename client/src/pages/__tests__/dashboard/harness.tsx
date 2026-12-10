@@ -5,9 +5,11 @@ const {
   mapSpy,
   fetchConfigMock,
   fetchDashboardStatsMock,
+  fetchDashboardMapLayersMock,
   fetchFacetMock,
   setLastUpdatedMock,
 } = vi.hoisted(() => ({
+  fetchDashboardMapLayersMock: vi.fn(),
   chartSpy: vi.fn(),
   mapSpy: vi.fn(),
   fetchConfigMock: vi.fn(),
@@ -41,6 +43,7 @@ vi.mock('../../../components/WorldMapCard', () => ({
 vi.mock('../../../lib/api', () => ({
   fetchConfig: fetchConfigMock,
   fetchDashboardStats: fetchDashboardStatsMock,
+  fetchDashboardMapLayers: fetchDashboardMapLayersMock,
   fetchFacet: fetchFacetMock,
 }));
 
@@ -123,6 +126,7 @@ beforeEach(() => {
   chartSpy.mockClear();
   mapSpy.mockClear();
   fetchDashboardStatsMock.mockClear();
+  fetchDashboardMapLayersMock.mockReset();
   fetchFacetMock.mockReset();
   fetchFacetMock.mockImplementation(async (
     _page: string,
@@ -151,6 +155,12 @@ beforeEach(() => {
     origin_features_enabled: false,
   });
   fetchDashboardStatsMock.mockImplementation(async (filters?: Record<string, string>) => buildDashboardStatsResponse(filters));
+  fetchDashboardMapLayersMock.mockResolvedValue({
+    instances: [],
+    allowlists: [],
+    unlocatedAllowlistEntries: 0,
+    ipGeolocation: { available: false },
+  });
 });
 
 afterEach(() => {
@@ -175,4 +185,4 @@ function setRefreshSignalMock(value: number): void {
   refreshSignalMock = value;
 }
 
-export { chartSpy, mapSpy, fetchConfigMock, fetchDashboardStatsMock, fetchFacetMock, setLastUpdatedMock, refreshSignalMock, buildDashboardStatsResponse, createDeferred, setRefreshSignalMock };
+export { chartSpy, mapSpy, fetchConfigMock, fetchDashboardStatsMock, fetchDashboardMapLayersMock, fetchFacetMock, setLastUpdatedMock, refreshSignalMock, buildDashboardStatsResponse, createDeferred, setRefreshSignalMock };

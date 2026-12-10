@@ -85,11 +85,11 @@ function FindingActionButton({ icon: Icon, primary = false, onClick, children }:
     <button
       type="button"
       onClick={onClick}
-      className={`inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary-500 ${primary
+      className={`inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary-500 ${primary
         ? 'border-transparent bg-primary-600 text-white hover:bg-primary-700'
         : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600'}`}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
       {children}
     </button>
   );
@@ -409,7 +409,7 @@ export function StatisticsFindings({ findings, context }: { findings: Finding[];
     // Clipping without overflow-hidden lets the scrollbars of the detail tables stick to the page.
     <Card className="overflow-clip">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+        <CardTitle>
           <ListChecks className="h-5 w-5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
           {t('pages.statistics.findings')}
         </CardTitle>

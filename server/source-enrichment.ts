@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import type { AlertRecord, AlertSource } from '../shared/contracts';
 import { resolveAlertHistoryAt } from './utils/alerts';
+import { GEO_SOURCE_KEY } from './geo-enrichment';
 
 /**
  * CrowdSec enriches alert sources (country, AS, network, coordinates) in the
@@ -43,14 +44,24 @@ const isUnknownLocation = (latitude: unknown, longitude: unknown): boolean =>
  */
 export function latestSourceEnrichmentSql(count: number): string {
   const copiedAt = `CASE WHEN json_valid(source_extra_data) THEN json_extract(source_extra_data, '$.${COPIED_ENRICHMENT_AT}') END`;
+  // Values this application looked up are not CrowdSec's enrichment, and the
+  // lookup repeats on its own, so only the fields CrowdSec supplied are offered.
+  const crowdsec = (column: string, ...fields: string[]) => `CASE WHEN json_valid(source_extra_data) AND (${
+    fields.map((field) => `json_extract(source_extra_data, '$.${GEO_SOURCE_KEY}.${field}') IS NOT NULL`).join(' OR ')
+  }) THEN NULL ELSE ${column} END`;
   return `SELECT source_ip, observed_at, country, as_name, source_as_number, source_range, source_scope, latitude, longitude FROM (
     SELECT source_ip, observed_at, country, as_name, source_as_number, source_range, source_scope, latitude, longitude,
       ROW_NUMBER() OVER (PARTITION BY source_ip ORDER BY observed_at DESC, copied, id DESC) AS position
     FROM (
-      SELECT id, source_ip, country, as_name, source_as_number, source_range, source_scope, latitude, longitude,
+      SELECT id, source_ip, ${crowdsec('country', 'cn')} AS country,
+        ${crowdsec('as_name', 'as_name', 'as_number')} AS as_name,
+        ${crowdsec('source_as_number', 'as_name', 'as_number')} AS source_as_number,
+        source_range, source_scope,
+        ${crowdsec('latitude', 'latitude', 'longitude')} AS latitude,
+        ${crowdsec('longitude', 'latitude', 'longitude')} AS longitude,
         COALESCE(${copiedAt}, created_at) AS observed_at, ${copiedAt} IS NOT NULL AS copied
       FROM alerts WHERE source_ip IN (${Array(count).fill('?').join(',')}) AND (country IS NOT NULL OR as_name IS NOT NULL)
-    )
+    ) WHERE country IS NOT NULL OR as_name IS NOT NULL
   ) WHERE position = 1`;
 }
 

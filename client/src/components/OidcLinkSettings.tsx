@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Info, Link2, TriangleAlert, Unlink } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "./ui/Card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/Card";
 import { Modal } from "./ui/Modal";
 import { Badge } from "./ui/Badge";
 import { apiUrl, withBasePath } from "../lib/basePath";
@@ -294,9 +294,9 @@ export function OidcLinkSettings({ inputClass, labelClass, showToast }: OidcLink
         <Card>
             <CardHeader>
                 <CardTitle>{t("pages.settings.oidcLink.title")}</CardTitle>
-                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                <CardDescription>
                     {t(link ? "pages.settings.oidcLink.descriptionLinked" : "pages.settings.oidcLink.description")}
-                </p>
+                </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
                 {link ? (

@@ -30,6 +30,10 @@
 #   dataDir: /app/data # state.db with users, notification rules, and settings; back this up.
 #   cacheDir: /app/data # cache.db, rebuilt from LAPI when lost; defaults to dataDir.
 #   geonamesDir: /app/geonames
+#   # IP geolocation databases (MMDB) that fill locations CrowdSec left empty. The image
+#   # bundles DB-IP Lite; a directory with GeoLite2-City.mmdb and GeoLite2-ASN.mmdb, such
+#   # as CrowdSec's /var/lib/crowdsec/data, takes precedence. An empty value turns it off.
+#   ipGeoDir: /app/ipgeo
 #   walEnabled: true # cache.db and statistics.db; set to false for filesystems that do not support SQLite WAL.
 #   incrementalVacuumEnabled: true # Enables bounded idle maintenance for compatible cache databases.
 #   journalSizeLimit: 128MiB # Retained cache WAL size after checkpoints; use unlimited to disable trimming.
@@ -136,6 +140,11 @@ instances:
     # name is optional and defaults to Instance <INDEX>.
     name: CrowdSec
     # icon: 🛡️
+    # Where this instance stands. The world map marks it in blue, and private,
+    # loopback and other local addresses it reports get this location.
+    # location:
+    #   latitude: 52.52
+    #   longitude: 13.405
     lapi:
       url: http://crowdsec:8080
       auth:

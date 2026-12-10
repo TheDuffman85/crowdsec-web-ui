@@ -34,7 +34,7 @@ ensure_pnpm() {
 
     if ! command -v corepack >/dev/null 2>&1; then
         log "Error: neither 'pnpm' nor 'corepack' is installed."
-        log "Please install pnpm 12.25.1 or enable corepack for Node.js 24.23.0."
+        log "Please install pnpm 12.28.0 or enable corepack for Node.js 24.24.0."
         log "Alternatively, use Docker to run the containerized application."
         exit 1
     fi
@@ -50,7 +50,7 @@ EOF
 
     if ! pnpm --version >/dev/null 2>&1; then
         log "Error: failed to start pnpm via corepack."
-        log "Try: corepack enable && corepack prepare pnpm@12.25.1 --activate"
+        log "Try: corepack enable && corepack prepare pnpm@12.28.0 --activate"
         exit 1
     fi
 
@@ -376,7 +376,7 @@ trap cleanup_pnpm_shim EXIT
 # Check for Node.js and pnpm
 if ! command -v node &> /dev/null; then
     log "Error: 'node' is not installed."
-    log "Please install Node.js 24.23.0 to run this application locally."
+    log "Please install Node.js 24.24.0 to run this application locally."
     log "Alternatively, use Docker to run the containerized application."
     exit 1
 fi

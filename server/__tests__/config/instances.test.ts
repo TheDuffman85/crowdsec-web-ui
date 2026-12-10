@@ -179,6 +179,54 @@ instances:
     expect(() => createRuntimeConfig({ CROWDSEC_INSTANCES_CONFIG_FILE: metricsConfigFile })).toThrow(/metrics\[0\]\.icon.*short text or emoji/i);
   });
 
+  test('instances accept a location and reject coordinates out of range', () => {
+    const passwordSecretFile = createTempSecret('secret');
+    const instanceConfig = (location: string) => createTempConfig(`
+instances:
+  - id: home
+    name: Home
+${location}
+    lapi:
+      url: https://home.example:8080
+      auth: { type: password, username: watcher, password: { file: ${passwordSecretFile} } }
+`);
+    const config = createRuntimeConfig({
+      CROWDSEC_INSTANCES_CONFIG_FILE: instanceConfig('    location: { latitude: 52.52, longitude: "13.405" }'),
+    });
+    expect(config.instances[0].location).toEqual({ latitude: 52.52, longitude: 13.405 });
+    expect(createRuntimeConfig({ CROWDSEC_INSTANCES_CONFIG_FILE: instanceConfig('') }).instances[0].location).toBeUndefined();
+    expect(() => createRuntimeConfig({
+      CROWDSEC_INSTANCES_CONFIG_FILE: instanceConfig('    location: { latitude: 91, longitude: 0 }'),
+    })).toThrow(/location\.latitude must be a number from -90 to 90/);
+    expect(() => createRuntimeConfig({
+      CROWDSEC_INSTANCES_CONFIG_FILE: instanceConfig('    location: { latitude: 0 }'),
+    })).toThrow(/location\.longitude must be a number from -180 to 180/);
+    expect(() => createRuntimeConfig({
+      CROWDSEC_INSTANCES_CONFIG_FILE: instanceConfig('    location: { latitude: 0, longitude: 0, city: Berlin }'),
+    })).toThrow(/unknown instances\[0\]\.location setting\(s\): city/);
+  });
+
+  test('instance locations and the IP geolocation directory can be set through CONFIG_ variables', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const config = createRuntimeConfig({
+        CONFIG_INSTANCE_LAPI_URL: 'http://crowdsec:8080',
+        CONFIG_INSTANCE_LOCATION_LATITUDE: '48.1374',
+        CONFIG_INSTANCE_LOCATION_LONGITUDE: '11.5755',
+        CONFIG_STORAGE_IP_GEO_DIR: '/data/geoip',
+      });
+      expect(config.instances[0].location).toEqual({ latitude: 48.1374, longitude: 11.5755 });
+      expect(config.ipGeoDir).toBe('/data/geoip');
+
+      const disabled = createRuntimeConfig({ CONFIG_INSTANCE_LAPI_URL: 'http://crowdsec:8080', CONFIG_STORAGE_IP_GEO_DIR: '' });
+      expect(disabled.ipGeoDir).toBeNull();
+      const defaults = createRuntimeConfig({ CONFIG_INSTANCE_LAPI_URL: 'http://crowdsec:8080' });
+      expect(defaults.ipGeoDir).toBe(join(process.cwd(), 'ipgeo'));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test('createRuntimeConfig translates deprecated alert origin settings', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

@@ -5,6 +5,7 @@ import { DEFAULT_MANUAL_DECISION_SCENARIO, type AlertDecision, type AlertRecord 
 import { createApp } from '../server/app';
 import { CrowdsecDatabase } from '../server/database';
 import { attachCacheUpdateWebSocket } from '../server/cache-update-websocket';
+import { HEALTHCHECK_PORT_FILE_ENV, writeHealthPortFile } from '../server/container-health';
 import { installTimestampedConsole } from '../server/logging';
 import { parseGoDuration } from '../server/utils/duration';
 import {
@@ -34,7 +35,7 @@ import {
   withoutExpiredLoadTestAllowlistItems,
 } from './load-test-allowlists';
 import { buildLoadTestFleetMetrics } from './load-test-metrics';
-import { statisticsAlertShape, statisticsScenarioBans } from './load-test-statistics';
+import { statisticsAlertShape, statisticsBotDetectionAlert, statisticsScenarioBans } from './load-test-statistics';
 
 const LOADTEST_SOURCE_TABLE = 'loadtest_alert_source';
 installTimestampedConsole();
@@ -198,6 +199,15 @@ cs_lapi_request_duration_seconds_count{endpoint="/v1/alerts/:alert_id",method="G
 cs_lapi_request_duration_seconds_sum{endpoint="/v1/alerts/:alert_id",method="GET"} 0.0056899819999999997
 cs_appsec_reqs_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/"} 6074
 cs_appsec_block_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/"} 217
+cs_appsec_challenge_requested_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/"} 1843
+cs_appsec_challenge_submitted_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/"} 1490
+cs_appsec_challenge_accepted_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",kind="solved",reason=""} 1402
+cs_appsec_challenge_rejected_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",kind="submission",reason="request score 115"} 61
+cs_appsec_challenge_rejected_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",kind="submission",reason="request score 80"} 19
+cs_appsec_challenge_rejected_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",kind="protocol",reason="pow"} 8
+cs_appsec_challenge_rejected_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",kind="cookie",reason="epoch"} 23
+cs_appsec_challenge_exempt_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",reason="static"} 3912
+cs_appsec_challenge_exempt_total{source="172.18.0.1",appsec_engine="0.0.0.0:7422/",reason="googlebot"} 144
 cs_journalctlsource_hits_total{source="journalctl-_TRANSPORT=kernel"} 30095
 cs_parser_hits_total{source="journalctl-_TRANSPORT=kernel",type="journalctl"} 30095
 cs_parser_hits_ok_total{source="journalctl-_TRANSPORT=kernel",type="journalctl",acquis_type="syslog"} 8507
@@ -699,6 +709,7 @@ function buildStatisticsAlert(alertId: number, createdAt: string, decisions: Ale
       latitude: Number((countryTuple[1] + (fraction(alertId, loadTestSeed, 41) - 0.5) * 4).toFixed(4)),
       longitude: Number((countryTuple[2] + (fraction(alertId, loadTestSeed, 43) - 0.5) * 4).toFixed(4)),
     },
+    ...statisticsBotDetectionAlert(shape, alertId, createdAt, loadTestSeed),
   };
 }
 
@@ -1369,7 +1380,7 @@ async function fetchWithApiLogging(...args: Parameters<typeof controller.fetch>)
 const server = serve({
   fetch: fetchWithApiLogging,
   port: controller.config.port,
-});
+}, (info) => writeHealthPortFile(info.port, process.env[HEALTHCHECK_PORT_FILE_ENV]));
 const cacheUpdateWebSocket = attachCacheUpdateWebSocket(server, controller);
 
 console.log(`Load-test backend running at http://127.0.0.1:${controller.config.port}/`);

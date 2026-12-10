@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { StatisticsStore } from '../server/statistics-store';
+import type { AlertRecord } from '../shared/contracts';
 import { statisticsCutoff } from '../shared/statistics';
 import { UNSPECIFIED_SOURCE_ADDRESS_LIST } from '../shared/source';
 import { LOAD_TEST_PLACEHOLDER_MACHINE, getLoadTestPlaceholderAlert, isLoadTestPlaceholderAlert } from './load-test-shape';
@@ -13,12 +14,16 @@ import { LOAD_TEST_PLACEHOLDER_MACHINE, getLoadTestPlaceholderAlert, isLoadTestP
 const DAY_MS = 86_400_000;
 export const STATISTICS_DATABASE_FILE = 'statistics.db';
 
+/** A challenge submission that AppSec bot detection rejected, or accepted but flagged. */
+type BotDetectionOutcome = 'rejected' | 'flagged';
+
 /**
  * Scenario mix with relative weights. `bans: false` scenarios never receive a
- * decision: AppSec virtual patches block in-band, and the custom scenario is
- * deliberately not covered by a profile (a remediation gap).
+ * decision: AppSec virtual patches block in-band, bot detection alerts on
+ * challenge submissions, and the custom scenario is deliberately not covered
+ * by a profile (a remediation gap).
  */
-const SCENARIOS: Array<{ name: string; reason: string; target: string; weight: number; bans: boolean; newWithinDays?: number }> = [
+const SCENARIOS: Array<{ name: string; reason: string; target: string; weight: number; bans: boolean; newWithinDays?: number; botDetection?: BotDetectionOutcome }> = [
   { name: 'crowdsecurity/ssh-bf', reason: 'SSH brute force', target: 'ssh', weight: 22, bans: true },
   { name: 'crowdsecurity/http-probing', reason: 'HTTP probing', target: 'reverse-proxy', weight: 16, bans: true },
   { name: 'crowdsecurity/iptables-scan-multi_ports', reason: 'Port scan', target: 'firewall', weight: 8, bans: true },
@@ -34,6 +39,24 @@ const SCENARIOS: Array<{ name: string; reason: string; target: string; weight: n
   // New attack types that only appear in the last days.
   { name: 'crowdsecurity/http-generic-bf', reason: 'HTTP login brute force', target: 'app', weight: 10, bans: true, newWithinDays: 5 },
   { name: 'crowdsecurity/vpatch-CVE-2025-29927', reason: 'AppSec: Next.js middleware bypass', target: 'appsec', weight: 6, bans: false, newWithinDays: 5 },
+  // AppSec bot detection, enabled two weeks ago: rejected and flagged submissions raise
+  // alerts without a decision, and the too-many scenarios ban repeat offenders.
+  { name: 'crowdsecurity/rejected-browser-submission', reason: 'AppSec bot detection: rejected challenge', target: 'appsec', weight: 5, bans: false, newWithinDays: 14, botDetection: 'rejected' },
+  { name: 'crowdsecurity/suspicious-browser-submission', reason: 'AppSec bot detection: flagged challenge', target: 'appsec', weight: 2, bans: false, newWithinDays: 14, botDetection: 'flagged' },
+  { name: 'crowdsecurity/appsec-bot-challenge-too-many-submissions', reason: 'Too many challenge submissions', target: 'appsec', weight: 2, bans: true, newWithinDays: 14 },
+  { name: 'crowdsecurity/appsec-bot-challenge-too-many-requests', reason: 'Challenge served but never submitted', target: 'appsec', weight: 2, bans: true, newWithinDays: 14 },
+];
+
+// Signals of the hub's bot-challenge scoring and detection configs, with their weights.
+const BOT_SIGNALS: ReadonlyArray<readonly [string, number]> = [['cdp', 100], ['webdriver', 100], ['playwright', 100], ['bot_user_agent', 100]];
+const HEADLESS_SIGNALS: ReadonlyArray<readonly [string, number]> = [['headless_screen_resolution', 50], ['missing_chrome_object', 50]];
+const MINOR_BOT_SIGNALS: ReadonlyArray<readonly [string, number]> = [['utc_timezone', 15], ['accept_language', 15], ['timezone_country', 5]];
+// Experimental signals score 0 under their config's category; warn-experimental flags them.
+const EXPERIMENTAL_SIGNALS = ['detect-experimental-fonts:os_font_missing_windows', 'detect-experimental-engine:chrome_without_webusb', 'detect-experimental-form-factor:no_pointer_desktop'] as const;
+const BOT_PLATFORMS: ReadonlyArray<readonly [string, string]> = [
+  ['Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'],
+  ['Linux', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36'],
+  ['macOS', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'],
 ];
 
 const MACHINES = ['edge-gateway-01', 'edge-gateway-02', 'proxy-01', 'proxy-02', 'appsec-01', 'mail-01', 'database-01', 'dev-bastion'] as const;
@@ -63,6 +86,7 @@ export interface StatisticsAlertShape {
   simulated: boolean;
   /** Whether CrowdSec would issue a decision for this alert. */
   bans: boolean;
+  botDetection?: BotDetectionOutcome;
   decisionType: 'ban' | 'captcha';
   eventsCount: number;
 }
@@ -150,8 +174,72 @@ export function statisticsAlertShape(index: number, atMs: number, nowMs: number,
     ...source(index, sourceSeed),
     simulated: fraction(index, seed, 113) < 0.05,
     bans: scenario.bans,
+    ...(scenario.botDetection ? { botDetection: scenario.botDetection } : {}),
     decisionType: fraction(index, seed, 127) < 0.05 ? 'captcha' : 'ban',
-    eventsCount: 1 + Math.floor(fraction(index, seed, 131) * 60),
+    // A bot-detection alert carries the one submission it was raised for.
+    eventsCount: scenario.botDetection ? 1 : 1 + Math.floor(fraction(index, seed, 131) * 60),
+  };
+}
+
+/**
+ * The alert fields CrowdSec builds for a rejected or flagged challenge
+ * submission (pkg/appsec/challenge_alert.go): kind, message, the event meta and
+ * the crowdsecurity/appsec-bot-detection alert context. Undefined for other alerts.
+ */
+export function statisticsBotDetectionAlert(shape: StatisticsAlertShape, index: number, createdAt: string, seed: number): Pick<AlertRecord, 'kind' | 'message' | 'events' | 'meta'> | undefined {
+  if (!shape.botDetection) return undefined;
+  const value = hash32(index, seed + 31);
+  const [platform, userAgent] = BOT_PLATFORMS[value % BOT_PLATFORMS.length];
+  const fsid = `${value.toString(16).padStart(8, '0')}${hash32(index, seed + 37).toString(16).padStart(8, '0')}`;
+  const minor = MINOR_BOT_SIGNALS[(value >>> 8) % MINOR_BOT_SIGNALS.length];
+  const rejected = shape.botDetection === 'rejected';
+  // A rejected submission scored at least the balanced threshold of 75; a flagged one stayed below it.
+  const signals = rejected
+    ? [BOT_SIGNALS[(value >>> 4) % BOT_SIGNALS.length], ...((value >>> 16) % 2 === 0 ? [HEADLESS_SIGNALS[(value >>> 20) % HEADLESS_SIGNALS.length]] : []), minor]
+    : [minor];
+  const score = signals.reduce((sum, [, weight]) => sum + weight, 0);
+  const detail = signals.map(([name, weight]) => `${name}=${weight}`).join(',');
+  const flagReason = rejected ? '' : `${detail},${EXPERIMENTAL_SIGNALS[(value >>> 12) % EXPERIMENTAL_SIGNALS.length]}=0`;
+  const failReason = rejected ? `request score ${score}` : '';
+  const challengeEvent = rejected ? 'rejected' : 'solved';
+  const fingerprintBot = String(rejected);
+  const eventMeta: Record<string, string> = {
+    bot_signals: fingerprintBot === 'true' ? signals[0][0] : '',
+    challenge_event: challengeEvent,
+    challenge_fail_reason: failReason,
+    challenge_flag_reason: flagReason,
+    fingerprint_bot: fingerprintBot,
+    fsid,
+    http_user_agent: userAgent,
+    log_type: 'appsec-challenge',
+    method: 'POST',
+    os: platform,
+    request_score: String(score),
+    request_score_reasons: detail,
+    request_uuid: `loadtest-challenge-${index}`,
+    service: 'appsec',
+    source_ip: shape.ip,
+    target_host: 'www.example.com',
+    target_uri: '/crowdsec-internal/challenge/submit',
+  };
+  const context: Record<string, string> = {
+    bot_detected: fingerprintBot,
+    challenge_event: challengeEvent,
+    fail_reason: failReason,
+    fingerprint_id: fsid,
+    operating_system: platform,
+    request_score: String(score),
+    score_reasons: detail,
+    user_agent: userAgent,
+  };
+  // CrowdSec drops empty meta and stores each context value as a JSON list.
+  return {
+    kind: 'bot-detection',
+    message: rejected
+      ? `WAF bot-detection: ${shape.ip} rejected by ${shape.scenario} (${failReason})`
+      : `WAF bot-detection: ${shape.ip} flagged by ${shape.scenario} (${flagReason})`,
+    events: [{ timestamp: createdAt, meta: Object.entries(eventMeta).filter(([, item]) => item).map(([key, item]) => ({ key, value: item })) }],
+    meta: Object.entries(context).filter(([, item]) => item).map(([key, item]) => ({ key, value: JSON.stringify([item]) })),
   };
 }
 

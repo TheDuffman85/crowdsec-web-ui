@@ -277,6 +277,64 @@ export function getSqliteMaintenanceWarning(storage: SqliteStorageStats): string
 type RowWithRawData = { raw_data: string; created_at?: string; stop_at?: string; alert_id?: string | number | null };
 export type AlertDataRow = NormalizedAlertRow;
 export type DecisionDataRow = NormalizedDecisionRow;
+/** Where the next page of a full export starts: the last row read. */
+export type ExportCursorRow = { created_at: string; internal_id: string | number };
+export type ExportBatchOptions = {
+  instanceIds: string[];
+  includeSimulated: boolean;
+  limit: number;
+  after?: ExportCursorRow | null;
+};
+type ExportTable = 'alerts' | 'decisions';
+
+/**
+ * Which rows of a full export a query reads, relative to the cursor (the last
+ * row of the previous page): `same-time` reads the rest of the cursor's
+ * timestamp, `older` everything before it.
+ */
+export type ExportBatchPart = 'first' | 'same-time' | 'older';
+
+/**
+ * One query of a page of a full export, newest first.
+ *
+ * A page after the cursor is read with up to two queries, `same-time` and then
+ * `older`, because each is an index range that starts right at the cursor:
+ * `created_at = ? AND id < ?` and `created_at < ?`. A single
+ * `(created_at, id) < (?, ?)` or `OR` predicate is not: on alerts, whose ID is
+ * only the implicit rowid of the created_at index, SQLite bounds such a scan by
+ * created_at alone and filters the ID afterwards, which rereads every exported
+ * row of the cursor's timestamp on each page. Rows written between pages are
+ * neither repeated nor skipped. Table columns are qualified because the
+ * selected `id` alias is the upstream ID.
+ */
+export function buildExportBatchQuery(
+  table: ExportTable,
+  columns: string,
+  options: ExportBatchOptions,
+  part: ExportBatchPart,
+): { sql: string; params: Array<string | number> } {
+  // The unary `+` keeps SQLite from reading through an instance index: with
+  // several instances it would then sort every remaining row for each page.
+  const conditions = [`+${table}.instance_id IN (${options.instanceIds.map(() => '?').join(',')})`];
+  const params: Array<string | number> = [...options.instanceIds];
+  if (!options.includeSimulated) conditions.push(`${table}.simulated = 0`);
+  if (part !== 'first') {
+    if (!options.after) throw new Error(`An export query for ${part} rows needs a cursor`);
+    if (part === 'same-time') {
+      conditions.push(`${table}.created_at = ?`, `${table}.id < ?`);
+      params.push(options.after.created_at, options.after.internal_id);
+    } else {
+      conditions.push(`${table}.created_at < ?`);
+      params.push(options.after.created_at);
+    }
+  }
+  params.push(options.limit);
+  return {
+    sql: `SELECT ${columns} FROM ${table} WHERE ${conditions.join(' AND ')} ORDER BY ${table}.created_at DESC, ${table}.id DESC LIMIT ?`,
+    params,
+  };
+}
+
 export type AlertDecisionSnapshotRow = {
   raw_data: string;
   metadata_hash: string | null;
@@ -1766,6 +1824,27 @@ export class CrowdsecDatabase {
       }
     }
     return result;
+  }
+
+  /** One page of the full alert export, newest first. See {@link buildExportBatchQuery}. */
+  getAlertExportBatch(options: ExportBatchOptions): Array<AlertDataRow & ExportCursorRow> {
+    return this.getExportBatch('alerts', ALERT_RECORD_COLUMNS, options) as Array<AlertDataRow & ExportCursorRow>;
+  }
+
+  /** One page of the full decision export, newest first. See {@link buildExportBatchQuery}. */
+  getDecisionExportBatch(options: ExportBatchOptions): Array<DecisionDataRow & ExportCursorRow> {
+    return this.getExportBatch('decisions', DECISION_RECORD_COLUMNS, options) as Array<DecisionDataRow & ExportCursorRow>;
+  }
+
+  private getExportBatch(table: ExportTable, columns: string, options: ExportBatchOptions): ExportCursorRow[] {
+    const read = (part: ExportBatchPart, limit: number): ExportCursorRow[] => {
+      const query = buildExportBatchQuery(table, columns, { ...options, limit }, part);
+      return this.db.prepare(query.sql).all(...query.params) as ExportCursorRow[];
+    };
+    if (!options.after) return read('first', options.limit);
+    const sameTime = read('same-time', options.limit);
+    if (sameTime.length >= options.limit) return sameTime;
+    return [...sameTime, ...read('older', options.limit - sameTime.length)];
   }
 
   deleteDecisionsByAlertIdExcept(alertId: string | number, keepIds: string[], instanceId?: string): number {

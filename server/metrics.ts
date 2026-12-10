@@ -1,4 +1,6 @@
 import type {
+  CrowdsecMetricsAppsecChallenge,
+  CrowdsecMetricsAppsecChallengeReasonKind,
   CrowdsecMetricsAppsecEngine,
   CrowdsecMetricsApiEntity,
   CrowdsecMetricsBouncerMode,
@@ -538,6 +540,86 @@ function aggregateAppsecEngines(samples: PrometheusSample[]): AppsecEngineAccumu
   return sortedByValue(Array.from(engines.values()), (engine) => engine.requests || engine.blocked);
 }
 
+// Bot detection, CrowdSec 1.8.2+: the challenge funnel is requested -> submitted ->
+// accepted (solved or granted) or rejected (protocol, submission or cookie).
+const CHALLENGE_REJECTED_KINDS = {
+  protocol: 'rejectedProtocol',
+  submission: 'rejectedSubmission',
+  cookie: 'rejectedCookie',
+} as const;
+
+function aggregateAppsecChallenges(samples: PrometheusSample[]): CrowdsecMetricsAppsecChallenge[] {
+  const engines = new Map<string, { challenge: CrowdsecMetricsAppsecChallenge; reasons: Map<string, number> }>();
+
+  const getEngine = (sample: PrometheusSample) => {
+    const engine = sample.labels.appsec_engine || 'unknown';
+    const source = sample.labels.source || 'unknown';
+    const key = `${sample.source_id || ''}\u0000${engine}\u0000${source}`;
+    let accumulator = engines.get(key);
+    if (!accumulator) {
+      accumulator = {
+        challenge: {
+          ...(sample.source_id ? { source_id: sample.source_id } : {}),
+          engine,
+          source,
+          requested: 0,
+          submitted: 0,
+          solved: 0,
+          granted: 0,
+          exempt: 0,
+          rejectedProtocol: 0,
+          rejectedSubmission: 0,
+          rejectedCookie: 0,
+          reasons: [],
+        },
+        reasons: new Map(),
+      };
+      engines.set(key, accumulator);
+    }
+    return accumulator;
+  };
+  // Only granted, exempt and rejected counters carry a reason; solved never does.
+  const addReason = (accumulator: ReturnType<typeof getEngine>, kind: CrowdsecMetricsAppsecChallengeReasonKind, sample: PrometheusSample) => {
+    if (sample.labels.reason) mapValue(accumulator.reasons, `${kind}\u0000${sample.labels.reason}`, sample.value);
+  };
+
+  for (const sample of metric(samples, 'cs_appsec_challenge_requested_total')) {
+    getEngine(sample).challenge.requested += sample.value;
+  }
+  for (const sample of metric(samples, 'cs_appsec_challenge_submitted_total')) {
+    getEngine(sample).challenge.submitted += sample.value;
+  }
+  for (const sample of metric(samples, 'cs_appsec_challenge_accepted_total')) {
+    const accumulator = getEngine(sample);
+    if (sample.labels.kind === 'solved') {
+      accumulator.challenge.solved += sample.value;
+    } else if (sample.labels.kind === 'granted') {
+      accumulator.challenge.granted += sample.value;
+      addReason(accumulator, 'granted', sample);
+    }
+  }
+  for (const sample of metric(samples, 'cs_appsec_challenge_rejected_total')) {
+    const kind = sample.labels.kind;
+    if (kind !== 'protocol' && kind !== 'submission' && kind !== 'cookie') continue;
+    const accumulator = getEngine(sample);
+    accumulator.challenge[CHALLENGE_REJECTED_KINDS[kind]] += sample.value;
+    addReason(accumulator, kind, sample);
+  }
+  for (const sample of metric(samples, 'cs_appsec_challenge_exempt_total')) {
+    const accumulator = getEngine(sample);
+    accumulator.challenge.exempt += sample.value;
+    addReason(accumulator, 'exempt', sample);
+  }
+
+  return sortedByValue(Array.from(engines.values()).map(({ challenge, reasons }) => ({
+    ...challenge,
+    reasons: sortedByValue(Array.from(reasons.entries()), ([, count]) => count).map(([key, count]) => {
+      const [kind, reason] = key.split('\u0000') as [CrowdsecMetricsAppsecChallengeReasonKind, string];
+      return { kind, reason, count };
+    }),
+  })), (challenge) => challenge.requested || challenge.submitted || challenge.exempt);
+}
+
 function aggregateLapiRoutes(samples: PrometheusSample[]): CrowdsecMetricsLapiRoute[] {
   const routes = new Map<string, LapiRouteAccumulator>();
 
@@ -752,6 +834,7 @@ export function summarizeCrowdsecMetrics(samples: PrometheusSample[]): CrowdsecM
     parserTimings: aggregateParserTimings(samples),
     lapiRoutes: aggregateLapiRoutes(samples),
     appsecEngines: mapAppsecEngines(appsecEngines),
+    appsecChallenges: aggregateAppsecChallenges(samples),
   };
 }
 

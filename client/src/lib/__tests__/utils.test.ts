@@ -9,9 +9,15 @@ describe('utils', () => {
 
   test('getHubUrl returns scenario and appsec links', () => {
     expect(getHubUrl('crowdsecurity/ssh-bf')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/scenarios/ssh-bf');
-    expect(getHubUrl('crowdsecurity/appsec-rule')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/appsec-rules/appsec-rule');
-    expect(getHubUrl('crowdsecurity/vpatch-test')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/appsec-rules/vpatch-test');
-    expect(getHubUrl('crowdsecurity/crs-test')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/appsec-rules/crs-test');
+    expect(getHubUrl('crowdsecurity/vpatch-test')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/waf-rules/vpatch-test');
+    expect(getHubUrl('crowdsecurity/crs-test')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/waf-rules/crs-test');
+    // Hub items named appsec-* are scenarios, not AppSec rules.
+    expect(getHubUrl('crowdsecurity/appsec-vpatch')).toBe('https://app.crowdsec.net/hub/author/crowdsecurity/scenarios/appsec-vpatch');
+    expect(getHubUrl('crowdsecurity/appsec-bot-challenge-too-many-requests'))
+      .toBe('https://app.crowdsec.net/hub/author/crowdsecurity/scenarios/appsec-bot-challenge-too-many-requests');
+    // Bot detection alert names are not hub items.
+    expect(getHubUrl('crowdsecurity/rejected-browser-submission')).toBeNull();
+    expect(getHubUrl('crowdsecurity/suspicious-browser-submission')).toBeNull();
     expect(getHubUrl('invalid')).toBeNull();
     expect(getHubUrl(null)).toBeNull();
   });

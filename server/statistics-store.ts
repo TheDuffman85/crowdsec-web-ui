@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import { normalizeMachineId } from '../shared/machine';
 import { UNSPECIFIED_SOURCE_ADDRESS_LIST, isUnspecifiedSourceAddress } from '../shared/source';
 import {
-  STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, STATISTICS_HOURLY_DAYS, addStatisticsDays, statisticsAddressRange, statisticsCutoff,
+  BOT_DETECTION_SCENARIOS, STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, STATISTICS_HOURLY_DAYS, addStatisticsDays, statisticsAddressRange, statisticsCutoff,
   statisticsDay, statisticsDayStart,
   type StatisticsDetailRequest, type StatisticsDetails, type StatisticsFilters, type StatisticsRanking, type StatisticsResponse,
 } from '../shared/statistics';
@@ -736,6 +736,8 @@ export class StatisticsStore {
     const previousScenarios = new Map<string, number>();
     const previousDetected = new Map<string, number>();
     const previousManual = new Set<string>();
+    const botBanScenarios: readonly string[] = BOT_DETECTION_SCENARIOS.bans;
+    let previousBotBans = 0;
     // Alerts of a scenario that labels manual decisions on their instance were not detected by CrowdSec.
     const isManual = (instance: string, scenario: string) => manualScenarios[instance]?.includes(scenario) ?? false;
     const { sql: manualCondition, params: manualParams } = manualScenarioCondition(manualScenarios);
@@ -745,7 +747,11 @@ export class StatisticsStore {
       for (const row of all(`SELECT kind, instance, machine, MAX(machine_name) AS label, scenario, SUM(count) AS n FROM cells
         WHERE kind IN ('alert', 'ban', 'issued') AND (kind != 'ban' OR ${isRemediation}) AND ${where} GROUP BY kind, instance, machine, scenario`, previousParams)) {
         const n = Number(row.n);
-        if (row.kind === 'ban') { counts.remediations += n; continue; }
+        if (row.kind === 'ban') {
+          counts.remediations += n;
+          if (botBanScenarios.includes(row.scenario)) previousBotBans += n;
+          continue;
+        }
         if (row.kind === 'issued') { counts.decisions += n; continue; }
         counts.alerts += n;
         const machine = previousMachines.get(row.machine);
@@ -815,6 +821,30 @@ export class StatisticsStore {
     const remediationTypes = all(`SELECT type AS label, SUM(count) AS count FROM cells WHERE ${isRemediation} AND ${where}
       GROUP BY type ORDER BY count DESC, label`).map((row) => ({ label: row.label as string, count: Number(row.count) }));
 
+    // Bot detection, from its own scenarios: they rarely rank among the listed ones.
+    const { rejected, flagged } = BOT_DETECTION_SCENARIOS;
+    const botScenarios = [rejected, flagged, ...botBanScenarios];
+    const submissionColumns = (alias: string) => `SUM(CASE WHEN kind = 'alert' AND scenario = ? THEN count ELSE 0 END) AS ${alias}Alerts,
+        COUNT(DISTINCT CASE WHEN kind = 'alert' AND scenario = ? AND ${SINGLE_IP} THEN ip END) AS ${alias}IPs,
+        COUNT(DISTINCT CASE WHEN kind = 'alert' AND scenario = ? AND ${SINGLE_IP} AND ${unremediated} THEN ip END) AS ${alias}Unremediated`;
+    const bot = get(`SELECT ${submissionColumns('rejected')}, ${submissionColumns('flagged')},
+        SUM(CASE WHEN ${isRemediation} AND scenario IN (?, ?) THEN count ELSE 0 END) AS bans,
+        COUNT(DISTINCT CASE WHEN ${isRemediation} AND scenario IN (?, ?) AND ${SINGLE_IP} THEN ip END) AS bannedIPs
+      FROM cells WHERE kind IN ('alert', 'ban') AND scenario IN (${botScenarios.map(() => '?').join(', ')}) AND ${where}`,
+    [rejected, rejected, rejected, ...ipParams, flagged, flagged, flagged, ...ipParams, ...botBanScenarios, ...botBanScenarios, ...botScenarios, ...params]);
+    const submissions = (alias: 'rejected' | 'flagged', scenario: string) => {
+      const uniqueIPs = Number(bot[`${alias}IPs`]);
+      return { alerts: Number(bot[`${alias}Alerts`] || 0), uniqueIPs, remediatedIPsAnyScenario: uniqueIPs - Number(bot[`${alias}Unremediated`]),
+        previous: compare ? previousScenarios.get(scenario) || 0 : null };
+    };
+    const botDetection = {
+      rejected: submissions('rejected', rejected),
+      flagged: submissions('flagged', flagged),
+      bans: { remediations: Number(bot.bans || 0), remediatedIPs: Number(bot.bannedIPs), previous: compare ? previousBotBans : null },
+    };
+    const botActivity = [botDetection.rejected, botDetection.flagged].reduce((n, row) => n + row.alerts + (row.previous || 0), 0)
+      + botDetection.bans.remediations + (botDetection.bans.previous || 0);
+
     const relevant = spans.filter((span) => scopes.includes(span.instance));
     return {
       lastSuccess: this.metadata('lastSuccess'),
@@ -830,6 +860,7 @@ export class StatisticsStore {
       targets: list('target', 'alert', "target NOT IN ('', 'Unknown', 'N/A') AND "),
       networks: list('network', 'alert', "network NOT IN ('', 'Unknown') AND "),
       decisionTypes: list('type', 'issued'), decisionOrigins: list('origin', 'issued'), increases, decreases, quietMachines,
+      botDetection: botActivity > 0 ? botDetection : null,
     };
   }
 }

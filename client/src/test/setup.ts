@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { configure } from '@testing-library/react';
 import { beforeEach } from 'vitest';
+import { resetMetadataFieldOrderCache } from '../lib/metadataFieldOrder';
 
 // waitFor and findBy give up after one second by default, which a busy machine can exceed.
 // They still return as soon as the check passes.
@@ -89,4 +90,6 @@ installStorageMock('sessionStorage');
 // happens after the afterEach hooks that clear storage, so each test also starts clean.
 beforeEach(() => {
   window.localStorage.clear();
+  // The saved field order is cached in memory, so it has to forget the cleared storage too.
+  resetMetadataFieldOrderCache();
 });

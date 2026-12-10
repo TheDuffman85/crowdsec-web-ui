@@ -131,6 +131,53 @@ describe('Alerts page details and actions', () => {
     vi.mocked(api.fetchDecisionsPaginated).mockClear();
   });
 
+  test('orders context and event fields as saved in the field order dialog', async () => {
+    vi.mocked(api.fetchAlert).mockResolvedValueOnce({
+      id: 1,
+      created_at: '2026-03-23T11:00:00.000Z',
+      scenario: 'crowdsecurity/http-probing',
+      source: { ip: '1.2.3.4' },
+      message: '',
+      decisions: [],
+      events: [{
+        timestamp: '2026-03-23T11:00:00.000Z',
+        meta: [
+          { key: 'http_verb', value: 'GET' },
+          { key: 'service', value: 'http' },
+          { key: 'target_uri', value: '/admin' },
+        ],
+      }],
+      meta: [
+        { key: 'service', value: 'http' },
+        { key: 'target_uri', value: '/admin' },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/alerts?id=1']}>
+        <Alerts />
+      </MemoryRouter>,
+    );
+
+    const details = await screen.findByRole('dialog');
+    await within(details).findByText('Context');
+    const termsIn = (element: Element) => Array.from(element.querySelectorAll('dt')).map((term) => term.textContent);
+    expect(termsIn(details)).toEqual(['service', 'target_uri']);
+
+    const [openFieldOrder] = within(details).getAllByRole('button', { name: 'Customize field order' });
+    await userEvent.click(openFieldOrder);
+    const fieldOrder = screen.getByRole('dialog', { name: 'Field order' });
+    within(fieldOrder).getByRole('button', { name: 'Drag to reorder target_uri' }).focus();
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}');
+    await userEvent.click(within(fieldOrder).getByRole('button', { name: 'Save' }));
+    expect(screen.queryByRole('dialog', { name: 'Field order' })).not.toBeInTheDocument();
+
+    expect(termsIn(details)).toEqual(['target_uri', 'service']);
+    await userEvent.click(within(details).getByRole('button', { name: 'Events (1)' }));
+    await userEvent.click(within(details).getByRole('button', { name: '#1' }));
+    expect(termsIn(details)).toEqual(['target_uri', 'service', 'Timestamp', 'target_uri', 'http_verb', 'service']);
+  });
+
   test('streams large decision lists inside alert details', async () => {
     const triggerIntersection = installControlledIntersectionObserver();
     vi.mocked(api.fetchConfig).mockResolvedValue({

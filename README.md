@@ -39,6 +39,7 @@ A self-hosted web UI for investigating alerts, managing decisions, tracking long
 | Security | Initial administrator setup, local user management with admin and read-only roles, password and TOTP login, passkeys, OIDC SSO, linking local accounts to SSO identities, group roles, and instance-wide read-only mode |
 | Localization | Arabic, Chinese, English, French, German, Hindi, Japanese, Korean, Portuguese, Russian, and Spanish |
 | Experience | Unified search, server-synced saved and recent filters, light, dark, and system themes, and responsive layouts |
+| Export | Download all cached alerts, decisions, or both as one JSON file from Settings, for example to share them for analysis |
 | Branding | Custom application name, light and dark mode logos, and colors for the sidebar, browser tab, sign-in page, notifications, and authenticator apps |
 
 ### Screenshots
@@ -236,6 +237,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
 | `storage.cacheDir` | `storage.dataDir` | Location of `cache.db`, the alert and decision cache. It is rebuilt from LAPI when lost, so it can live on fast local storage. | `CONFIG_STORAGE_CACHE_DIR` |
 | `storage.geonamesDir` | `/app/geonames` in Docker; `./geonames` locally | Local GeoNames snapshot used for location labels. | `CONFIG_STORAGE_GEONAMES_DIR` |
+| `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. Set to `""` to turn it off; the databases need about 150 MB of memory once loaded. | `CONFIG_STORAGE_IP_GEO_DIR` |
 | `storage.walEnabled` | `true` | Enables SQLite write-ahead logging for `cache.db` and `statistics.db`. Set to `false` for filesystems that do not support WAL. `state.db` always uses a rollback journal. | `CONFIG_STORAGE_WAL_ENABLED` |
 | `storage.incrementalVacuumEnabled` | `true` | Uses bounded incremental vacuum while idle. Applies when `cache.db` or `statistics.db` is created. | `CONFIG_STORAGE_INCREMENTAL_VACUUM_ENABLED` |
 | `storage.journalSizeLimit` | `128MiB` | Retained WAL size after checkpoints. This does not cap transactions; use `unlimited` to disable trimming. Ignored when WAL is disabled. | `CONFIG_STORAGE_JOURNAL_SIZE_LIMIT` |
@@ -284,7 +286,7 @@ Date patterns require one day, month, and year token in any order: `d`/`dd` (day
 
 ### Audit log
 
-User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup) and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.delete`) are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
+User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.delete`) are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
 
 ```
 [audit] {"time":"2026-08-17T01:30:00.000Z","user":"tommy","role":"admin","action":"decision.add","ip":"192.0.2.10","type":"ban","scenario":"manual/web-ui","duration":"4h","reason":"manual","instances":["CrowdSec"],"outcome":"success"}
@@ -379,6 +381,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | `instances[].id` | Zero-based instance index | Stable database identity for the instance. | `CONFIG_INSTANCES_<INDEX>_ID` |
 | `instances[].name` | `Instance <INDEX>` | Unique display name. | `CONFIG_INSTANCES_<INDEX>_NAME` |
 | `instances[].icon` | Unset | Optional short text or emoji shown in the selector. | `CONFIG_INSTANCES_<INDEX>_ICON` |
+| `instances[].location` | Unset | Where the instance stands, as `latitude` and `longitude`. The dashboard map marks it in blue, and private, loopback, link-local, and shared (`100.64.0.0/10`) addresses it reports in alerts, decisions, and allowlists get this location and its country. | `CONFIG_INSTANCES_<INDEX>_LOCATION_LATITUDE`, `CONFIG_INSTANCES_<INDEX>_LOCATION_LONGITUDE` |
 | `instances[].lapi` | Required | Complete LAPI connection object. | `CONFIG_INSTANCES_<INDEX>_LAPI` |
 | `instances[].lapi.url` | Required (`http://crowdsec:8080` in starter config) | Absolute HTTP(S) LAPI base URL without credentials, a path, or a fragment. | `CONFIG_INSTANCES_<INDEX>_LAPI_URL` |
 | `instances[].lapi.auth` | `type: none` | LAPI authentication object. | `CONFIG_INSTANCES_<INDEX>_LAPI_AUTH` |
@@ -599,7 +602,7 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 ### Personal settings
 
-Every user has a **Settings → Profile** tab with their language, font, and Statistics, Metrics and Allowlists sidebar visibility, plus their own password, TOTP, and passkeys and, while OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). The display preferences are saved for the account and follow the user to other browsers; without dashboard authentication they apply to the whole instance. **Profile** remains editable in read-only mode, including when dashboard authentication is disabled. Read-only users only see **Profile**, because they cannot change anything else; **General**, **Authentication** (password login and OIDC), **Users**, and **Branding** are shown to administrators.
+Every user has a **Settings → Profile** tab with their language, font, and Statistics, Metrics and Allowlists sidebar visibility, plus their own password, TOTP, and passkeys and, while OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). The display preferences are saved for the account and follow the user to other browsers; without dashboard authentication they apply to the whole instance. **Profile** remains editable in read-only mode, including when dashboard authentication is disabled. Read-only users only see **Profile**, because they cannot change anything else; **General**, **Authentication** (password login and OIDC), **Users**, **Branding**, and **Export** are shown to administrators.
 
 ### Users
 
@@ -871,14 +874,16 @@ The built-in check runs every 30 seconds with a five-second timeout, a 10-second
 docker inspect --format='{{.State.Health.Status}}' crowdsec_web_ui
 ```
 
-`server.basePath` does not affect the internal check at `localhost:3000/api/health`. If `server.port` changes, update the health-check command and port mapping.
+The check calls `/api/health` on the port the server actually listens on, which the server records in `/tmp/crowdsec-web-ui.port` at startup. Changing `server.port` therefore only needs a matching port mapping, and `server.basePath` does not affect the check. If `/tmp` is not writable (for example with `read_only: true` and no tmpfs), the server logs a warning and the check falls back to `CONFIG_SERVER_PORT`, then `PORT`, then `3000`.
+
+The image contains neither `curl` nor `wget`, so a custom `healthcheck:` in Compose must use Node, for example `["CMD", "node", "/app/dist/server/healthcheck.js"]`.
 
 ## Runtime Behavior
 
 ### Prometheus Metrics Page
 
 - Reads a configured raw CrowdSec Prometheus endpoint. The Web UI does not configure one by default; CrowdSec normally exposes its local scrape at `http://127.0.0.1:6060/metrics`.
-- Shows remediation-component and log-processor LAPI activity, AppSec, parsers and datasources, scenarios, LAPI latency, parsing time, and whitelist hits. Log-processor activity uses `POST /v1/alerts`; CrowdSec builds that expose an exact last-heartbeat timestamp also provide the processor health badge.
+- Shows remediation-component and log-processor LAPI activity, AppSec, AppSec bot detection, parsers and datasources, scenarios, LAPI latency, parsing time, and whitelist hits. Log-processor activity uses `POST /v1/alerts`; CrowdSec builds that expose an exact last-heartbeat timestamp also provide the processor health badge.
 - When the current instance scope has multiple endpoints, **Combined** is selected by default. Headline totals sum successful sources, detailed rows retain their instance and endpoint, and unavailable endpoints produce a partial-data warning instead of hiding healthy sources.
 - Combined counters are cumulative across processes that may have different start times. Configuring the same Prometheus scrape more than once counts it more than once; endpoint roles and automatic duplicate detection are not applied.
 - Alert and decision analytics remain on the main dashboard.
@@ -906,7 +911,7 @@ environment:
 | `aggregated` | Less detail; omits those per-entity metrics |
 | `none` | Disables metrics registration |
 
-AppSec and latency sections appear only when CrowdSec emits those metrics. Time-window-only `rate()`/`increase()` metrics are intentionally omitted. See the [CrowdSec Prometheus documentation](https://docs.crowdsec.net/docs/next/observability/prometheus/).
+AppSec, bot-detection and latency sections appear only when CrowdSec emits those metrics. Bot detection shows the challenges served, submitted, solved and rejected per AppSec engine and the most frequent reasons; challenges are not counted as blocked AppSec requests. Time-window-only `rate()`/`increase()` metrics are intentionally omitted. See the [CrowdSec Prometheus documentation](https://docs.crowdsec.net/docs/next/observability/prometheus/).
 
 ### Display Preferences
 
@@ -937,6 +942,7 @@ Instance and machine options use stable IDs for filtering while displaying their
 
 - Filter selections, date range, and simulation mode persist in local storage for the current browser profile and are restored when navigating between the three pages.
 - Changing a structured search field updates the matching quick-filter selection, and changing a quick filter updates the structured search. A field supplied explicitly in a page URL takes precedence over its stored value; stored values fill fields that are absent.
+- The world map can also show allowlist entries that are active now as green dots, with a red ring when an allowlisted address still has alerts or active decisions, and instances with a configured `location` as blue dots. These layers follow the instance selection only, and the legend in the map's lower left corner turns them on and off.
 - Dashboard top countries, scenarios, AS numbers, targets, the world map, and the Activity History range update the same shared state. Changes made in the drawer update those widgets in return.
 - Filtered Dashboard alert and active-decision counts use the same indexed predicates as the Alerts and Decisions lists. The alert card links with the alert-compatible query, while the decision card links with the decision-compatible query.
 - The drawer follows each table's configured column order. Filters for hidden columns are grouped under **Hidden columns**.
@@ -1141,9 +1147,10 @@ The background job runs every `jobInterval` and works for at most `jobTimeBudget
 
 The **Statistics** page ranks attacking IPs, attacked machines and known targets. Rankings include unique IPs, linked remediations, scenarios, country and ASN, activity dates, and targeted machines. Top Targets shows alert counts and unique source IPs for each target. Target information is available for alerts archived after target collection was added.
 
-- **Findings** flag quiet machines, scenarios without remediations, AppSec blocks, IPs that return after a remediation, traffic spikes by machine, new attack types, dominant networks, and IPs that target several machines. Scenarios listed under **Settings → General → Manual decisions**, including `manual/web-ui`, label decisions added by hand: their alerts on an instance that lists them are not reported as new attack types or scenarios without remediations, while alerts of the same scenario on other instances still are, and only those count towards the finding, its details and **Ban all**. Up to five findings appear initially, with warnings first. Expand a finding to see the IPs involved, the address ranges (`/24` or `/64`) of a dominant AS, or a machine's recent activity. IP and range tables start with 25 rows and can expand to 500. With enforcement permissions, **Ban** and **Block range** open the decision dialog for one value. **Ban all** and **Block all** apply the same decision to every listed value, skipping allowlisted values unless you bypass the allowlist. Top IPs also offer the single-IP action.
+- **Findings** flag quiet machines, scenarios without remediations, AppSec blocks, rejected bot-detection challenge submissions whose IPs no scenario remediated, IPs that return after a remediation, traffic spikes by machine, new attack types, dominant networks, and IPs that target several machines. Scenarios listed under **Settings → General → Manual decisions**, including `manual/web-ui`, label decisions added by hand: their alerts on an instance that lists them are not reported as new attack types or scenarios without remediations, while alerts of the same scenario on other instances still are, and only those count towards the finding, its details and **Ban all**. Up to five findings appear initially, with warnings first. Expand a finding to see the IPs involved, the address ranges (`/24` or `/64`) of a dominant AS, or a machine's recent activity. IP and range tables start with 25 rows and can expand to 500. With enforcement permissions, **Ban** and **Block range** open the decision dialog for one value. **Ban all** and **Block all** apply the same decision to every listed value, skipping allowlisted values unless you bypass the allowlist. Top IPs also offer the single-IP action.
 - **Summary tiles** show alerts, unique IPs (and how many were never seen before), remediations by decision type, remediation coverage (the share of attacking IPs that received one), recurring IPs, and IPs that returned after a remediation. Remediations are the decisions of any type (ban, captcha, or a custom type) that CrowdSec issued for alerts. Most tiles compare their totals with the preceding period of equal length.
 - **Scenarios** show alerts with their trend, unique IPs, machines, remediations and remediation coverage per scenario; select one to filter the whole page by it.
+- **Bot detection** appears when AppSec bot detection raised alerts or bans in the range or the preceding period, whether or not its scenarios rank among the listed ones. It shows rejected and flagged challenge submissions with their IPs and the share of those IPs any scenario remediated, and the bans of the `appsec-bot-challenge-too-many-*` scenarios, each with its trend. Select rejected or flagged submissions to filter the page by that scenario.
 - Top countries and AS include their number of distinct IPs, which tells one noisy host from a botnet. Machine changes show increases and machines that went quiet.
 
 Choose individual/all instances, live/simulation mode, Top 10/20/50, calendar presets or custom dates. Dates are calendar days of the configured `ui.timeZone`, or of the server's own zone when it is `browser` (UTC in the Docker image unless `TZ` is set), because the archive stores whole days. Changing the zone applies to newly collected data; days already archived keep the day they were counted on. Today is a partial day, not a rolling 24-hour window. Ranges within today and yesterday chart activity by hour, longer or older ranges by day. Comparisons and new-IP counts are only shown when the preceding period is fully covered.

@@ -13,6 +13,7 @@ import { SavedFiltersMenu } from "../components/SavedFiltersMenu";
 import { useRecentFilter } from "../lib/savedFilters";
 import { SearchSyntaxModal } from "../components/SearchSyntaxModal";
 import { TableColumnsModal } from "../components/TableColumnsModal";
+import { MetadataFieldOrderModal } from "../components/MetadataFieldOrderModal";
 import { QuickFilterDisabledNotice, QuickFilters, type QuickFilterDefinition, type QuickFilterSectionId } from "../components/QuickFilters";
 import { CountryFlag } from "../components/CountryFlag";
 import { ScenarioName } from "../components/ScenarioName";
@@ -25,7 +26,8 @@ import { Collapsible } from "../components/ui/Collapsible";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
 import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/ResizableColumnHeader";
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
-import { getDisplayMetadata, isAppSecEvent } from "../lib/alertMetadata";
+import { getDisplayMetadata, isAppSecEvent, orderDisplayMetadata } from "../lib/alertMetadata";
+import { useMetadataFieldRanks } from "../lib/metadataFieldOrder";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import { getDecisionExpirationState } from "../lib/decisionExpiration";
 import {
@@ -68,7 +70,7 @@ import {
     type SearchDateRange,
     type SearchParseError,
 } from "../../../shared/search";
-import { Info, ExternalLink, Shield, ShieldBan, Gavel, Trash2, X, AlertCircle, ChevronRight, Columns3, Layers, Loader2 } from "lucide-react";
+import { Info, ExternalLink, Shield, ShieldBan, Gavel, Trash2, X, AlertCircle, ChevronRight, Columns3, Layers, ListOrdered, Loader2 } from "lucide-react";
 import type { AlertRecord, AlertSession, AlertSource, ApiPermissionError, BulkDeleteResult, DecisionListItem, FacetField, InstanceEntityRef, InstanceOperationResult, InstanceSummary, SimulationFilter, SlimAlert, TableColumnId, TableColumnPreferences } from '../types';
 import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
@@ -380,6 +382,8 @@ export function Alerts() {
     const [pendingDeleteErrorInfo, setPendingDeleteErrorInfo] = useState<ErrorInfo | null>(null);
     const [retryCleanupInstances, setRetryCleanupInstances] = useState<InstanceOperationResult[]>([]);
     const [showAllEvents, setShowAllEvents] = useState(false);
+    const [showFieldOrderModal, setShowFieldOrderModal] = useState(false);
+    const metadataFieldRanks = useMetadataFieldRanks();
     const currentSimulationFilter = simulationsEnabled ? parseSimulationFilter(searchParams.get("simulation")) : 'all';
     const alertIdParam = searchParams.get("id");
     const groupParam = searchParams.get("group");
@@ -1800,9 +1804,24 @@ export function Alerts() {
 
     const visibleAlerts = filteredAlerts;
     const selectedAlertEvents = selectedAlert && hasAlertEvents(selectedAlert) ? selectedAlert.events ?? [] : [];
-    const selectedAlertContext = selectedAlert && 'meta' in selectedAlert
-        ? getDisplayMetadata(selectedAlert.meta)
-        : [];
+    const selectedAlertMeta = selectedAlert && 'meta' in selectedAlert ? selectedAlert.meta : undefined;
+    const selectedAlertContext = useMemo(
+        () => orderDisplayMetadata(getDisplayMetadata(selectedAlertMeta), metadataFieldRanks),
+        [selectedAlertMeta, metadataFieldRanks],
+    );
+    const selectedAlertHasMetadata = selectedAlertContext.length > 0
+        || selectedAlertEvents.some((event) => (event.meta?.length ?? 0) > 0);
+    const fieldOrderButton = (
+        <button
+            type="button"
+            onClick={() => setShowFieldOrderModal(true)}
+            className="shrink-0 rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+            aria-label={t('components.metadataFieldOrder.open')}
+            title={t('components.metadataFieldOrder.open')}
+        >
+            <ListOrdered size={18} aria-hidden="true" />
+        </button>
+    );
     const selectedAlertKind = typeof selectedAlert?.kind === 'string'
         ? selectedAlert.kind.trim().toLowerCase()
         : '';
@@ -2831,45 +2850,56 @@ export function Alerts() {
                         {/* Alert Context */}
                         {selectedAlertContext.length > 0 && (
                             <div>
-                                <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">
-                                    {t('pages.alerts.contextSummary')}
-                                </h4>
+                                <div className="mb-3 flex items-center justify-between gap-3">
+                                    <h4 className="text-lg font-semibold text-gray-900 dark:text-white">
+                                        {t('pages.alerts.contextSummary')}
+                                    </h4>
+                                    {fieldOrderButton}
+                                </div>
                                 <ContextSummary key={alertKey(selectedAlert)} entries={selectedAlertContext} />
                             </div>
                         )}
 
                         {/* Events Breakdown */}
-                        <Collapsible
-                            trigger={
-                                <h4 className="text-lg font-semibold text-gray-900 dark:text-white">
-                                    {t('pages.alerts.eventsTitle', { count: selectedAlertEvents.length })}
-                                </h4>
-                            }
-                            defaultOpen={false}
-                        >
-                            <div className="mt-3">
-                                <div className="space-y-2">
-                                    {(showAllEvents
-                                        ? selectedAlertEvents
-                                        : selectedAlertEvents.slice(0, 10)
-                                    )?.map((event, idx) => (
-                                        <EventCard
-                                            key={idx}
-                                            event={event}
-                                            index={idx}
-                                        />
-                                    ))}
+                        <div className="relative">
+                            <Collapsible
+                                trigger={
+                                    <h4 className="text-lg font-semibold text-gray-900 dark:text-white">
+                                        {t('pages.alerts.eventsTitle', { count: selectedAlertEvents.length })}
+                                    </h4>
+                                }
+                                defaultOpen={false}
+                                mountOnOpen
+                                triggerClassName={selectedAlertHasMetadata ? "pe-10" : undefined}
+                            >
+                                <div className="mt-3">
+                                    <div className="space-y-2">
+                                        {(showAllEvents
+                                            ? selectedAlertEvents
+                                            : selectedAlertEvents.slice(0, 10)
+                                        )?.map((event, idx) => (
+                                            <EventCard
+                                                key={idx}
+                                                event={event}
+                                                index={idx}
+                                                fieldRanks={metadataFieldRanks}
+                                            />
+                                        ))}
+                                    </div>
+                                    {!showAllEvents && selectedAlertEvents.length > 10 && (
+                                        <button
+                                            onClick={() => setShowAllEvents(true)}
+                                            className="mt-3 w-full py-2 text-sm text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 bg-gray-50 dark:bg-gray-900/30 rounded border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                                        >
+                                            {t('pages.alerts.showAllEvents', { total: selectedAlertEvents.length, remaining: selectedAlertEvents.length - 10 })}
+                                        </button>
+                                    )}
                                 </div>
-                                {!showAllEvents && selectedAlertEvents.length > 10 && (
-                                    <button
-                                        onClick={() => setShowAllEvents(true)}
-                                        className="mt-3 w-full py-2 text-sm text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 bg-gray-50 dark:bg-gray-900/30 rounded border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer"
-                                    >
-                                        {t('pages.alerts.showAllEvents', { total: selectedAlertEvents.length, remaining: selectedAlertEvents.length - 10 })}
-                                    </button>
-                                )}
-                            </div>
-                        </Collapsible>
+                            </Collapsible>
+                            {selectedAlertHasMetadata && (
+                                <div className="absolute end-0 top-0">{fieldOrderButton}</div>
+                            )}
+                        </div>
 
                     </div>
                 )}
@@ -2964,6 +2994,11 @@ export function Alerts() {
                 hasCustomWidths={alertColumnWidths.hasCustomWidths}
                 onResetWidths={alertColumnWidths.resetWidths}
                 onSave={saveAlertColumns}
+            />
+            <MetadataFieldOrderModal
+                isOpen={showFieldOrderModal && !!selectedAlert}
+                metaLists={() => [selectedAlertMeta, ...selectedAlertEvents.map((event) => event.meta)]}
+                onClose={() => setShowFieldOrderModal(false)}
             />
         </div >
     );

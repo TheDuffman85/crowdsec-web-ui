@@ -1,7 +1,7 @@
-import { buildDashboardStatsResponse, chartSpy, createDeferred, fetchConfigMock, fetchDashboardStatsMock, mapSpy } from './harness';
+import { buildDashboardStatsResponse, chartSpy, createDeferred, fetchConfigMock, fetchDashboardMapLayersMock, fetchDashboardStatsMock, mapSpy } from './harness';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { Dashboard } from '../../Dashboard';
 import { describe, expect, test, vi } from 'vitest';
 import { QUICK_FILTERS_STORAGE_KEY } from '../../../lib/quickFilters';
@@ -611,6 +611,46 @@ describe('Dashboard filters and drilldowns', () => {
     await waitFor(() => expect(screen.getByText('Offline')).toBeInTheDocument());
     expect(screen.getByText('CrowdSec LAPI')).toBeInTheDocument();
     expect(screen.queryByText(/of 2 online/)).not.toBeInTheDocument();
+  });
+
+  test('passes map layers only for the instance scope they were loaded for', async () => {
+    const homeLayers = {
+      instances: [{
+        instanceId: 'primary', name: 'Primary', latitude: 52.52, longitude: 13.405,
+        localAlerts: 0, localDecisions: 0, localAllowlistEntries: 0,
+      }],
+      allowlists: [],
+      unlocatedAllowlistEntries: 0,
+      ipGeolocation: { available: true },
+    };
+    fetchDashboardMapLayersMock.mockImplementation(async (instanceId: string) => {
+      if (instanceId === 'primary') return homeLayers;
+      throw new Error('map layers unavailable');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    function SwitchInstance() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => navigate('/?instance=secondary')}>Switch instance</button>;
+    }
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/?instance=primary']}>
+          <Dashboard />
+          <SwitchInstance />
+        </MemoryRouter>,
+      );
+      const lastMapLayers = () => (mapSpy.mock.calls.at(-1)?.[0] as { mapLayers?: unknown }).mapLayers;
+      await waitFor(() => expect(lastMapLayers()).toBe(homeLayers));
+
+      await userEvent.click(screen.getByRole('button', { name: 'Switch instance' }));
+      await waitFor(() => expect(fetchDashboardMapLayersMock).toHaveBeenCalledWith('secondary', expect.any(Object)));
+      await waitFor(() => expect(warn).toHaveBeenCalledWith('Failed to load dashboard map layers', expect.any(Error)));
+      // The primary instance's markers must not stay on the secondary instance's map.
+      expect(lastMapLayers()).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('shows simulation counts separately and passes simulation series to chart and map when enabled', async () => {

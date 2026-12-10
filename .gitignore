@@ -20,3 +20,4 @@ frontend/coverage
 client/coverage
 /dist
 /geonames
+/ipgeo

@@ -172,6 +172,7 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
     dashboardAuth,
     enrichAlertRecordLocations,
     formatElapsedTime,
+    geoEnricher,
     getAlertFallbackOrigins,
     getAlertSourceValue,
     getAlertTargets,
@@ -689,10 +690,11 @@ function buildAlertMutation(
       alert_id: alert.id,
       value: decision.value || sourceValue,
       type: decision.type || 'ban',
-      country: alertSource?.cn,
-      region: alertSource?.region,
-      city: alertSource?.city,
-      as: alertSource?.as_name,
+      // A decision located on its own (for another address than the alert's source) keeps that location.
+      country: decision.country ?? alertSource?.cn,
+      region: decision.region ?? alertSource?.region,
+      city: decision.city ?? alertSource?.city,
+      as: decision.as ?? alertSource?.as_name,
       machine,
       machine_id: alert.machine_id,
       machine_alias: alert.machine_alias,
@@ -855,6 +857,9 @@ async function persistChangedAlerts(
   alerts = await enrichAlertSourcesFromCache(alerts, (sql, params) => queryWorker.all<SourceEnrichmentRow>(sql, params, {
     label: `manual alert source enrichment (${instanceId})`,
   }));
+  // Whatever CrowdSec and earlier alerts could not tell is looked up next:
+  // public addresses in the IP database, local ones at the instance's location.
+  alerts = await geoEnricher.enrichAlerts(alerts, instanceId);
   alerts = await enrichAlertRecordLocations(alerts);
   if (freshBulkImport) {
     let changed = false;

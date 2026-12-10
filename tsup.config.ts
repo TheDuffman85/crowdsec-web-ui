@@ -6,6 +6,7 @@ export default defineConfig({
     'query-worker': 'server/query-worker.ts',
     'sync-worker': 'server/sync-worker.ts',
     'statistics-worker': 'server/statistics-worker.ts',
+    healthcheck: 'server/healthcheck.ts',
     'load-test-server': 'scripts/load-test-server.ts',
     'seed-load-test-data': 'scripts/seed-load-test-data.ts',
   },

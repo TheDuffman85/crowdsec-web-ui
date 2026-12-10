@@ -26,6 +26,15 @@ describe('load-test metrics fleet', () => {
     expect(summary.parserNodes).toHaveLength(90);
     expect(summary.parserTimings).toHaveLength(45);
     expect(summary.appsecEngines).toHaveLength(15);
+    // Every AppSec listener runs bot detection with a consistent funnel and more reasons than the card lists.
+    expect(summary.appsecChallenges).toHaveLength(15);
+    for (const challenge of summary.appsecChallenges ?? []) {
+      expect(challenge.submitted).toBeLessThanOrEqual(challenge.requested);
+      expect(challenge.solved + challenge.rejectedSubmission + challenge.rejectedProtocol).toBe(challenge.submitted);
+      expect(challenge.rejectedCookie + challenge.exempt).toBeGreaterThan(0);
+      expect(challenge.reasons.length).toBeGreaterThan(5);
+    }
+    expect(summary.appsecChallenges?.filter((challenge) => challenge.granted > 0)).toHaveLength(8);
     expect(summary.whitelists).toHaveLength(12);
     expect(summary.scenarios).toHaveLength(30);
   });

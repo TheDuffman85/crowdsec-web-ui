@@ -5,7 +5,7 @@
 # ==========================================
 # The upstream node image can lag behind trixie-security, so pending Debian
 # updates are applied here for every stage that builds on it.
-FROM node:24.23.0-trixie-slim AS node-base
+FROM node:24.24.0-trixie-slim AS node-base
 
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
@@ -23,7 +23,7 @@ RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-mintimeout 20000 \
     && npm config set fetch-retry-maxtimeout 120000 \
     && npm config set registry https://registry.npmjs.org/ \
-    && npm install -g pnpm@12.25.1
+    && npm install -g pnpm@12.28.0
 
 
 # ==========================================
@@ -71,6 +71,10 @@ COPY run.ps1 ./
 # depends on network access at runtime.
 RUN node scripts/download-geonames-data.mjs
 
+# Bundle the DB-IP Lite IP geolocation databases (CC BY 4.0) to fill locations
+# that CrowdSec left empty, again without network access at runtime.
+RUN node scripts/download-ipgeo-data.mjs
+
 # Build the application with VITE_* variables available
 RUN pnpm exec vite build \
     && pnpm exec tsup \
@@ -109,6 +113,8 @@ ENV VITE_BRANCH=$VITE_BRANCH
 ENV VITE_VERSION=$VITE_VERSION
 ENV DOCKER_IMAGE_REF=$DOCKER_IMAGE_REF
 ENV NODE_ENV=production
+# The server records the port it listens on here for the health check
+ENV HEALTHCHECK_PORT_FILE=/tmp/crowdsec-web-ui.port
 
 # Install gosu (for entrypoint); security updates are applied in node-base
 RUN apt-get update \
@@ -121,6 +127,7 @@ COPY --from=builder /app/node_modules ./node_modules
 # Copy built application artifacts
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/geonames ./geonames
+COPY --from=builder /app/ipgeo ./ipgeo
 
 # Copy runtime files (package.json provides "type": "module" for dist/)
 COPY package.json ./
@@ -138,9 +145,9 @@ RUN mkdir -p /app/data && chown node:node /app/data
 # Expose port
 EXPOSE 3000
 
-# Health check using Node to hit the health endpoint
+# Health check against the port the server actually listens on
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://localhost:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+  CMD ["node", "/app/dist/server/healthcheck.js"]
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "dist/server/index.js"]

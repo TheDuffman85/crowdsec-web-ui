@@ -1,0 +1,140 @@
+import { describe, expect, test, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  createDisabledIpGeolocator,
+  createIpGeolocator,
+  isLocalIpValue,
+  parseIpValue,
+  type IpDatabaseReader,
+} from '../../ip-geolocation';
+
+function withDatabaseFiles(files: string[], run: (directory: string) => void): void {
+  const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+  try {
+    for (const file of files) writeFileSync(path.join(directory, file), '');
+    run(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function fakeReader(type: string, records: Record<string, unknown>): IpDatabaseReader<any> {
+  return {
+    get: vi.fn((address: string) => (records[address] ?? null) as any),
+    metadata: { databaseType: type, buildEpoch: new Date('2026-12-01T00:00:00.000Z') },
+  };
+}
+
+const cityRecord = {
+  country: { iso_code: 'de' },
+  city: { names: { en: 'Berlin' } },
+  subdivisions: [{ names: { en: 'State of Berlin' } }],
+  location: { latitude: 52.52, longitude: 13.405 },
+};
+
+describe('IP values', () => {
+  test('parses addresses and resolves ranges to their network address', () => {
+    expect(parseIpValue('8.8.8.8')).toEqual({ address: '8.8.8.8', family: 'ipv4', prefix: 32, range: false });
+    expect(parseIpValue(' 1.2.3.77/24 ')).toEqual({ address: '1.2.3.0', family: 'ipv4', prefix: 24, range: true });
+    expect(parseIpValue('2001:db8:1:2::5/48')).toEqual({ address: '2001:db8:1:0:0:0:0:0', family: 'ipv6', prefix: 48, range: true });
+    expect(parseIpValue('::ffff:8.8.4.4')).toEqual({ address: '8.8.4.4', family: 'ipv4', prefix: 32, range: false });
+    for (const invalid of ['', 'example.com', '1.2.3.4/33', '1.2.3.4/x', '1.2.3.4/8/1', null, undefined]) {
+      expect(parseIpValue(invalid)).toBeNull();
+    }
+  });
+
+  test('recognizes local addresses and ranges that lie entirely in local space', () => {
+    for (const local of ['10.1.2.3', '192.168.0.0/16', '172.16.5.4', '127.0.0.1', '169.254.1.1', '100.64.0.1', 'fd00::1', 'fe80::1', '::1']) {
+      expect(isLocalIpValue(local)).toBe(true);
+    }
+    for (const remote of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '10.0.0.0/7', '2001:db8::1', 'not-an-ip']) {
+      expect(isLocalIpValue(remote)).toBe(false);
+    }
+  });
+});
+
+describe('IP geolocator', () => {
+  test('combines city and ASN data, skips local addresses and caches lookups', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb', 'dbip-asn-lite.mmdb'], (directory) => {
+      const city = fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord, '1.2.3.0': cityRecord });
+      const asn = fakeReader('DBIP-ASN-Lite', { '1.2.3.4': { autonomous_system_number: 64500, autonomous_system_organization: 'Example AS' } });
+      const openDatabase = vi.fn((file: string) => (file.includes('city') ? city : asn));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+
+      expect(openDatabase).not.toHaveBeenCalled();
+      expect(geolocator.lookup('1.2.3.4')).toEqual({
+        countryCode: 'DE', latitude: 52.52, longitude: 13.405, city: 'Berlin', region: 'State of Berlin',
+        asName: 'Example AS', asNumber: '64500',
+      });
+      expect(geolocator.lookup('1.2.3.4')).toEqual(expect.objectContaining({ countryCode: 'DE' }));
+      expect(city.get).toHaveBeenCalledTimes(1);
+      expect(geolocator.lookup('1.2.3.99/24')).toEqual(expect.objectContaining({ city: 'Berlin' }));
+      expect(geolocator.lookup('192.168.1.1')).toBeNull();
+      expect(geolocator.lookup('9.9.9.9')).toBeNull();
+      expect(geolocator.status()).toEqual({
+        available: true,
+        attribution: 'db-ip',
+        databases: [
+          { type: 'DBIP-City-Lite', file: 'dbip-city-lite.mmdb', buildDate: '2026-12-01T00:00:00.000Z' },
+          { type: 'DBIP-ASN-Lite', file: 'dbip-asn-lite.mmdb', buildDate: '2026-12-01T00:00:00.000Z' },
+        ],
+      });
+      expect(geolocator.version()).toBe('DBIP-City-Lite@2026-12-01T00:00:00.000Z+DBIP-ASN-Lite@2026-12-01T00:00:00.000Z');
+    });
+  });
+
+  test('prefers GeoLite2 databases and needs no attribution for them', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb', 'GeoLite2-City.mmdb'], (directory) => {
+      const openDatabase = vi.fn(() => fakeReader('GeoLite2-City', {}));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.status()).toMatchObject({ available: true, databases: [{ file: 'GeoLite2-City.mmdb' }] });
+      expect(geolocator.status()).not.toHaveProperty('attribution');
+      expect(openDatabase).toHaveBeenCalledWith(path.join(directory, 'GeoLite2-City.mmdb'));
+    });
+  });
+
+  test('ignores unknown coordinates and invalid country codes', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
+      const geolocator = createIpGeolocator({
+        directory,
+        openDatabase: () => fakeReader('DBIP-City-Lite', {
+          '1.1.1.1': { country: { iso_code: 'EU' }, registered_country: { iso_code: 'XX1' }, location: { latitude: 0, longitude: 0 } },
+        }),
+      });
+      expect(geolocator.lookup('1.1.1.1')).toEqual({ countryCode: 'EU' });
+    });
+  });
+
+  test('warns once and stays empty without databases', () => {
+    withDatabaseFiles([], (directory) => {
+      const warn = vi.fn();
+      const geolocator = createIpGeolocator({ directory, warn });
+      expect(geolocator.lookup('8.8.8.8')).toBeNull();
+      expect(geolocator.lookup('8.8.4.4')).toBeNull();
+      expect(geolocator.status()).toEqual({ available: false, databases: [] });
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('reports a database that cannot be read', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
+      const warn = vi.fn();
+      const geolocator = createIpGeolocator({
+        directory,
+        warn,
+        openDatabase: () => { throw new Error('bad file'); },
+      });
+      expect(geolocator.lookup('8.8.8.8')).toBeNull();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('bad file'));
+    });
+  });
+
+  test('can be turned off', () => {
+    expect(createIpGeolocator({ directory: null }).status().available).toBe(false);
+    const disabled = createDisabledIpGeolocator();
+    expect(disabled.lookup('8.8.8.8')).toBeNull();
+    expect(disabled.version()).toBe('disabled');
+  });
+});

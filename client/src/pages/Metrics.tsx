@@ -6,6 +6,7 @@ import {
   AlertCircle,
   Blend,
   Bot,
+  BotOff,
   CheckCircle2,
   Clock3,
   DatabaseZap,
@@ -21,7 +22,7 @@ import type { LucideIcon } from 'lucide-react';
 
 import { fetchCombinedCrowdsecMetrics, fetchConfig, fetchCrowdsecMetrics } from '../lib/api';
 import { useRefresh } from '../contexts/useRefresh';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
+import { Card, CardContent, CardHeader, CardSectionHeader, CardTitle } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Switch } from '../components/ui/Switch';
 import { DropdownSelect } from '../components/ui/DropdownSelect';
@@ -30,6 +31,8 @@ import { useI18n } from '../lib/i18n';
 import { useDateTime } from '../lib/dateTime';
 import type {
   CrowdsecMetricsApiEntity,
+  CrowdsecMetricsAppsecChallenge,
+  CrowdsecMetricsAppsecChallengeReason,
   CrowdsecMetricsAppsecEngine,
   CrowdsecMetricsBouncerMode,
   CrowdsecMetricsLapiRoute,
@@ -274,35 +277,6 @@ function MetricTile({
   );
 }
 
-function SectionHeader({
-  icon: Icon,
-  title,
-  description,
-  actions,
-}: {
-  icon: LucideIcon;
-  title: string;
-  description: string;
-  actions?: ReactNode;
-}) {
-  return (
-    <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0">
-        <CardTitle className="flex items-center gap-2">
-          <Icon className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-          {title}
-        </CardTitle>
-        <p className="mt-2 text-sm leading-6 text-gray-500 dark:text-gray-400">{description}</p>
-      </div>
-      {actions && (
-        <div className="shrink-0 sm:pt-0.5">
-          {actions}
-        </div>
-      )}
-    </CardHeader>
-  );
-}
-
 function EmptyState({ message }: { message: string }) {
   return (
     <div className="rounded-lg border border-dashed border-gray-200 p-6 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
@@ -487,7 +461,7 @@ function EntityList({
 
   return (
     <Card className="h-full">
-      <SectionHeader
+      <CardSectionHeader
         icon={Icon}
         title={title}
         description={description}
@@ -632,7 +606,7 @@ function ParserSourceList({ items }: { items: CrowdsecMetricsParserSource[] }) {
 
   return (
     <Card className="overflow-visible">
-      <SectionHeader
+      <CardSectionHeader
         icon={FileSearch}
         title={title}
         description={t('pages.metrics.parserSourcesDescription')}
@@ -695,8 +669,8 @@ function ParserSourceList({ items }: { items: CrowdsecMetricsParserSource[] }) {
   );
 }
 
-function AppsecActivityBar({ requests, blocked }: { requests: number; blocked: number }) {
-  const allowed = Math.max(requests - blocked, 0);
+/** Green for allowed, amber for blocked; without `allowed`, everything not blocked counts as allowed. */
+function AppsecActivityBar({ requests, blocked, allowed = Math.max(requests - blocked, 0) }: { requests: number; blocked: number; allowed?: number }) {
   const total = requests > 0 ? requests : blocked;
   const allowedPercent = total > 0 ? Math.max(0, Math.min(100, (allowed / total) * 100)) : 0;
   const blockedPercent = total > 0 ? Math.max(0, Math.min(100, (blocked / total) * 100)) : 0;
@@ -723,7 +697,7 @@ function ScenarioList({ items }: { items?: CrowdsecMetricsScenario[] }) {
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={Activity}
         title={title}
         description={t('pages.metrics.scenariosDescription')}
@@ -782,12 +756,12 @@ function ParserNodeList({ items, showChildNodes, onShowChildNodesChange }: { ite
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={DatabaseZap}
         title={title}
         description={t('pages.metrics.parserNodesDescription')}
         actions={items.length > 0 ? (
-          <div className="flex items-center gap-2 rounded-md border border-gray-100 bg-gray-50 px-2.5 py-1.5 dark:border-gray-700/70 dark:bg-gray-900/40">
+          <div className="flex h-8 items-center gap-2 rounded-lg border border-gray-100 bg-gray-50 px-2.5 dark:border-gray-700/70 dark:bg-gray-900/40">
             <label id={switchLabelId} htmlFor={switchId} className="whitespace-nowrap text-xs font-medium text-gray-700 dark:text-gray-200">
               {t('pages.metrics.showChildParserNodes')}
             </label>
@@ -849,7 +823,7 @@ function WhitelistList({ items }: { items: CrowdsecMetricsWhitelist[] }) {
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={ListChecks}
         title={title}
         description={t('pages.metrics.whitelistsDescription')}
@@ -896,7 +870,7 @@ function TimingList({ items }: { items: CrowdsecMetricsTiming[] }) {
 
   return (
     <Card className="overflow-visible">
-      <SectionHeader
+      <CardSectionHeader
         icon={Clock3}
         title={title}
         description={t('pages.metrics.parserTimingDescription')}
@@ -946,7 +920,7 @@ function LapiLatencyList({ items }: { items?: CrowdsecMetricsLapiRoute[] }) {
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={Network}
         title={title}
         description={t('pages.metrics.lapiLatencyDescription')}
@@ -1000,7 +974,7 @@ function AppsecEngineList({ items }: { items?: CrowdsecMetricsAppsecEngine[] }) 
 
   return (
     <Card className="overflow-visible">
-      <SectionHeader
+      <CardSectionHeader
         icon={ShieldOff}
         title={title}
         description={t('pages.metrics.appsecEnginesDescription')}
@@ -1046,6 +1020,95 @@ function AppsecEngineList({ items }: { items?: CrowdsecMetricsAppsecEngine[] }) 
                       <p className="text-gray-500 dark:text-gray-400">{t('pages.metrics.labels.blocked')}</p>
                     </div>
                   </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <ListShowAllButton list={list} />
+      </CardContent>
+    </Card>
+  );
+}
+
+const CHALLENGE_TOP_REASONS = 5;
+const CHALLENGE_REASON_LABELS: Record<CrowdsecMetricsAppsecChallengeReason['kind'], string> = {
+  granted: 'pages.metrics.labels.challengeGranted',
+  exempt: 'pages.metrics.labels.challengeExempt',
+  protocol: 'pages.metrics.labels.challengeProtocolFailures',
+  submission: 'pages.metrics.labels.challengeRejectedSubmissions',
+  cookie: 'pages.metrics.labels.challengeInvalidCookies',
+};
+
+function ChallengeCount({ value, label, className = '' }: { value: number; label: string; className?: string }) {
+  return (
+    <div className="min-w-0">
+      <p className={`font-mono text-sm font-semibold ${className || 'text-gray-900 dark:text-white'}`}>{formatNumber(value)}</p>
+      <p className="truncate text-gray-500 dark:text-gray-400" title={label}>{label}</p>
+    </div>
+  );
+}
+
+/** AppSec bot detection (CrowdSec 1.8.2+); only shown once CrowdSec exposes challenge counters. */
+function AppsecChallengeList({ items }: { items: CrowdsecMetricsAppsecChallenge[] }) {
+  const { t } = useI18n();
+  const title = t('pages.metrics.botDetection');
+  const list = useCollapsibleList('bot-detection', title, items, (item) => `${item.engine} ${item.source}`);
+
+  return (
+    <Card className="overflow-visible">
+      <CardSectionHeader
+        icon={BotOff}
+        title={title}
+        description={t('pages.metrics.botDetectionDescription')}
+      />
+      <CardContent>
+        <ListFilterInput list={list} />
+        {list.filteredItems.length === 0 ? (
+          <EmptyState message={t('pages.metrics.listFilterNoMatches')} />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {list.visibleItems.map((item) => {
+              const rejected = item.rejectedProtocol + item.rejectedSubmission;
+              const reasons = item.reasons.slice(0, CHALLENGE_TOP_REASONS);
+
+              return (
+                <div key={`${item.source_id || ''}-${item.engine}-${item.source}`} className="rounded-lg border border-gray-100 p-4 dark:border-gray-700/70">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-gray-900 dark:text-white" title={item.engine}>{item.engine}</p>
+                    <p className="mt-1 truncate text-xs text-gray-500 dark:text-gray-400" title={item.source}>{item.source}</p>
+                    <div className="mt-2"><MetricsSourceBadge sourceId={item.source_id} /></div>
+                  </div>
+                  <div className="mt-4">
+                    {/* Of the challenges served: solved, rejected, and the rest never answered. */}
+                    <AppsecActivityBar requests={item.requested} blocked={rejected} allowed={item.solved} />
+                  </div>
+                  <div className="mt-3 grid grid-cols-4 gap-2 text-xs">
+                    <ChallengeCount value={item.requested} label={t('pages.metrics.labels.challengeServed')} />
+                    <ChallengeCount value={item.submitted} label={t('pages.metrics.labels.challengeSubmitted')} />
+                    <ChallengeCount value={item.solved} label={t('pages.metrics.labels.challengeSolved')} className="text-emerald-700 dark:text-emerald-300" />
+                    <ChallengeCount value={item.granted} label={t('pages.metrics.labels.challengeGranted')} />
+                    <ChallengeCount value={item.exempt} label={t('pages.metrics.labels.challengeExempt')} />
+                    <ChallengeCount value={item.rejectedProtocol} label={t('pages.metrics.labels.challengeProtocolFailures')} className="text-amber-700 dark:text-amber-300" />
+                    <ChallengeCount value={item.rejectedSubmission} label={t('pages.metrics.labels.challengeRejectedSubmissions')} className="text-amber-700 dark:text-amber-300" />
+                    <ChallengeCount value={item.rejectedCookie} label={t('pages.metrics.labels.challengeInvalidCookies')} />
+                  </div>
+                  {reasons.length > 0 && (
+                    <div className="mt-4 border-t border-gray-100 pt-3 dark:border-gray-700/70">
+                      <p className="text-xs font-medium text-gray-500 dark:text-gray-400">{t('pages.metrics.botDetectionTopReasons')}</p>
+                      <ul className="mt-2 space-y-1 text-xs">
+                        {reasons.map((reason) => (
+                          <li key={`${reason.kind}-${reason.reason}`} className="flex items-center justify-between gap-3">
+                            <span className="min-w-0 truncate text-gray-700 dark:text-gray-300" title={reason.reason}>
+                              <span className="text-gray-500 dark:text-gray-400">{t(CHALLENGE_REASON_LABELS[reason.kind])}: </span>
+                              {reason.reason}
+                            </span>
+                            <span className="shrink-0 font-mono font-semibold text-gray-900 dark:text-white">{formatNumber(reason.count)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1401,6 +1464,7 @@ export function Metrics() {
         </div>
 
         <AppsecEngineList items={data.appsecEngines} />
+        {data.appsecChallenges && data.appsecChallenges.length > 0 && <AppsecChallengeList items={data.appsecChallenges} />}
         <ParserSourceList items={data.parserSources} />
         <ScenarioList items={data.scenarios} />
         <TimingList items={data.parserTimings} />

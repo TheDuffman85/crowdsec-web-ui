@@ -7,6 +7,12 @@ export interface LoadTestFleetMetricsOptions {
 
 const BOUNCER_KINDS = ['firewall', 'nginx', 'traefik', 'haproxy', 'caddy'] as const;
 const FLEET_SCENARIO_COUNT = 30;
+// Reasons as CrowdSec 1.8.3 and the hub's bot-challenge appsec-configs emit them.
+const CHALLENGE_EXEMPT_REASONS = ['static', 'googlebot', 'bingbot', 'feeds', 'uptimerobot'] as const;
+const CHALLENGE_PROTOCOL_REASONS = ['pow', 'hmac', 'ticket'] as const;
+const CHALLENGE_COOKIE_REASONS = ['epoch', 'signature'] as const;
+// RejectSubmission("request score " + string(RequestScore())) yields one reason per score.
+const CHALLENGE_REJECTED_SCORES = 8;
 
 function hash32(value: number, seed: number): number {
   let next = Math.imul(value ^ seed, 0x45d9f3b);
@@ -20,14 +26,46 @@ function padIndex(index: number, total: number): string {
   return String(index + 1).padStart(String(total).length, '0');
 }
 
+/** The bot-detection challenge funnel of one AppSec listener; solved = submitted - rejected. */
+function challengeMetrics(labels: string, name: string, value: number, granted: boolean): string[] {
+  const lines: string[] = [];
+  const requested = 200 + (value % 20_000);
+  const submitted = Math.floor(requested * (0.6 + ((value >>> 4) % 30) / 100));
+  let rejected = 0;
+  for (let index = 0; index < CHALLENGE_REJECTED_SCORES; index += 1) {
+    const count = 1 + (hash32(index, value) % Math.max(1, Math.floor(submitted / 40)));
+    lines.push(`cs_appsec_challenge_rejected_total{${labels},kind="submission",reason="request score ${75 + index * 15}"} ${count}`);
+    rejected += count;
+  }
+  CHALLENGE_PROTOCOL_REASONS.forEach((reason, index) => {
+    const count = hash32(index + 100, value) % Math.max(1, Math.floor(submitted / 100));
+    lines.push(`cs_appsec_challenge_rejected_total{${labels},kind="protocol",reason="${reason}"} ${count}`);
+    rejected += count;
+  });
+  CHALLENGE_COOKIE_REASONS.forEach((reason, index) => {
+    lines.push(`cs_appsec_challenge_rejected_total{${labels},kind="cookie",reason="${reason}"} ${hash32(index + 200, value) % 50}`);
+  });
+  CHALLENGE_EXEMPT_REASONS.forEach((reason, index) => {
+    lines.push(`cs_appsec_challenge_exempt_total{${labels},reason="${reason}"} ${hash32(index + 300, value) % (requested * 2)}`);
+  });
+  lines.push(`cs_appsec_challenge_requested_total{${labels}} ${requested}`);
+  lines.push(`cs_appsec_challenge_submitted_total{${labels}} ${submitted}`);
+  lines.push(`cs_appsec_challenge_accepted_total{${labels},kind="solved",reason=""} ${Math.max(0, submitted - rejected)}`);
+  // An operator-supplied GrantChallengeCookie reason, long enough to truncate.
+  if (granted) {
+    lines.push(`cs_appsec_challenge_accepted_total{${labels},kind="granted",reason="${name} checkout partner integration allowlist"} ${1 + (value >>> 16) % 40}`);
+  }
+  return lines;
+}
+
 // Synthetic per-component LAPI counters for a central LAPI with many remote
 // log processors and remediation components (issue #561). Heartbeat
 // timestamps are relative to `now`, so the generated fleet always contains
 // online, stale, and timestamp-less machines. Each machine also contributes
 // a parser source, parser nodes, and parser timing; every third machine an
-// AppSec listener and every fourth a whitelist, and any machines add a fixed
-// set of scenarios, so every list on the Metrics page exceeds its collapsed
-// row count.
+// AppSec listener with bot detection and every fourth a whitelist, and any
+// machines add a fixed set of scenarios, so every list on the Metrics page
+// exceeds its collapsed row count.
 export function buildLoadTestFleetMetrics(options: LoadTestFleetMetricsOptions): string {
   const lines: string[] = [];
   const nowSeconds = options.now / 1_000;
@@ -90,6 +128,8 @@ export function buildLoadTestFleetMetrics(options: LoadTestFleetMetricsOptions):
       const appsecRequests = 100 + ((value >>> 6) % 20_000);
       lines.push(`cs_appsec_reqs_total{source="${name}:7422",appsec_engine="appsec"} ${appsecRequests}`);
       lines.push(`cs_appsec_block_total{source="${name}:7422",appsec_engine="appsec"} ${(value >>> 10) % Math.max(1, Math.floor(appsecRequests / 10))}`);
+      // Every other AppSec listener (machines 0, 6, 12, ...) also grants cookies by operator reason.
+      lines.push(...challengeMetrics(`source="${name}:7422",appsec_engine="appsec"`, name, hash32(index + 3_000_000, options.seed), index % 2 === 0));
     }
 
     if (index % 4 === 0) {
