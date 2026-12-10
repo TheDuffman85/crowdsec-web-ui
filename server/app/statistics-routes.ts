@@ -14,7 +14,7 @@ export function registerStatisticsRoutes(options: {
 }): void {
   const { app, config, statistics, ensureAuth, ensureCanManageSettings, manualDecisionScenarios } = options;
   /** Parses the shared page filters, or returns an error message. */
-  const parseFilters = (q: Record<string, string>): StatisticsFilters | string => {
+  const parseFilters = (q: Record<string, string | undefined>): StatisticsFilters | string => {
     const today = statisticsDay(Date.now(), statistics.timeZone);
     // Tolerate a browser clock that has already reached the next day.
     const latestTo = addStatisticsDays(today, 1);

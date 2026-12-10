@@ -5,7 +5,7 @@
 # ==========================================
 # The upstream node image can lag behind trixie-security, so pending Debian
 # updates are applied here for every stage that builds on it.
-FROM node:24.23.0-trixie-slim AS node-base
+FROM node:24.24.0-trixie-slim AS node-base
 
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
@@ -23,7 +23,7 @@ RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-mintimeout 20000 \
     && npm config set fetch-retry-maxtimeout 120000 \
     && npm config set registry https://registry.npmjs.org/ \
-    && npm install -g pnpm@12.25.1
+    && npm install -g pnpm@12.28.0
 
 
 # ==========================================
