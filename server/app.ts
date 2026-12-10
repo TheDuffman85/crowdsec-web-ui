@@ -66,6 +66,9 @@ import {
   type DashboardAttackLocationAccumulator,
 } from './dashboard-locations';
 import { createAttackLocationResolver, type AttackLocationResolver } from './attack-location-geocoder';
+import { createIpGeolocator, type IpGeolocator } from './ip-geolocation';
+import { createGeoEnricher } from './geo-enrichment';
+import { createMapLayerService, registerMapLayerRoutes } from './app/map-layers';
 import { getAlertSourceValue, getAlertTargets, getAlertTargetSummary, resolveAlertHistoryAt, resolveAlertReason, resolveAlertScenario, toSlimAlert, withAlertTargetSummary } from './utils/alerts';
 import { parseGoDuration, toDuration } from './utils/duration';
 import { isUnspecifiedAddress } from '../shared/source';
@@ -246,6 +249,7 @@ export interface CreateAppOptions {
     | 'close'
   > & Partial<Pick<DatabaseSyncWorker, 'compareAlertDecisions' | 'runTransaction' | 'runIncrementalVacuum' | 'replaceAllowlists' | 'configureStatistics' | 'statisticsBatch' | 'acknowledgeStatistics'>>;
   attackLocationResolver?: AttackLocationResolver;
+  ipGeolocator?: IpGeolocator;
 }
 
 export interface AppController {
@@ -504,6 +508,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   const attackLocationResolver = options.attackLocationResolver || createAttackLocationResolver({
     dumpDirectory: config.geonamesDumpDir,
+  });
+  const ipGeolocator = options.ipGeolocator || createIpGeolocator({ directory: config.ipGeoDir });
+  const geoEnricher = createGeoEnricher({
+    instances: config.instances,
+    geolocator: ipGeolocator,
+    locationResolver: attackLocationResolver,
   });
   const notificationService = createNotificationService({
     database,
@@ -1237,6 +1247,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     dashboardAuth,
     enrichAlertRecordLocations,
     formatElapsedTime,
+    geoEnricher,
     getAlertFallbackOrigins,
     getAlertSourceValue,
     getAlertTargets,
@@ -1447,6 +1458,19 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensurePublishedRevisionRead,
     allowlistService,
     isValidIpOrRange,
+  });
+  registerMapLayerRoutes({
+    app,
+    basePath: config.basePath,
+    ensureAuth,
+    ensurePublishedRevisionRead,
+    mapLayerService: createMapLayerService({
+      config,
+      queryWorker,
+      geoEnricher,
+      geolocator: ipGeolocator,
+      getRevision: () => cacheRefreshCompletedAt,
+    }),
   });
   registerExportRoutes({
     app,

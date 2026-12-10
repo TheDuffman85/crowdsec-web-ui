@@ -13,3 +13,4 @@ config.yaml
 config.dev.yaml
 data/
 secrets/
+ipgeo/

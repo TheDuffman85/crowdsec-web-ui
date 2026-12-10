@@ -71,6 +71,10 @@ COPY run.ps1 ./
 # depends on network access at runtime.
 RUN node scripts/download-geonames-data.mjs
 
+# Bundle the DB-IP Lite IP geolocation databases (CC BY 4.0) to fill locations
+# that CrowdSec left empty, again without network access at runtime.
+RUN node scripts/download-ipgeo-data.mjs
+
 # Build the application with VITE_* variables available
 RUN pnpm exec vite build \
     && pnpm exec tsup \
@@ -123,6 +127,7 @@ COPY --from=builder /app/node_modules ./node_modules
 # Copy built application artifacts
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/geonames ./geonames
+COPY --from=builder /app/ipgeo ./ipgeo
 
 # Copy runtime files (package.json provides "type": "module" for dist/)
 COPY package.json ./

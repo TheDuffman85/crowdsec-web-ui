@@ -32,6 +32,7 @@ services:
       # CONFIG_SERVER_BASE_PATH: ""
       # CONFIG_STORAGE_DATA_DIR: /app/data
       # CONFIG_STORAGE_GEONAMES_DIR: /app/geonames
+      # CONFIG_STORAGE_IP_GEO_DIR: /app/ipgeo
       # CONFIG_STORAGE_WAL_ENABLED: "true"
       # CONFIG_UI_TIME_ZONE: browser
       # CONFIG_UI_TIME_FORMAT: browser

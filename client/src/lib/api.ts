@@ -16,6 +16,7 @@ import type {
   CleanupByIpRequest,
   ConfigResponse,
   CrowdsecMetricsResponse,
+  DashboardMapLayersResponse,
   DashboardStatsResponse,
   DecisionListItem,
   FacetField,
@@ -277,6 +278,19 @@ export async function fetchDashboardStats(
     `/api/dashboard/stats${query ? `?${query}` : ''}`,
     init,
     'Failed to fetch dashboard statistics',
+  );
+}
+
+/** Allowlist entries and instance locations for the dashboard map. */
+export async function fetchDashboardMapLayers(
+  instanceId: string,
+  init?: RequestInit,
+): Promise<DashboardMapLayersResponse> {
+  const query = instanceId && instanceId !== 'all' ? `?instance=${encodeURIComponent(instanceId)}` : '';
+  return fetchJson<DashboardMapLayersResponse>(
+    `/api/dashboard/map-layers${query}`,
+    init,
+    'Failed to fetch dashboard map layers',
   );
 }
 

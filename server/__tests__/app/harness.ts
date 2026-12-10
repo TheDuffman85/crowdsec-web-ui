@@ -9,6 +9,7 @@ import { createRuntimeConfig } from '../../config';
 import { CrowdsecDatabase } from '../../database';
 import { LapiClient, type LapiRequestInit } from '../../lapi';
 import { createApp, type CreateAppOptions } from '../../app';
+import { createDisabledIpGeolocator } from '../../ip-geolocation';
 import { getAlertTargets, getAlertTargetSummary, resolveAlertHistoryAt } from '../../utils/alerts';
 import type { MqttPublishConfig } from '../../notifications/mqtt-client';
 
@@ -387,6 +388,7 @@ export function createController(options: {
   database?: CrowdsecDatabase;
   initialCacheState?: CreateAppOptions['initialCacheState'];
   attackLocationResolver?: CreateAppOptions['attackLocationResolver'];
+  ipGeolocator?: CreateAppOptions['ipGeolocator'];
 } = {}) {
   const authMode = options.authMode || 'password';
   const mtlsCertPath = path.join(tempDir, 'agent.pem');
@@ -516,6 +518,8 @@ export function createController(options: {
     attackLocationResolver: options.attackLocationResolver || {
       resolve: async (locations) => locations,
     },
+    // A developer's downloaded databases must not change what tests see.
+    ipGeolocator: options.ipGeolocator || createDisabledIpGeolocator(),
     syncWorker: options.syncWorker,
     queryWorker: options.queryWorker,
     analyticsQueryWorker: options.analyticsQueryWorker,

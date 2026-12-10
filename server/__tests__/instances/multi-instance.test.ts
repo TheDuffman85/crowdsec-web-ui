@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '../../app';
 import { createRuntimeConfig } from '../../config';
+import { createDisabledIpGeolocator } from '../../ip-geolocation';
 import { CrowdsecDatabase } from '../../database';
 import { DatabaseSyncWorker } from '../../sync-worker-client';
 
@@ -76,6 +77,7 @@ function createMultiController(options: {
   }
   const controller = createApp({
     config,
+    ipGeolocator: createDisabledIpGeolocator(),
     database,
     syncWorker: options.createSyncWorker?.(database),
     lapiClients: new Map([
@@ -346,6 +348,7 @@ describe('multi-instance API', () => {
     }
     const controller = createApp({
       config,
+      ipGeolocator: createDisabledIpGeolocator(),
       database,
       lapiClients: new Map([
         ['primary', primary as never],
@@ -486,6 +489,7 @@ describe('multi-instance API', () => {
     const edge = fakeClient('edge');
     const controller = createApp({
       config,
+      ipGeolocator: createDisabledIpGeolocator(),
       database,
       lapiClients: new Map([
         ['primary', primary as never],
@@ -580,6 +584,7 @@ describe('multi-instance API', () => {
     secondary.fetchAlerts.mockResolvedValue([]);
     const controller = createApp({
       config,
+      ipGeolocator: createDisabledIpGeolocator(),
       database,
       lapiClients: new Map([
         ['primary', primary as never],
@@ -651,6 +656,7 @@ describe('multi-instance API', () => {
 
     const controller = createApp({
       config,
+      ipGeolocator: createDisabledIpGeolocator(),
       database,
       lapiClients: new Map([
         ['primary', primary as never],
@@ -1196,6 +1202,7 @@ test.each([
   });
   const controller = createApp({
     config,
+    ipGeolocator: createDisabledIpGeolocator(),
     database,
     lapiClients: new Map([['primary', primary as never], ['secondary', secondary as never]]),
     startBackgroundTasks: false,

@@ -21,6 +21,7 @@ Install the project dependencies and GeoNames snapshot.
 ```bash
 pnpm install
 pnpm run geocoder:data
+pnpm run geoip:data
 ```
 
 ### GeoNames data
@@ -29,6 +30,14 @@ pnpm run geocoder:data
 - Delete `geonames/` and rerun the command to refresh the local snapshot.
 - Packaged images contain a build-time snapshot and never download it at runtime.
 - GeoNames data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+### IP geolocation data
+
+- `geoip:data` downloads the monthly DB-IP Lite City and ASN databases into `ipgeo/`, falling back to the previous month early in a month.
+- Rerun the command to refresh them. Packaged images bundle the databases of their build month.
+- Sync fills only fields CrowdSec left empty and records each filled field in `geo_source`, for example `{ latitude: 'ip-database' }` or `{ cn: 'instance' }`. Copying enrichment between alerts of the same IP only uses fields CrowdSec supplied.
+- CrowdSec data always takes precedence: decisions of an alert with a CrowdSec country or coordinates are not looked up, database coordinates are dropped when they lie in another country than CrowdSec named, and allowlist map entries use CrowdSec's location of the same address from cached alerts first. Server tests use a disabled geolocator, so local downloads never change their results.
+- DB-IP Lite data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and must be credited where it is shown; the world map links to DB-IP while these databases are in use.
 
 ## Local Configuration
 

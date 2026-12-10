@@ -338,6 +338,7 @@ Each export writes a `data.export` audit entry when the download ends, with the 
 | GET | `/api/stats/alerts` | Alert records shaped for chart/stat consumers within the configured lookback window. |
 | GET | `/api/stats/decisions` | Decision records shaped for chart/stat consumers within the configured lookback window. |
 | GET | `/api/dashboard/stats` | Aggregated dashboard totals, filtered totals, top targets/countries/scenarios/AS, world-map country data, bounded source-location clusters, and history series. |
+| GET | `/api/dashboard/map-layers` | World-map layers that follow the instance scope only: allowlist entries active now grouped by location, with counts of entries that still have alerts or active decisions, and instances with a configured location and their local alert, decision, and allowlist counts. Optional query: `instance`. |
 
 Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `granularity`, `tz_offset`, `browser_tz`.
 

@@ -10,9 +10,15 @@ import {
 } from 'react-zoom-pan-pinch';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
 import { Switch } from './ui/Switch';
-import { Globe, ZoomIn, ZoomOut, RotateCcw, ShieldAlert, Gavel, MapPin } from 'lucide-react';
+import { Globe, ZoomIn, ZoomOut, RotateCcw, ShieldAlert, Gavel, MapPin, ShieldCheck, Server, TriangleAlert } from 'lucide-react';
 import { assetUrl } from '../lib/basePath';
-import type { DashboardAttackLocationDatum, WorldMapDatum } from '../types';
+import type {
+    DashboardAllowlistLocationDatum,
+    DashboardAttackLocationDatum,
+    DashboardInstanceLocationDatum,
+    DashboardMapLayersResponse,
+    WorldMapDatum,
+} from '../types';
 import { DASHBOARD_COLORS } from '../lib/dashboardColors';
 import { useI18n } from '../lib/i18n';
 import { getCountryName } from '../lib/utils';
@@ -21,6 +27,11 @@ import { CountryFlag } from './CountryFlag';
 // Using local Natural Earth data which has proper ISO properties
 const geoUrl = assetUrl("/world-50m.json");
 const MAP_ANIMATION_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-animation-enabled';
+const MAP_ALLOWLIST_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-allowlist-layer-enabled';
+const MAP_INSTANCE_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-instance-layer-enabled';
+const ALLOWLIST_MARKER_COLOR = '#16a34a';
+const ALLOWLIST_FLAGGED_RING_COLOR = '#dc2626';
+const INSTANCE_MARKER_COLOR = '#1d4ed8';
 const MAX_CONCURRENT_ATTACK_MARKER_PULSES = 25;
 const ATTACK_MARKER_PULSE_MIN_INTERVAL_MS = 60;
 const ATTACK_MARKER_PULSE_MAX_INTERVAL_MS = 120;
@@ -40,6 +51,10 @@ function getInitialAttackMarkerAnimationEnabled(): boolean {
     }
 
     return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function getInitialLayerEnabled(storageKey: string): boolean {
+    return window.localStorage.getItem(storageKey) !== 'false';
 }
 
 interface GeoFeatureProperties {
@@ -81,6 +96,10 @@ interface AttackMarker {
     x: number;
     y: number;
 }
+
+type LayerMarker =
+    | { kind: 'allowlist'; data: DashboardAllowlistLocationDatum; x: number; y: number }
+    | { kind: 'instance'; data: DashboardInstanceLocationDatum; x: number; y: number };
 
 interface AttackMarkerPulse {
     x: number;
@@ -190,6 +209,76 @@ function drawAttackMarkerDots(
     }
 }
 
+function drawLayerMarkers(
+    canvas: HTMLCanvasElement | null,
+    markers: LayerMarker[],
+    viewportTransform: AttackMarkerViewport,
+    mapWidth: number,
+    mapHeight: number,
+): void {
+    const context = prepareAttackMarkerCanvas(
+        canvas,
+        mapWidth,
+        mapHeight,
+        MAX_STATIC_CANVAS_PIXEL_RATIO,
+    );
+    if (!context) return;
+
+    const point = (marker: LayerMarker) => [
+        viewportTransform.offsetX + marker.x * viewportTransform.scaleX,
+        viewportTransform.offsetY + marker.y * viewportTransform.scaleY,
+    ] as const;
+
+    // Allowlist entries first, so instances stay on top of the local entries placed on them.
+    for (const marker of markers) {
+        if (marker.kind !== 'allowlist') continue;
+        const [x, y] = point(marker);
+        if (marker.data.flaggedCount > 0) {
+            // Allowlisted addresses that still raise alerts or decisions get a red ring.
+            context.beginPath();
+            context.arc(x, y, 5, 0, Math.PI * 2);
+            context.strokeStyle = ALLOWLIST_FLAGGED_RING_COLOR;
+            context.lineWidth = 1.5;
+            context.stroke();
+        }
+        context.beginPath();
+        context.arc(x, y, 3, 0, Math.PI * 2);
+        context.fillStyle = ALLOWLIST_MARKER_COLOR;
+        context.fill();
+        context.strokeStyle = '#ffffff';
+        context.lineWidth = 0.75;
+        context.stroke();
+    }
+
+    for (const marker of markers) {
+        if (marker.kind !== 'instance') continue;
+        const [x, y] = point(marker);
+        context.beginPath();
+        context.arc(x, y, 8, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(29, 78, 216, 0.2)';
+        context.fill();
+        context.beginPath();
+        context.arc(x, y, 4.5, 0, Math.PI * 2);
+        context.fillStyle = INSTANCE_MARKER_COLOR;
+        context.fill();
+        context.strokeStyle = '#ffffff';
+        context.lineWidth = 1.25;
+        context.stroke();
+    }
+}
+
+function formatLocation(
+    parts: Array<string | null | undefined>,
+    language: string,
+): string {
+    return parts.reduce<string[]>((result, part) => {
+        if (part && !result.some((current) => current.toLocaleLowerCase(language) === part.toLocaleLowerCase(language))) {
+            result.push(part);
+        }
+        return result;
+    }, []).join(', ');
+}
+
 function drawAttackMarkerPulses(
     canvas: HTMLCanvasElement | null,
     pulses: AttackMarkerPulse[],
@@ -235,6 +324,8 @@ function drawAttackMarkerPulses(
 interface WorldMapCardProps {
     data: WorldMapDatum[];
     attackLocations?: DashboardAttackLocationDatum[];
+    /** Allowlist entries and instance locations, independent of the dashboard filters. */
+    mapLayers?: DashboardMapLayersResponse | null;
     pauseAnimation?: boolean;
     onCountrySelect: (countryCode: string) => void;
     selectedCountry: string | null;
@@ -312,6 +403,7 @@ function getFeatureCountryCode(feature: ChoroplethBoundFeature): string {
 export function WorldMapCard({
     data,
     attackLocations = [],
+    mapLayers = null,
     pauseAnimation = false,
     onCountrySelect,
     selectedCountry,
@@ -344,6 +436,19 @@ export function WorldMapCard({
     const [documentVisible, setDocumentVisible] = useState(() => document.visibilityState !== 'hidden');
     const pulsesPaused = pauseAnimation || !documentVisible;
     const [hoveredAttackMarker, setHoveredAttackMarker] = useState<AttackMarker | null>(null);
+    const [hoveredLayerMarker, setHoveredLayerMarker] = useState<LayerMarker | null>(null);
+    const [allowlistLayerEnabled, setAllowlistLayerEnabled] = useState(() => getInitialLayerEnabled(MAP_ALLOWLIST_LAYER_STORAGE_KEY));
+    const [instanceLayerEnabled, setInstanceLayerEnabled] = useState(() => getInitialLayerEnabled(MAP_INSTANCE_LAYER_STORAGE_KEY));
+    const layerOverlayRef = useRef<HTMLDivElement | null>(null);
+    const layerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+    useEffect(() => {
+        window.localStorage.setItem(MAP_ALLOWLIST_LAYER_STORAGE_KEY, String(allowlistLayerEnabled));
+    }, [allowlistLayerEnabled]);
+
+    useEffect(() => {
+        window.localStorage.setItem(MAP_INSTANCE_LAYER_STORAGE_KEY, String(instanceLayerEnabled));
+    }, [instanceLayerEnabled]);
 
     useEffect(() => {
         window.localStorage.setItem(MAP_ANIMATION_STORAGE_KEY, String(animationEnabled));
@@ -363,6 +468,7 @@ export function WorldMapCard({
     const hideTooltip = useCallback(() => {
         setTooltipEnabled((current) => current ? false : current);
         setHoveredAttackMarker(null);
+        setHoveredLayerMarker(null);
     }, []);
 
     const showTooltipSoon = useCallback(() => {
@@ -437,16 +543,18 @@ export function WorldMapCard({
         const isDimmedByCountryFilter = selectedCountry !== null && selectedCountry !== featureId;
         const showMetricRows = !isDimmedByCountryFilter && (feature.data !== undefined || selectedCountry === featureId);
         const approximateLocation = hoveredAttackMarker
-            ? [
+            ? formatLocation([
                 hoveredAttackMarker.city,
                 hoveredAttackMarker.region,
                 getCountryName(hoveredAttackMarker.countryCode, language),
-            ].reduce<string[]>((parts, part) => {
-                if (part && !parts.some((current) => current.toLocaleLowerCase(language) === part.toLocaleLowerCase(language))) {
-                    parts.push(part);
-                }
-                return parts;
-            }, []).join(', ')
+            ], language)
+            : '';
+        const layerLocation = hoveredLayerMarker
+            ? formatLocation([
+                hoveredLayerMarker.data.city,
+                hoveredLayerMarker.data.region,
+                getCountryName(hoveredLayerMarker.data.countryCode, language),
+            ], language)
             : '';
 
         return createPortal(
@@ -455,7 +563,7 @@ export function WorldMapCard({
                 data-testid="world-map-tooltip"
                 className="fixed z-[99999] pointer-events-none max-[799px]:hidden bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-700 shadow-xl rounded-lg p-3 text-sm max-w-[260px]"
             >
-                <div className={`flex items-center gap-2 font-medium ${showMetricRows || hoveredAttackMarker ? 'mb-2' : ''}`}>
+                <div className={`flex items-center gap-2 font-medium ${showMetricRows || hoveredAttackMarker || hoveredLayerMarker ? 'mb-2' : ''}`}>
                     <CountryFlag code={featureId} />
                     <span className="min-w-0">
                         {getCountryName(featureId, language) ?? feature.label ?? featureId}
@@ -498,7 +606,72 @@ export function WorldMapCard({
                         )}
                     </>
                 )}
-                {hoveredAttackMarker && approximateLocation && (
+                {hoveredLayerMarker?.kind === 'instance' && (
+                    <div
+                        data-testid="world-map-instance-marker"
+                        className="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700"
+                    >
+                        <div className="flex items-center gap-2 font-medium" style={{ color: INSTANCE_MARKER_COLOR }}>
+                            <Server className="h-4 w-4 shrink-0" />
+                            <span className="min-w-0 truncate">
+                                {hoveredLayerMarker.data.icon ? `${hoveredLayerMarker.data.icon} ` : ''}{hoveredLayerMarker.data.name}
+                            </span>
+                        </div>
+                        {layerLocation && (
+                            <div className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{layerLocation}</div>
+                        )}
+                        <div className="mt-1 text-xs text-gray-700 dark:text-gray-200">
+                            <div className="text-[10px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                                {t('components.worldMap.localAddresses')}
+                            </div>
+                            <div>{t('components.worldMap.alerts')}: {hoveredLayerMarker.data.localAlerts.toLocaleString()}</div>
+                            <div>{t('components.worldMap.activeDecisions')}: {hoveredLayerMarker.data.localDecisions.toLocaleString()}</div>
+                            <div>{t('components.worldMap.allowlistEntries')}: {hoveredLayerMarker.data.localAllowlistEntries.toLocaleString()}</div>
+                        </div>
+                    </div>
+                )}
+                {hoveredLayerMarker?.kind === 'allowlist' && (
+                    <div
+                        data-testid="world-map-allowlist-marker"
+                        className="mt-2 border-t border-gray-200 pt-2 dark:border-gray-700"
+                    >
+                        <div className="flex items-center gap-2 font-medium" style={{ color: ALLOWLIST_MARKER_COLOR }}>
+                            <ShieldCheck className="h-4 w-4 shrink-0" />
+                            <span>
+                                {t('components.worldMap.allowlistedCount', { count: hoveredLayerMarker.data.count })}
+                                {hoveredLayerMarker.data.rangeCount > 0 && (
+                                    <> ({t('components.worldMap.rangeCount', { count: hoveredLayerMarker.data.rangeCount })})</>
+                                )}
+                            </span>
+                        </div>
+                        {hoveredLayerMarker.data.flaggedCount > 0 && (
+                            <div className="mt-1 flex items-start gap-2 text-xs" style={{ color: ALLOWLIST_FLAGGED_RING_COLOR }}>
+                                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <span>{t('components.worldMap.allowlistFlagged', { count: hoveredLayerMarker.data.flaggedCount })}</span>
+                            </div>
+                        )}
+                        <ul className="mt-1 space-y-0.5 text-xs text-gray-700 dark:text-gray-200">
+                            {hoveredLayerMarker.data.entries.map((entry) => (
+                                <li key={`${entry.instanceId}:${entry.allowlist}:${entry.value}`} className="min-w-0">
+                                    <span className="font-mono">{entry.value}</span>
+                                    <span className="text-gray-500 dark:text-gray-400"> · {entry.allowlist}</span>
+                                    {(entry.alerts > 0 || entry.activeDecisions > 0) && (
+                                        <span style={{ color: ALLOWLIST_FLAGGED_RING_COLOR }}>
+                                            {' '}({t('components.worldMap.entryActivity', { alerts: entry.alerts, decisions: entry.activeDecisions })})
+                                        </span>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                        {layerLocation && (
+                            <div className="mt-1 flex items-start gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <span>{hoveredLayerMarker.data.local ? t('components.worldMap.localAddressesAt', { location: layerLocation }) : layerLocation}</span>
+                            </div>
+                        )}
+                    </div>
+                )}
+                {!hoveredLayerMarker && hoveredAttackMarker && approximateLocation && (
                     <div
                         data-testid="world-map-attack-location"
                         className="mt-2 flex items-start gap-1.5 border-t border-gray-200 pt-2 text-gray-500 dark:border-gray-700 dark:text-gray-400"
@@ -629,6 +802,50 @@ export function WorldMapCard({
         return markers;
     }, [animationEnabled, attackLocations, geoFeatures.length, mapHeight, mapWidth, projectionScale]);
 
+    const layerMarkers = useMemo<LayerMarker[]>(() => {
+        if (!mapLayers || geoFeatures.length === 0) return [];
+        const projection = geoNaturalEarth1()
+            .scale(projectionScale)
+            .translate([mapWidth / 2, mapHeight / 2])
+            .rotate([0, 0, 0]);
+        const project = (latitude: number, longitude: number) => {
+            if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return null;
+            if (longitude < -180 || longitude > 180 || latitude < -90 || latitude > 90) return null;
+            const point = projection([longitude, latitude]);
+            return point && Number.isFinite(point[0]) && Number.isFinite(point[1]) ? point : null;
+        };
+        const markers: LayerMarker[] = [];
+        if (allowlistLayerEnabled) {
+            for (const data of mapLayers.allowlists) {
+                const point = project(Number(data.latitude), Number(data.longitude));
+                if (point) markers.push({ kind: 'allowlist', data, x: point[0], y: point[1] });
+            }
+        }
+        if (instanceLayerEnabled) {
+            for (const data of mapLayers.instances) {
+                const point = project(Number(data.latitude), Number(data.longitude));
+                if (point) markers.push({ kind: 'instance', data, x: point[0], y: point[1] });
+            }
+        }
+        return markers;
+    }, [allowlistLayerEnabled, geoFeatures.length, instanceLayerEnabled, mapHeight, mapLayers, mapWidth, projectionScale]);
+
+    const drawLayerMarkersInViewport = useCallback(() => {
+        // Without markers the layer canvas is not mounted, so there is nothing to draw.
+        if (layerMarkers.length === 0) return;
+        const viewport = getAttackMarkerViewport(
+            mapContentRef.current,
+            layerOverlayRef.current,
+            mapWidth,
+            mapHeight,
+        );
+        drawLayerMarkers(layerCanvasRef.current, layerMarkers, viewport, viewport.width, viewport.height);
+    }, [layerMarkers, mapHeight, mapWidth]);
+
+    useLayoutEffect(() => {
+        drawLayerMarkersInViewport();
+    }, [drawLayerMarkersInViewport]);
+
     const drawAttackMarkerDotsInViewport = useCallback(() => {
         const viewport = getAttackMarkerViewport(
             mapContentRef.current,
@@ -734,6 +951,28 @@ export function WorldMapCard({
             );
         };
     }, [attackMarkers, pulsesPaused]);
+
+    const updateHoveredLayerMarker = useCallback((clientX: number, clientY: number) => {
+        const mapBounds = mapContentRef.current?.getBoundingClientRect();
+        if (layerMarkers.length === 0 || !mapBounds || mapBounds.width <= 0 || mapBounds.height <= 0) {
+            setHoveredLayerMarker(null);
+            return;
+        }
+        const hitRadius = 8;
+        let closestMarker: LayerMarker | null = null;
+        let closestDistanceSquared = hitRadius * hitRadius;
+        for (const marker of layerMarkers) {
+            const deltaX = clientX - (mapBounds.left + (marker.x / mapWidth) * mapBounds.width);
+            const deltaY = clientY - (mapBounds.top + (marker.y / mapHeight) * mapBounds.height);
+            const distanceSquared = deltaX * deltaX + deltaY * deltaY;
+            // Instances win ties, since they are drawn on top.
+            if (distanceSquared < closestDistanceSquared || (distanceSquared === closestDistanceSquared && marker.kind === 'instance')) {
+                closestMarker = marker;
+                closestDistanceSquared = distanceSquared;
+            }
+        }
+        setHoveredLayerMarker((current) => current === closestMarker ? current : closestMarker);
+    }, [layerMarkers, mapHeight, mapWidth]);
 
     const updateHoveredAttackMarker = useCallback((clientX: number, clientY: number) => {
         const overlay = attackMarkerOverlayRef.current;
@@ -880,8 +1119,12 @@ export function WorldMapCard({
                         onPointerMoveCapture={(event) => {
                             updateTooltipPosition(event.clientX, event.clientY);
                             updateHoveredAttackMarker(event.clientX, event.clientY);
+                            updateHoveredLayerMarker(event.clientX, event.clientY);
                         }}
-                        onPointerLeave={() => setHoveredAttackMarker(null)}
+                        onPointerLeave={() => {
+                            setHoveredAttackMarker(null);
+                            setHoveredLayerMarker(null);
+                        }}
                     >
                         <style>{`
                             .world-map-container path {
@@ -930,6 +1173,7 @@ export function WorldMapCard({
                                     // this callback. Redraw now so the independently rendered
                                     // marker canvases are painted in the same frame as the map.
                                     drawAttackMarkerDotsInViewport();
+                                    drawLayerMarkersInViewport();
                                 }
                             }}
                             onPanning={() => {
@@ -1050,6 +1294,58 @@ export function WorldMapCard({
                                     data-testid="world-map-attack-marker-dots"
                                 />
                             </div>
+                        )}
+                        {layerMarkers.length > 0 && (
+                            <div
+                                ref={layerOverlayRef}
+                                className="pointer-events-none absolute inset-0 z-[2] overflow-hidden"
+                                aria-hidden="true"
+                                data-testid="world-map-layer-markers"
+                                data-allowlist-marker-count={layerMarkers.filter((marker) => marker.kind === 'allowlist').length}
+                                data-instance-marker-count={layerMarkers.filter((marker) => marker.kind === 'instance').length}
+                            >
+                                <canvas ref={layerCanvasRef} className="absolute inset-0 h-full w-full" />
+                            </div>
+                        )}
+                        {mapLayers && (mapLayers.allowlists.length > 0 || mapLayers.instances.length > 0) && (
+                            <div
+                                className="absolute bottom-2 left-2 z-10 flex flex-wrap gap-1"
+                                role="group"
+                                aria-label={t('components.worldMap.layers')}
+                            >
+                                {mapLayers.allowlists.length > 0 && (
+                                    <button
+                                        type="button"
+                                        aria-pressed={allowlistLayerEnabled}
+                                        onClick={() => setAllowlistLayerEnabled((current) => !current)}
+                                        className={`flex items-center gap-1.5 rounded border bg-white/90 px-2 py-1 text-[11px] font-medium shadow-sm dark:border-gray-600 dark:bg-gray-800/90 ${allowlistLayerEnabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400 line-through dark:text-gray-500'}`}
+                                    >
+                                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: ALLOWLIST_MARKER_COLOR }} />
+                                        {t('components.worldMap.allowlistLayer')}
+                                    </button>
+                                )}
+                                {mapLayers.instances.length > 0 && (
+                                    <button
+                                        type="button"
+                                        aria-pressed={instanceLayerEnabled}
+                                        onClick={() => setInstanceLayerEnabled((current) => !current)}
+                                        className={`flex items-center gap-1.5 rounded border bg-white/90 px-2 py-1 text-[11px] font-medium shadow-sm dark:border-gray-600 dark:bg-gray-800/90 ${instanceLayerEnabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-400 line-through dark:text-gray-500'}`}
+                                    >
+                                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: INSTANCE_MARKER_COLOR }} />
+                                        {t('components.worldMap.instanceLayer')}
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                        {mapLayers?.ipGeolocation.attribution === 'db-ip' && (
+                            <a
+                                href="https://db-ip.com"
+                                target="_blank"
+                                rel="noreferrer"
+                                className="absolute bottom-1 right-2 z-10 text-[10px] text-gray-400 hover:underline dark:text-gray-500"
+                            >
+                                {t('components.worldMap.ipGeolocationAttribution')}
+                            </a>
                         )}
                     </div>
                 )}

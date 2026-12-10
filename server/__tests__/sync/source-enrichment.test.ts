@@ -4,6 +4,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import type { AlertRecord } from '../../../shared/contracts';
 import { CrowdsecDatabase } from '../../database';
+import { GEO_SOURCE_KEY } from '../../geo-enrichment';
 import { enrichAlertSourcesFromCache, getUnenrichedSourceIp, withSourceEnrichment, type SourceEnrichmentRow } from '../../source-enrichment';
 
 const cached: SourceEnrichmentRow = {
@@ -82,6 +83,43 @@ describe('manual alert source enrichment', () => {
       database.db.prepare('DELETE FROM alerts WHERE upstream_id IN (?, ?)').run('1', '2');
       await sync(manual(3, '3'), manual(4, '4'), manual(5, '5'));
       expect([country(3), country(4), country(5)]).toEqual(['CA', 'CA', 'CA']);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('copies only the fields CrowdSec supplied, never values the IP database filled in', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'source-enrichment-'));
+    const database = new CrowdsecDatabase({ cachePath: path.join(dir, 'cache.db') });
+    try {
+      const query = (sql: string, params: string[]) => database.db.prepare(sql).all(...params) as SourceEnrichmentRow[];
+      const insert = (alert: AlertRecord) => database.insertAlert({
+        $id: alert.id, $uuid: String(alert.id), $created_at: alert.created_at, $message: '', $record: alert,
+      });
+      // CrowdSec named the country and AS; the coordinates came from the IP database.
+      insert({
+        id: 1, created_at: '2026-01-01T00:00:00.000Z', scenario: 'ssh',
+        source: {
+          scope: 'Ip', ip: '1.2.3.4', value: '1.2.3.4', cn: 'DE', as_name: 'German AS', as_number: '64500',
+          latitude: 52.52, longitude: 13.405, [GEO_SOURCE_KEY]: { latitude: 'ip-database', longitude: 'ip-database' },
+        },
+      } as AlertRecord);
+      // A later alert was filled entirely from the IP database, so it offers nothing.
+      insert({
+        id: 2, created_at: '2026-01-02T00:00:00.000Z', scenario: 'manual/web-ui',
+        source: {
+          scope: 'ip', value: '1.2.3.4', cn: 'NL', as_name: 'Lookup AS', latitude: 52.37, longitude: 4.89,
+          [GEO_SOURCE_KEY]: { cn: 'ip-database', as_name: 'ip-database', latitude: 'ip-database', longitude: 'ip-database' },
+        },
+      } as AlertRecord);
+
+      const manual = { id: 3, created_at: '2026-01-03T00:00:00.000Z', scenario: 'manual/web-ui', source: { scope: 'ip', value: '1.2.3.4' } } as AlertRecord;
+      const [filled] = await enrichAlertSourcesFromCache([manual], query);
+      expect(filled.source).toEqual({
+        scope: 'ip', value: '1.2.3.4', cn: 'DE', as_name: 'German AS', as_number: '64500',
+        copied_enrichment_at: '2026-01-01T00:00:00.000Z',
+      });
     } finally {
       database.close();
       rmSync(dir, { recursive: true, force: true });

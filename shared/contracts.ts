@@ -451,6 +451,59 @@ export interface DashboardAttackLocationDatum {
   countryCode?: string;
 }
 
+/** A CrowdSec instance placed on the map by its configured location. */
+export interface DashboardInstanceLocationDatum {
+  instanceId: string;
+  name: string;
+  icon?: string;
+  latitude: number;
+  longitude: number;
+  city?: string;
+  region?: string;
+  countryCode?: string;
+  /** Alerts and active decisions for local addresses, which the map places on the instance. */
+  localAlerts: number;
+  localDecisions: number;
+  localAllowlistEntries: number;
+}
+
+export interface DashboardAllowlistLocationEntry {
+  value: string;
+  allowlist: string;
+  instanceId: string;
+  alerts: number;
+  activeDecisions: number;
+}
+
+/** Allowlist entries that are active now, grouped by location. */
+export interface DashboardAllowlistLocationDatum {
+  latitude: number;
+  longitude: number;
+  count: number;
+  /** Entries that are ranges, located by their network address. */
+  rangeCount: number;
+  /** Entries whose addresses still have alerts or active decisions in the cache. */
+  flaggedCount: number;
+  local: boolean;
+  city?: string;
+  region?: string;
+  countryCode?: string;
+  /** Flagged entries first, at most a few. */
+  entries: DashboardAllowlistLocationEntry[];
+}
+
+export interface DashboardMapLayersResponse {
+  instances: DashboardInstanceLocationDatum[];
+  allowlists: DashboardAllowlistLocationDatum[];
+  /** Active allowlist entries in scope that could not be located. */
+  unlocatedAllowlistEntries: number;
+  ipGeolocation: {
+    available: boolean;
+    /** DB-IP data must be credited where it is shown. */
+    attribution?: 'db-ip';
+  };
+}
+
 export interface DashboardStatsTotals {
   alerts: number;
   decisions: number;

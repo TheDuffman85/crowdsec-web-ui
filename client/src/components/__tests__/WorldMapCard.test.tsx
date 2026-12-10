@@ -3,6 +3,8 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { I18nContext, type I18nContextValue } from '../../lib/i18n';
 import { WorldMapCard } from '../WorldMapCard';
+import { geoNaturalEarth1 } from 'd3-geo';
+import type { DashboardMapLayersResponse } from '../../types';
 
 const { choroplethMountSpy, choroplethUnmountSpy, transformWrapperPropsSpy } = vi.hoisted(() => ({
   choroplethMountSpy: vi.fn(),
@@ -435,6 +437,81 @@ describe('WorldMapCard', () => {
     });
     await waitFor(() => expect(screen.queryByTestId('world-map-attack-location')).not.toBeInTheDocument());
     expect(screen.queryByText(/at location/)).not.toBeInTheDocument();
+  });
+
+  test('draws allowlist and instance layers, explains them on hover and toggles them in the legend', async () => {
+    const mapLayers: DashboardMapLayersResponse = {
+      instances: [{
+        instanceId: 'home', name: 'Home', latitude: 52.52, longitude: 13.405, city: 'Berlin', countryCode: 'DE',
+        localAlerts: 4, localDecisions: 2, localAllowlistEntries: 1,
+      }],
+      allowlists: [{
+        latitude: 40.71, longitude: -74.01, count: 3, rangeCount: 1, flaggedCount: 1, local: false, city: 'New York', countryCode: 'US',
+        entries: [{ value: '198.51.100.7', allowlist: 'partners', instanceId: 'home', alerts: 2, activeDecisions: 1 }],
+      }],
+      unlocatedAllowlistEntries: 0,
+      ipGeolocation: { available: true, attribution: 'db-ip' },
+    };
+    render(
+      <WorldMapCard
+        data={[{ label: 'Germany', countryCode: 'DE', count: 1 }]}
+        mapLayers={mapLayers}
+        onCountrySelect={vi.fn()}
+        selectedCountry={null}
+      />,
+    );
+
+    const overlay = await screen.findByTestId('world-map-layer-markers');
+    expect(overlay).toHaveAttribute('data-allowlist-marker-count', '1');
+    expect(overlay).toHaveAttribute('data-instance-marker-count', '1');
+    expect(screen.getByRole('link', { name: 'IP geolocation by DB-IP' })).toHaveAttribute('href', 'https://db-ip.com');
+
+    vi.spyOn(screen.getByTestId('world-map-content'), 'getBoundingClientRect').mockReturnValue({
+      bottom: 450, height: 450, left: 0, right: 800, top: 0, width: 800, x: 0, y: 0, toJSON: () => ({}),
+    });
+    const projection = geoNaturalEarth1().scale(120).translate([400, 225]);
+    const mapContainer = document.querySelector('.world-map-container') as HTMLElement;
+
+    const [instanceX, instanceY] = projection([13.405, 52.52])!;
+    fireEvent.pointerMove(mapContainer, { clientX: instanceX, clientY: instanceY });
+    const instance = await screen.findByTestId('world-map-instance-marker');
+    expect(within(instance).getByText('Home')).toBeInTheDocument();
+    expect(within(instance).getByText('Alerts: 4')).toBeInTheDocument();
+    expect(within(instance).getByText('Active decisions: 2')).toBeInTheDocument();
+    expect(within(instance).getByText('Allowlist entries: 1')).toBeInTheDocument();
+
+    const [allowlistX, allowlistY] = projection([-74.01, 40.71])!;
+    fireEvent.pointerMove(mapContainer, { clientX: allowlistX, clientY: allowlistY });
+    const allowlist = await screen.findByTestId('world-map-allowlist-marker');
+    expect(within(allowlist).getByText(/Allowlisted: 3/)).toHaveTextContent('Allowlisted: 3 (1 ranges)');
+    expect(within(allowlist).getByText('1 still with alerts or active decisions')).toBeInTheDocument();
+    expect(within(allowlist).getByText('198.51.100.7')).toBeInTheDocument();
+    expect(within(allowlist).getByText(/2 alerts, 1 active decisions/)).toBeInTheDocument();
+    expect(screen.queryByTestId('world-map-instance-marker')).not.toBeInTheDocument();
+
+    const allowlistToggle = screen.getByRole('button', { name: 'Allowlisted' });
+    expect(allowlistToggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(allowlistToggle);
+    expect(allowlistToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(window.localStorage.getItem('crowdsec-web-ui:dashboard:map-allowlist-layer-enabled')).toBe('false');
+    await waitFor(() => expect(screen.getByTestId('world-map-layer-markers')).toHaveAttribute('data-allowlist-marker-count', '0'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Instances' }));
+    await waitFor(() => expect(screen.queryByTestId('world-map-layer-markers')).not.toBeInTheDocument());
+  });
+
+  test('shows no layer legend or attribution without map layers', async () => {
+    render(
+      <WorldMapCard
+        data={[]}
+        mapLayers={{ instances: [], allowlists: [], unlocatedAllowlistEntries: 0, ipGeolocation: { available: false } }}
+        onCountrySelect={vi.fn()}
+        selectedCountry={null}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('choropleth')).toBeInTheDocument());
+    expect(screen.queryByRole('group', { name: 'Map layers' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'IP geolocation by DB-IP' })).not.toBeInTheDocument();
   });
 
   test('does not render the marker overlay when animation is disabled', async () => {

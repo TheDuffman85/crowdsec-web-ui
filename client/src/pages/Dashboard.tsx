@@ -1,7 +1,7 @@
 import { lazy, memo, startTransition, Suspense, useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { fetchDashboardStats, fetchConfig } from "../lib/api";
+import { fetchDashboardStats, fetchConfig, fetchDashboardMapLayers } from "../lib/api";
 import { useRefresh } from "../contexts/useRefresh";
 import { Card, CardContent } from "../components/ui/Card";
 import { StatCard } from "../components/StatCard";
@@ -29,6 +29,7 @@ import type {
     ConfigResponse,
     DashboardFilters,
     DashboardStatsBucket,
+    DashboardMapLayersResponse,
     DashboardStatsResponse,
     FacetField,
     SimulationFilter,
@@ -1124,6 +1125,26 @@ export function Dashboard() {
     const dashboardData = dashboardStats ?? EMPTY_DASHBOARD_STATS;
     const stats = dashboardData.totals;
     const requestedInstanceId = searchParams.get('instance') || 'all';
+    const [loadedMapLayers, setLoadedMapLayers] = useState<{
+        instanceId: string;
+        layers: DashboardMapLayersResponse;
+    } | null>(null);
+    // Layers of another scope are never shown, even when loading the current scope's layers fails.
+    const mapLayers = loadedMapLayers?.instanceId === requestedInstanceId ? loadedMapLayers.layers : null;
+
+    // Allowlists and instance locations follow the instance scope only. They are
+    // reloaded with every statistics refresh, since that follows cache changes.
+    useEffect(() => {
+        const controller = new AbortController();
+        fetchDashboardMapLayers(requestedInstanceId, { signal: controller.signal })
+            .then((layers) => {
+                if (!controller.signal.aborted) setLoadedMapLayers({ instanceId: requestedInstanceId, layers });
+            })
+            .catch((error: unknown) => {
+                if (!controller.signal.aborted) console.warn('Failed to load dashboard map layers', error);
+            });
+        return () => controller.abort();
+    }, [requestedInstanceId, dashboardStats]);
     const configuredInstances = useMemo(() => config?.instances || [], [config?.instances]);
     const instanceNames = useMemo(
         () => Object.fromEntries(configuredInstances.map((instance) => [instance.id, instance.name])),
@@ -1702,6 +1723,7 @@ export function Dashboard() {
                             <WorldMapCard
                                 data={statistics.allCountries}
                                 attackLocations={dashboardData.attackLocations}
+                                mapLayers={mapLayers}
                                 pauseAnimation={isSyncing}
                                 onCountrySelect={handleCountrySelect}
                                 selectedCountry={filters.country}
