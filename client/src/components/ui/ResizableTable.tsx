@@ -43,7 +43,7 @@ export function ResetColumnWidthsButton({ table }: { table: ResizableTableContro
         <button
             type="button"
             onClick={table.columnWidths.resetWidths}
-            className="inline-flex cursor-pointer items-center whitespace-nowrap rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+            className="inline-flex h-8 cursor-pointer items-center whitespace-nowrap rounded-md border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
         >
             {t('components.tableColumns.resetWidths')}
         </button>

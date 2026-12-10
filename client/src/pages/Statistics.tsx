@@ -6,7 +6,7 @@ import {
   RefreshCw, Repeat, RotateCcw, Server, ShieldAlert, ShieldCheck, Target, TrendingUp, TriangleAlert, Users, X,
 } from 'lucide-react';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
+import { Card, CardContent, CardSectionHeader } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { ClickableTableRow } from '../components/ui/ClickableTableRow';
 import { ResetColumnWidthsButton, ResizableTable } from '../components/ui/ResizableTable';
@@ -148,22 +148,6 @@ const toneClasses: Record<Tone, string> = {
   alert: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400',
   decision: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400',
 };
-
-function SectionHeader({ icon: Icon, title, description, actions }: { icon: LucideIcon; title: string; description?: ReactNode; actions?: ReactNode }) {
-  return (
-    // Actions line up with the description below the title.
-    <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div className="min-w-0">
-        <CardTitle className="flex items-center gap-2">
-          <Icon className="h-5 w-5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
-          {title}
-        </CardTitle>
-        {description && <p className="mt-1 text-sm leading-6 text-gray-500 dark:text-gray-400">{description}</p>}
-      </div>
-      {actions && <div className="shrink-0">{actions}</div>}
-    </CardHeader>
-  );
-}
 
 /** Change against the preceding period; `better` says which direction is an improvement. */
 interface TileDelta { current: number; previous: number; better: 'up' | 'down' | 'neutral'; points?: boolean }
@@ -539,8 +523,8 @@ export function Statistics() {
     const reset = resetWidths(table);
     return (
       <Card className="flex flex-col overflow-clip">
-        <SectionHeader icon={attackers ? Crosshair : Server} title={title} description={rangeLabel}
-          actions={(reset || banAll) && <div className="flex flex-wrap items-center justify-end gap-2">{reset}{banAll}</div>} />
+        <CardSectionHeader icon={attackers ? Crosshair : Server} title={title} description={rangeLabel}
+          actions={(reset || banAll) && <>{reset}{banAll}</>} />
         {rows.length === 0 ? <CardContent><EmptyState>{t('common.noDataAvailable')}</EmptyState></CardContent> : (
           <ResizableTable table={table} bodyClassName="divide-y divide-gray-200 dark:divide-gray-700">
                 {rows.map((row) => {
@@ -757,7 +741,7 @@ export function Statistics() {
     const cell = 'px-4 py-3 align-top first:pl-6 last:pr-6';
     return (
       <Card className="flex flex-col overflow-clip">
-        <SectionHeader icon={ShieldAlert} title={t('pages.dashboard.topScenarios')} description={t('pages.statistics.scenariosHelp')} actions={resetWidths(scenarioTableWidths)} />
+        <CardSectionHeader icon={ShieldAlert} title={t('pages.dashboard.topScenarios')} description={t('pages.statistics.scenariosHelp')} actions={resetWidths(scenarioTableWidths)} />
         {rows.length === 0 ? <CardContent><EmptyState>{t('common.noDataAvailable')}</EmptyState></CardContent> : (
           <ResizableTable table={scenarioTableWidths} bodyClassName="divide-y divide-gray-200 dark:divide-gray-700">
                 {rows.map((row) => {
@@ -927,7 +911,7 @@ export function Statistics() {
         </div>
 
         <Card>
-          <SectionHeader icon={TrendingUp} title={t('components.dashboardCharts.activityHistory')} description={t('pages.statistics.activityHistoryHelp')} />
+          <CardSectionHeader icon={TrendingUp} title={t('components.dashboardCharts.activityHistory')} description={t('pages.statistics.activityHistoryHelp')} />
           <CardContent>
             <div className="h-72 min-w-0" role="img" aria-label={t('components.dashboardCharts.activityHistory')}>
               <ResponsiveContainer width="100%" height="100%">
@@ -956,13 +940,7 @@ export function Statistics() {
             {breakdown(t('pages.dashboard.topAs'), Network, data.networks, data.totals.alerts, 'network')}
           </div>
           {hasMultipleMachines && <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-lg">
-                <TrendingUp className="h-5 w-5 text-primary-600 dark:text-primary-400" aria-hidden="true" />
-                {t('pages.statistics.machineChanges')}
-              </CardTitle>
-              <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('pages.statistics.machineChangesHelp')}</p>
-            </CardHeader>
+            <CardSectionHeader icon={TrendingUp} title={t('pages.statistics.machineChanges')} description={t('pages.statistics.machineChangesHelp')} />
             <CardContent>
               {data.coverage.comparisonPartial ? <EmptyState>{t('pages.statistics.comparisonPartial')}</EmptyState>
                 : machineChanges.length === 0 ? <EmptyState>{t('common.noDataAvailable')}</EmptyState> : (

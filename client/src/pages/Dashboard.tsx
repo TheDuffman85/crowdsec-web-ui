@@ -16,7 +16,12 @@ import {
     ShieldAlert,
     Gavel,
     Activity,
-    TrendingUp
+    TrendingUp,
+    Globe,
+    Network,
+    Crosshair,
+    Target,
+    Server
 } from "lucide-react";
 import { DASHBOARD_COLORS } from "../lib/dashboardColors";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
@@ -1716,6 +1721,8 @@ export function Dashboard() {
                 >
                     <StatCard
                         title={t('pages.dashboard.topCountries')}
+                        icon={Globe}
+                        alignHeaderWithRow
                         items={statistics.topCountries}
                         onSelect={(item) => toggleFilter('country', item.countryCode)}
                         selectedValue={filters.country}
@@ -1740,6 +1747,8 @@ export function Dashboard() {
                     />
                     <StatCard
                         title={t('pages.dashboard.topScenarios')}
+                        icon={ShieldAlert}
+                        alignHeaderWithRow
                         items={statistics.topScenarios}
                         onSelect={(item) => toggleFilter('scenario', item.label)}
                         selectedValue={filters.scenario}
@@ -1752,6 +1761,8 @@ export function Dashboard() {
                     />
                     <StatCard<DashboardStatListItem>
                         title={t(topSourceMode === 'ip' ? 'pages.dashboard.topIps' : 'pages.dashboard.topAs')}
+                        icon={topSourceMode === 'ip' ? Crosshair : Network}
+                        alignHeaderWithRow
                         items={topSourceMode === 'ip' ? statistics.topIPs : statistics.topAS}
                         onSelect={(item) => toggleFilter(topSourceMode, item.label)}
                         selectedValue={topSourceMode === 'ip' ? filters.ip : filters.as}
@@ -1787,6 +1798,8 @@ export function Dashboard() {
                     />
                     <StatCard<DashboardStatListItem>
                         title={t(topTargetMode === 'machine' ? 'pages.dashboard.topMachines' : 'pages.dashboard.topTargets')}
+                        icon={topTargetMode === 'machine' ? Server : Target}
+                        alignHeaderWithRow
                         items={topTargetMode === 'machine' ? statistics.topMachines : statistics.topTargets}
                         onSelect={(item) => {
                             if (topTargetMode === 'target') {

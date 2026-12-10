@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Save } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/Card';
 import { Switch } from './ui/Switch';
 import { sessionFetch } from '../lib/sessionFetch';
 import { apiUrl } from '../lib/basePath';
@@ -54,7 +54,7 @@ export function StatisticsSettings({ initial, inputClass, labelClass, renderMana
     <Card className="mt-6">
       <CardHeader>
         <CardTitle>{t('pages.statistics.title')}</CardTitle>
-        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('pages.statistics.settingsHelp')}</p>
+        <CardDescription>{t('pages.statistics.settingsHelp')}</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="flex items-center gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">

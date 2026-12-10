@@ -5,7 +5,7 @@ import i18next from "i18next";
 import QRCode from "qrcode";
 import { useSearchParams } from "react-router-dom";
 import { Copy, KeyRound, LockKeyhole, Palette, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/Card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { Switch } from "../components/ui/Switch";
 import { Badge } from "../components/ui/Badge";
@@ -904,7 +904,7 @@ export function Settings() {
                     <Card>
                         <CardHeader>
                             <CardTitle>{t("pages.settings.preferences")}</CardTitle>
-                            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.preferencesDescription")}</p>
+                            <CardDescription>{t("pages.settings.preferencesDescription")}</CardDescription>
                         </CardHeader>
                         <CardContent>
                             <div className="grid gap-6 xl:grid-cols-2">
@@ -1038,7 +1038,7 @@ export function Settings() {
                         <Card>
                             <CardHeader>
                                 <CardTitle>{t("pages.settings.signInAndSecurity")}</CardTitle>
-                                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.signInAndSecurityDescription")}</p>
+                                <CardDescription>{t("pages.settings.signInAndSecurityDescription")}</CardDescription>
                             </CardHeader>
                             <CardContent className="space-y-8">
                                 <div className="space-y-4">
@@ -1182,7 +1182,7 @@ export function Settings() {
                     <Card>
                         <CardHeader>
                             <CardTitle>{t("pages.settings.general")}</CardTitle>
-                            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.generalSettingsDescription")}</p>
+                            <CardDescription>{t("pages.settings.generalSettingsDescription")}</CardDescription>
                         </CardHeader>
                         <CardContent>
                             <div className="grid gap-6 xl:grid-cols-2">
@@ -1325,7 +1325,7 @@ export function Settings() {
                         <Card>
                             <CardHeader>
                                 <CardTitle>{t("pages.settings.authentication")}</CardTitle>
-                                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.authenticationSettingsDescription")}</p>
+                                <CardDescription>{t("pages.settings.authenticationSettingsDescription")}</CardDescription>
                             </CardHeader>
                             <CardContent className="space-y-8">
                                 <div className="space-y-4">
@@ -1633,7 +1633,7 @@ export function Settings() {
                     <Card>
                         <CardHeader>
                             <CardTitle>{t("pages.settings.branding")}</CardTitle>
-                            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.brandingDescription")}</p>
+                            <CardDescription>{t("pages.settings.brandingDescription")}</CardDescription>
                         </CardHeader>
                         <CardContent>
                             <div className="grid gap-6 xl:grid-cols-2">

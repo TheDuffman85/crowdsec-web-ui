@@ -846,7 +846,7 @@ export function WorldMapCard({
         >
         <Card className="h-full flex flex-col overflow-hidden">
             <CardHeader className="flex items-center justify-between gap-4">
-                <CardTitle className="flex items-center gap-2">
+                <CardTitle>
                     <Globe className="w-5 h-5 text-primary-600 dark:text-primary-400" />
                     {t('components.worldMap.title')}
                 </CardTitle>

@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Eye, KeyRound, LockKeyhole, MoreVertical, ShieldCheck, ShieldOff, Trash2, Unlink, UserCheck, UserPlus, UserX } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle } from "./ui/Card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/Card";
+import { cn } from "../lib/utils";
 import { Modal } from "./ui/Modal";
 import { Badge } from "./ui/Badge";
 import { apiUrl } from "../lib/basePath";
@@ -223,9 +224,9 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
             <CardHeader className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0">
                     <CardTitle>{t("pages.settings.users")}</CardTitle>
-                    <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.usersDescription")}</p>
+                    <CardDescription>{t("pages.settings.usersDescription")}</CardDescription>
                 </div>
-                <button type="button" onClick={openCreate} disabled={!canManage} className={primaryButtonClass}>
+                <button type="button" onClick={openCreate} disabled={!canManage} className={cn(primaryButtonClass, "h-8 px-3")}>
                     <UserPlus className="h-4 w-4" />
                     {t("pages.settings.addUser")}
                 </button>

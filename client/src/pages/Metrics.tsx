@@ -21,7 +21,7 @@ import type { LucideIcon } from 'lucide-react';
 
 import { fetchCombinedCrowdsecMetrics, fetchConfig, fetchCrowdsecMetrics } from '../lib/api';
 import { useRefresh } from '../contexts/useRefresh';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
+import { Card, CardContent, CardHeader, CardSectionHeader, CardTitle } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Switch } from '../components/ui/Switch';
 import { DropdownSelect } from '../components/ui/DropdownSelect';
@@ -274,35 +274,6 @@ function MetricTile({
   );
 }
 
-function SectionHeader({
-  icon: Icon,
-  title,
-  description,
-  actions,
-}: {
-  icon: LucideIcon;
-  title: string;
-  description: string;
-  actions?: ReactNode;
-}) {
-  return (
-    <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0">
-        <CardTitle className="flex items-center gap-2">
-          <Icon className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-          {title}
-        </CardTitle>
-        <p className="mt-2 text-sm leading-6 text-gray-500 dark:text-gray-400">{description}</p>
-      </div>
-      {actions && (
-        <div className="shrink-0 sm:pt-0.5">
-          {actions}
-        </div>
-      )}
-    </CardHeader>
-  );
-}
-
 function EmptyState({ message }: { message: string }) {
   return (
     <div className="rounded-lg border border-dashed border-gray-200 p-6 text-center text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
@@ -487,7 +458,7 @@ function EntityList({
 
   return (
     <Card className="h-full">
-      <SectionHeader
+      <CardSectionHeader
         icon={Icon}
         title={title}
         description={description}
@@ -632,7 +603,7 @@ function ParserSourceList({ items }: { items: CrowdsecMetricsParserSource[] }) {
 
   return (
     <Card className="overflow-visible">
-      <SectionHeader
+      <CardSectionHeader
         icon={FileSearch}
         title={title}
         description={t('pages.metrics.parserSourcesDescription')}
@@ -723,7 +694,7 @@ function ScenarioList({ items }: { items?: CrowdsecMetricsScenario[] }) {
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={Activity}
         title={title}
         description={t('pages.metrics.scenariosDescription')}
@@ -782,12 +753,12 @@ function ParserNodeList({ items, showChildNodes, onShowChildNodesChange }: { ite
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={DatabaseZap}
         title={title}
         description={t('pages.metrics.parserNodesDescription')}
         actions={items.length > 0 ? (
-          <div className="flex items-center gap-2 rounded-md border border-gray-100 bg-gray-50 px-2.5 py-1.5 dark:border-gray-700/70 dark:bg-gray-900/40">
+          <div className="flex h-8 items-center gap-2 rounded-lg border border-gray-100 bg-gray-50 px-2.5 dark:border-gray-700/70 dark:bg-gray-900/40">
             <label id={switchLabelId} htmlFor={switchId} className="whitespace-nowrap text-xs font-medium text-gray-700 dark:text-gray-200">
               {t('pages.metrics.showChildParserNodes')}
             </label>
@@ -849,7 +820,7 @@ function WhitelistList({ items }: { items: CrowdsecMetricsWhitelist[] }) {
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={ListChecks}
         title={title}
         description={t('pages.metrics.whitelistsDescription')}
@@ -896,7 +867,7 @@ function TimingList({ items }: { items: CrowdsecMetricsTiming[] }) {
 
   return (
     <Card className="overflow-visible">
-      <SectionHeader
+      <CardSectionHeader
         icon={Clock3}
         title={title}
         description={t('pages.metrics.parserTimingDescription')}
@@ -946,7 +917,7 @@ function LapiLatencyList({ items }: { items?: CrowdsecMetricsLapiRoute[] }) {
 
   return (
     <Card>
-      <SectionHeader
+      <CardSectionHeader
         icon={Network}
         title={title}
         description={t('pages.metrics.lapiLatencyDescription')}
@@ -1000,7 +971,7 @@ function AppsecEngineList({ items }: { items?: CrowdsecMetricsAppsecEngine[] }) 
 
   return (
     <Card className="overflow-visible">
-      <SectionHeader
+      <CardSectionHeader
         icon={ShieldOff}
         title={title}
         description={t('pages.metrics.appsecEnginesDescription')}
