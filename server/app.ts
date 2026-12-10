@@ -74,6 +74,7 @@ import { DatabaseQueryWorker, QueryWorkerTimeoutError } from './query-worker-cli
 import { manualDecisionScenariosOf, registerApiRoutes } from './app/api-routes';
 import { registerSavedFilterRoutes } from './app/saved-filters';
 import { registerBrandingRoutes } from './app/branding-routes';
+import { registerExportRoutes } from './app/export-routes';
 import { createAllowlistService, registerAllowlistRoutes, type AllowlistService } from './app/allowlists';
 import { applyBrandingToIndexHtml, getPublicBranding, serializeBrandingForScript } from './branding';
 import { createQueryService } from './app/query-service';
@@ -1446,6 +1447,16 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensurePublishedRevisionRead,
     allowlistService,
     isValidIpOrRange,
+  });
+  registerExportRoutes({
+    app,
+    config,
+    database,
+    auditLog,
+    ensureAuth,
+    ensurePublishedRevisionRead,
+    ensureCanManageSettings,
+    acquirePublishedRevisionRead,
   });
   registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });

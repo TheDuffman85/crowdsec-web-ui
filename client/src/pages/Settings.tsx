@@ -1,10 +1,11 @@
 import { StatisticsSettings } from '../components/StatisticsSettings';
 import { DangerZoneSettings } from '../components/DangerZoneSettings';
+import { ExportSettings } from '../components/ExportSettings';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import i18next from "i18next";
 import QRCode from "qrcode";
 import { useSearchParams } from "react-router-dom";
-import { Copy, KeyRound, LockKeyhole, Palette, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
+import { Copy, Download, KeyRound, LockKeyhole, Palette, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { Switch } from "../components/ui/Switch";
@@ -110,7 +111,7 @@ const OIDC_SETTINGS = [
 
 type OidcSetting = typeof OIDC_SETTINGS[number];
 
-const SETTINGS_TABS = ['account', 'general', 'authentication', 'users', 'branding'] as const;
+const SETTINGS_TABS = ['account', 'general', 'authentication', 'users', 'branding', 'export'] as const;
 type SettingsTab = typeof SETTINGS_TABS[number];
 const SETTINGS_TAB_PARAM = 'tab';
 
@@ -369,6 +370,7 @@ export function Settings() {
         // Only administrators manage users, and only while dashboard authentication is enabled.
         { id: 'users', label: t("pages.settings.users"), icon: Users, visible: authEnabled && authUser?.role === 'admin' },
         { id: 'branding', label: t("pages.settings.branding"), icon: Palette, visible: canManageSettings },
+        { id: 'export', label: t("pages.settings.export"), icon: Download, visible: canManageSettings },
     ];
     const settingsTabs: TabItem<SettingsTab>[] = allSettingsTabs
         .filter((tab) => tab.visible)
@@ -1682,6 +1684,12 @@ export function Settings() {
                             </div>
                         </CardContent>
                     </Card>
+                </TabPanel>
+            )}
+
+            {activeTab === 'export' && config && (
+                <TabPanel idPrefix="settings" id="export">
+                    <ExportSettings lookbackPeriod={config.lookback_period} showToast={showToast} />
                 </TabPanel>
             )}
 

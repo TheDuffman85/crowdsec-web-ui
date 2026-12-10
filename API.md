@@ -307,6 +307,30 @@ Alert deletion, bulk deletion, and cleanup responses use:
 
 Alert deletion requests return after a durable deletion tombstone is stored and the alert is removed from the visible cache. A backend worker expires linked decisions, waits for the configured bouncer propagation delay, and then deletes the owning alert. Pending work survives restarts, is processed before historical sync, and prevents sync from restoring the hidden alert. Failed work is retried until `crowdsec.sync.deletionQueueMaxAge` (24 hours by default); its tombstone remains active after retries stop so historical sync cannot immediately restore the alert. `ip` is only included for cleanup-by-IP responses.
 
+## Export
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/export` | Download the cached alerts, decisions, or both as one JSON file. Select the contents with `alerts=true` and `decisions=true`; with neither, the request returns `400`. Requires settings permission: `403` for read-only users and in read-only mode. |
+
+The response is sent as an attachment named `crowdsec-export-<yyyyMMdd-HHmmss>.json` and is streamed while the cache is read in batches, so its size is not limited by server memory. It is gzip-compressed when the client accepts `gzip`, and otherwise sent uncompressed; it is marked `Cache-Control: no-transform`. `HEAD` with the same parameters checks the session, permission, and selection without reading the cache.
+
+The export holds every alert and decision in the cache for all configured instances; what the cache keeps is set by `crowdsec.sync.lookback`. Simulated alerts and decisions are left out while simulations are disabled. Alerts are newest first and include their `events` and `meta` context, which can contain request details such as URLs and user agents. Decisions are separate items, newest first, and refer to their alert through `alert_id` and `instance_id`.
+
+```json
+{
+  "exported_at": "2026-12-10T12:00:00.000Z",
+  "lookback": "168h",
+  "simulations_included": true,
+  "instances": [{ "id": "default", "name": "CrowdSec" }],
+  "alerts": [{ "id": 42, "instance_id": "default", "scenario": "crowdsecurity/ssh-bf", "events": [], "meta": [] }],
+  "decisions": [{ "id": 1001, "instance_id": "default", "alert_id": 42, "type": "ban", "value": "192.0.2.10" }],
+  "counts": { "alerts": 1, "decisions": 1 }
+}
+```
+
+Each export writes a `data.export` audit entry when the download ends, with the exported `types`, their counts, and the outcome: `success` once the server has written the last part of the file to the connection, otherwise `failure` (cancelled or failed). A client that disconnects after that, while the operating system still holds data for it, cannot be detected.
+
 ## Stats and Dashboard
 
 | Method | Endpoint | Description |

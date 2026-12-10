@@ -8,6 +8,7 @@ export type AuditAction =
   | 'decision.delete'
   | 'alert.delete'
   | 'cleanup.by-ip'
+  | 'data.export'
   | 'user.login'
   | 'user.create'
   | 'user.update'
