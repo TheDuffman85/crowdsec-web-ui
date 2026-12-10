@@ -328,7 +328,7 @@ Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/statistics` | Return archived totals, period comparisons, activity series, rankings, and coverage for the selected scope. |
+| GET | `/api/statistics` | Return archived totals, period comparisons, activity series, rankings, and coverage for the selected scope. `botDetection` summarizes AppSec bot detection (rejected and flagged challenge submissions and the bans of the `appsec-bot-challenge-too-many-*` scenarios) independently of `limit`; it is `null` without bot-detection activity in the range or the preceding period. |
 | GET | `/api/statistics/details` | Return the IPs, ranges, or machines behind a finding. Accepts the same filters as `/api/statistics`. |
 | DELETE | `/api/statistics` | Permanently delete all archived statistics. Enabled collection starts over with the alerts and decisions still in the cache. Returns `{ "success": true, "statistics": { ... } }`. Blocked in read-only mode. |
 | PUT | `/api/config/statistics` | Update any of `enabled`, `retentionDays`, `jobInterval`, and `jobTimeBudget`. Returns `{ "success": true, "statistics": { ... } }`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when a changed field is set by the application configuration. |
@@ -347,7 +347,7 @@ Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario
 | GET | `/api/metrics/crowdsec/combined?instance=<id\|all>` | Fetch and normalize every metrics endpoint in one instance or all instances. Successful sources are aggregated concurrently; partial success returns `200` with source statuses, while total failure returns `502`. |
 | GET | `/api/instances/:instanceId/metrics/:endpointId` | Fetch and normalize a specific instance metrics endpoint. Returns `404` for an unknown instance or endpoint and `502` when the fetch fails. |
 
-The response includes `fetched_at`, `totals`, `bouncers`, `machines`, `parserSources`, `parserNodes`, `whitelists`, and `parserTimings`. It can also include runtime-only observability sections: `lapiRoutes` and `appsecEngines`. Combined responses add `aggregation.partial` and an `aggregation.sources` entry for each configured endpoint, including its optional `endpoint_icon`; detailed rows include `source_id` so matching labels remain attributable.
+The response includes `fetched_at`, `totals`, `bouncers`, `machines`, `parserSources`, `parserNodes`, `whitelists`, and `parserTimings`. It can also include runtime-only observability sections: `lapiRoutes`, `appsecEngines`, and `appsecChallenges` (the AppSec bot-detection challenge funnel per engine and source, from the `cs_appsec_challenge_*` counters of CrowdSec 1.8.2 and later). Combined responses add `aggregation.partial` and an `aggregation.sources` entry for each configured endpoint, including its optional `endpoint_icon`; detailed rows include `source_id` so matching labels remain attributable.
 
 Parser node entries include `isChild`, which is `true` for CrowdSec child parser nodes emitted with the `child-` prefix.
 

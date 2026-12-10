@@ -126,6 +126,36 @@ export interface StatisticsScenario {
   detected?: { count: number; uniqueIPs: number; remediations: number; remediatedIPsAnyScenario: number; previous: number | null };
 }
 
+/**
+ * Scenarios of AppSec bot detection (CrowdSec 1.8.2+). CrowdSec stamps the two
+ * submission names on its alerts itself; they are no hub items. Neither alert
+ * carries a decision: the too-many scenarios ban repeat offenders.
+ */
+export const BOT_DETECTION_SCENARIOS = {
+  /** A challenge submission refused its cookie, so the visitor stays blocked in-band. */
+  rejected: 'crowdsecurity/rejected-browser-submission',
+  /** A submission accepted but flagged; the visitor keeps its cookie. */
+  flagged: 'crowdsecurity/suspicious-browser-submission',
+  bans: ['crowdsecurity/appsec-bot-challenge-too-many-requests', 'crowdsecurity/appsec-bot-challenge-too-many-submissions'],
+} as const;
+
+export interface StatisticsBotDetectionSubmissions {
+  alerts: number;
+  uniqueIPs: number;
+  /** Of these IPs, those remediated by any scenario in the range. */
+  remediatedIPsAnyScenario: number;
+  /** Alerts in the preceding period, or null when it is not fully covered. */
+  previous: number | null;
+}
+
+/** AppSec bot detection in the range, whether or not its scenarios rank among the listed ones. */
+export interface StatisticsBotDetection {
+  rejected: StatisticsBotDetectionSubmissions;
+  flagged: StatisticsBotDetectionSubmissions;
+  /** Remediations of the too-many scenarios. */
+  bans: { remediations: number; remediatedIPs: number; previous: number | null };
+}
+
 export interface StatisticsResponse {
   filters: StatisticsFilters;
   revision: number;
@@ -158,6 +188,8 @@ export interface StatisticsResponse {
   decreases: Array<{ value: string; label: string; current: number; previous: number; change: number }>;
   /** Machines that raised alerts in the preceding period but none in this one. */
   quietMachines: Array<{ value: string; label: string; previous: number }>;
+  /** Null unless bot detection raised alerts or bans in the range or the preceding period. */
+  botDetection: StatisticsBotDetection | null;
 }
 
 /** Days, including today, whose activity is also kept per hour for the chart. */

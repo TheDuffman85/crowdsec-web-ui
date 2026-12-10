@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { BrowserRouter, useNavigate } from 'react-router-dom';
@@ -364,6 +364,46 @@ describe('Metrics page', () => {
     expect(screen.getByText('10 parser events timed')).toBeInTheDocument();
     expect(screen.getByLabelText(/Parser timing color:/)).toBeInTheDocument();
     expect(screen.getByLabelText(/AppSec activity bar: green shows allowed requests/)).toBeInTheDocument();
+    // Without bot detection there is no challenge card.
+    expect(screen.queryByText('Bot detection')).not.toBeInTheDocument();
+  });
+
+  test('shows the bot-detection challenge funnel and its top reasons', async () => {
+    const response = buildMetricsResponse();
+    response.appsecChallenges = [{
+      engine: 'public-web',
+      source: '10.0.0.2',
+      requested: 1200,
+      submitted: 900,
+      solved: 870,
+      granted: 3,
+      exempt: 410,
+      rejectedProtocol: 4,
+      rejectedSubmission: 26,
+      rejectedCookie: 2,
+      reasons: [
+        { kind: 'exempt', reason: 'static', count: 400 },
+        { kind: 'submission', reason: 'request score 115', count: 25 },
+        { kind: 'exempt', reason: 'search-engine', count: 10 },
+        { kind: 'protocol', reason: 'pow_invalid', count: 4 },
+        { kind: 'granted', reason: 'trusted-partner', count: 3 },
+        { kind: 'cookie', reason: 'expired', count: 2 },
+      ],
+    }];
+    fetchCrowdsecMetricsMock.mockResolvedValue(response);
+
+    renderMetrics();
+
+    const card = (await screen.findByText('Bot detection')).closest('.rounded-xl') as HTMLElement;
+    const scope = within(card);
+    expect(scope.getByText('public-web')).toBeInTheDocument();
+    for (const [value, label] of [['1,200', 'served'], ['900', 'submitted'], ['870', 'solved'], ['410', 'exempt'], ['26', 'rejected submissions']]) {
+      expect(scope.getByText(label).previousElementSibling).toHaveTextContent(value);
+    }
+    expect(scope.getByText('request score 115')).toBeInTheDocument();
+    expect(scope.getByText('pow_invalid')).toBeInTheDocument();
+    // Only the five most frequent reasons are listed.
+    expect(scope.queryByText('expired')).not.toBeInTheDocument();
   });
 
   test('presents log processors and stream bouncers without implying live-mode health', async () => {

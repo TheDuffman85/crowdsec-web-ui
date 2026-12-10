@@ -31,7 +31,7 @@ function payload(): StatisticsResponse {
     previousTotals: null, targets: [{ label: 'web.example.com', count: 9, uniqueIPs: 1 }],
     attackers: [{ value: '192.0.2.7', label: '192.0.2.7', alerts: 12, events: 48, uniqueIPs: 1, remediations: 2, remediationTypes: [{ label: 'ban', count: 1 }, { label: 'captcha', count: 1 }], machines: 1, activeDays: 3, firstActivity: '2026-11-01T10:00:00Z', lastActivity: '2026-11-07T11:00:00Z', country: 'DE', asn: '42', network: 'Example', scenarios: [{ label: 'ssh', count: 12 }], targetedMachines: [{ value: '["default","m-1"]', label: 'Server one', count: 12 }] }],
     machines: [{ value: '["default","m-1"]', label: 'Server one', instance: 'default', machineId: 'm-1', alerts: 12, events: 48, uniqueIPs: 1, remediations: 2, remediationTypes: [{ label: 'ban', count: 2 }], machines: 1, activeDays: 3, firstActivity: null, lastActivity: null, country: 'DE', asn: '42', network: 'Example', scenarios: [], targetedMachines: [] }],
-    series: [{ date: '2026-10-09', alerts: null, decisions: null }], granularity: 'day', scenarios: [{ label: 'ssh', count: 12, uniqueIPs: 1, machines: 1, remediations: 2, remediatedIPs: 1, remediatedIPsAnyScenario: 1, remediationTypes: [{ label: 'ban', count: 2 }], activeDays: 3, firstActivity: '2026-11-05T08:00:00Z', lastActivity: '2026-11-07T09:30:00Z', previous: null }], countries: [], networks: [], remediationTypes: [{ label: 'ban', count: 2 }, { label: 'captcha', count: 1 }, { label: 'throttle', count: 1 }], decisionTypes: [], decisionOrigins: [], increases: [], decreases: [], quietMachines: [],
+    series: [{ date: '2026-10-09', alerts: null, decisions: null }], granularity: 'day', scenarios: [{ label: 'ssh', count: 12, uniqueIPs: 1, machines: 1, remediations: 2, remediatedIPs: 1, remediatedIPsAnyScenario: 1, remediationTypes: [{ label: 'ban', count: 2 }], activeDays: 3, firstActivity: '2026-11-05T08:00:00Z', lastActivity: '2026-11-07T09:30:00Z', previous: null }], countries: [], networks: [], remediationTypes: [{ label: 'ban', count: 2 }, { label: 'captcha', count: 1 }, { label: 'throttle', count: 1 }], decisionTypes: [], decisionOrigins: [], increases: [], decreases: [], quietMachines: [], botDetection: null,
   };
 }
 function Location() { const location = useLocation(); return <output data-testid="location">{location.pathname}{location.search}</output>; }
@@ -470,6 +470,96 @@ describe('Statistics page', () => {
     const rule = screen.getByRole('row', { name: 'anomaly score block: lfi: 5, anomaly: 5' });
     expect(within(rule).getByText('40% by any scenario').closest('td')).not.toHaveClass('text-red-600');
     expect(within(screen.getByRole('row', { name: 'crowdsecurity/appsec-native' })).getByText('0%')).toHaveClass('text-red-600');
+  });
+
+  test('treats bot-detection alerts as remediated by the too-many scenarios', async () => {
+    const data = payload();
+    const row = (label: string, remediatedIPsAnyScenario: number) => ({ label, count: 120, uniqueIPs: 10, machines: 1, remediations: 0, remediatedIPs: 0, remediatedIPsAnyScenario,
+      remediationTypes: [], activeDays: 1, firstActivity: null, lastActivity: null, previous: null });
+    vi.mocked(sessionFetch).mockImplementation(async (url) => String(url).includes('/api/statistics/details')
+      ? Response.json({ kind: 'ips', ips: [], total: 0, ranges: [], rangeTotal: 0 })
+      : Response.json({ ...data, scenarios: [
+      row('crowdsecurity/rejected-browser-submission', 4),
+      row('crowdsecurity/suspicious-browser-submission', 2),
+      // The scenarios that should ban bot-detection offenders are a profile gap when they do not.
+      row('crowdsecurity/appsec-bot-challenge-too-many-submissions', 0),
+    ], botDetection: {
+      rejected: { alerts: 120, uniqueIPs: 10, remediatedIPsAnyScenario: 4, previous: null },
+      flagged: { alerts: 120, uniqueIPs: 10, remediatedIPsAnyScenario: 2, previous: null },
+      bans: { remediations: 3, remediatedIPs: 3, previous: null },
+    } } satisfies StatisticsResponse));
+    mount();
+    const findings = (await screen.findByRole('heading', { name: 'Findings' })).closest('.rounded-xl') as HTMLElement;
+    expect(within(findings).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/crowdsecurity\/appsec-bot-challenge-too-many-submissions raised 120 alerts from 10 IPs without a single remediation/),
+      expect.stringMatching(/Bot detection rejected 120 challenge submissions from 10 IPs; another scenario remediated 4 of these IPs/),
+    ]);
+    // Its help names the bot-detection scenarios, not appsec-native or appsec-vpatch.
+    fireEvent.click(within(findings).getByRole('button', { name: /Bot detection rejected/ }));
+    expect(await within(findings).findByText(/Repeat offenders are banned by crowdsecurity\/appsec-bot-challenge-too-many-requests/)).toBeInTheDocument();
+    // A flagged submission blocks nothing, but its IPs are not a profile gap either.
+    const flagged = screen.getByRole('row', { name: 'crowdsecurity/suspicious-browser-submission' });
+    expect(within(flagged).getByText('20% by any scenario').closest('td')).not.toHaveClass('text-red-600');
+    // Neither bot-detection alert is a hub item, so neither links to the hub.
+    expect(within(flagged).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('row', { name: 'crowdsecurity/rejected-browser-submission' })).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('row', { name: 'crowdsecurity/appsec-bot-challenge-too-many-submissions' })).getByRole('link'))
+      .toHaveAttribute('href', 'https://app.crowdsec.net/hub/author/crowdsecurity/scenarios/appsec-bot-challenge-too-many-submissions');
+  });
+
+  test('summarizes bot detection in its own card, even when its scenarios are not listed', async () => {
+    const data = payload();
+    vi.mocked(sessionFetch).mockImplementation(async (url) => String(url).includes('/api/statistics/details')
+      ? Response.json({ kind: 'ips', ips: [], total: 0, ranges: [], rangeTotal: 0 })
+      : Response.json({ ...data, botDetection: {
+        rejected: { alerts: 1837, uniqueIPs: 1416, remediatedIPsAnyScenario: 0, previous: null },
+        flagged: { alerts: 731, uniqueIPs: 602, remediatedIPsAnyScenario: 376, previous: null },
+        bans: { remediations: 0, remediatedIPs: 0, previous: null },
+      } } satisfies StatisticsResponse));
+    mount();
+    const card = (await screen.findByRole('heading', { name: 'Bot detection' })).closest('.rounded-xl') as HTMLElement;
+    const rejected = within(card).getByRole('button', { name: /Rejected submissions/ });
+    expect(rejected).toHaveTextContent('1,837');
+    expect(rejected).toHaveTextContent('1,416 IPs · 0% remediated');
+    expect(within(card).getByRole('button', { name: /Flagged submissions/ })).toHaveTextContent('602 IPs · 62% remediated');
+    // Bans come from two scenarios, so they do not filter.
+    expect(within(card).queryByRole('button', { name: /Bot bans/ })).not.toBeInTheDocument();
+    expect(within(card).getByText('Bot bans')).toBeInTheDocument();
+    // No too-many ban at all, while rejected IPs stayed unremediated: a warning.
+    const findings = (await screen.findByRole('heading', { name: 'Findings' })).closest('.rounded-xl') as HTMLElement;
+    expect(within(findings).getByText(/Bot detection rejected 1,837 challenge submissions from 1,416 IPs, but the appsec-bot-challenge-too-many scenarios banned no IP/))
+      .toBeInTheDocument();
+    // A figure filters the page to its scenario.
+    fireEvent.click(rejected);
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('scenario=crowdsecurity%2Frejected-browser-submission'));
+  });
+
+  test.each([
+    ['scenario', 'crowdsecurity/rejected-browser-submission'],
+    ['machine', '["default","m-1"]'],
+    ['target', 'web.example.com'],
+  ] as const)('does not report missing bot bans while a %s filter excludes them', async (key, value) => {
+    const data = payload();
+    vi.mocked(sessionFetch).mockImplementation(async (url) => String(url).includes('/api/statistics/details')
+      ? Response.json({ kind: 'ips', ips: [], total: 0, ranges: [], rangeTotal: 0 })
+      : Response.json({ ...data, filters: { ...data.filters, [key]: value }, botDetection: {
+        rejected: { alerts: 20, uniqueIPs: 2, remediatedIPsAnyScenario: 1, previous: null },
+        flagged: { alerts: 0, uniqueIPs: 0, remediatedIPsAnyScenario: 0, previous: null },
+        // The too-many ban was raised outside the filter, so it is not counted.
+        bans: { remediations: 0, remediatedIPs: 0, previous: null },
+      } } satisfies StatisticsResponse));
+    mount(<Statistics />, `/statistics?from=2026-10-09&to=2026-11-07&${new URLSearchParams({ [key]: value })}`);
+    const findings = (await screen.findByRole('heading', { name: 'Findings' })).closest('.rounded-xl') as HTMLElement;
+    expect(await within(findings).findByText(/Bot detection rejected 20 challenge submissions from 2 IPs; another scenario remediated 1 of these IPs/))
+      .toBeInTheDocument();
+    expect(within(findings).queryByText(/banned no IP/)).not.toBeInTheDocument();
+  });
+
+  test('shows no bot-detection card without bot-detection activity', async () => {
+    vi.mocked(sessionFetch).mockImplementation(async () => Response.json(payload()));
+    mount();
+    await screen.findByRole('heading', { name: 'Findings' });
+    expect(screen.queryByRole('heading', { name: 'Bot detection' })).not.toBeInTheDocument();
   });
 
   test('places the scenario button beside bulk actions in an expanded finding', async () => {

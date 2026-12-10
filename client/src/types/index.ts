@@ -40,6 +40,8 @@ export type {
   DashboardWorldMapDatum,
   CrowdsecMetricsApiEntity,
   CrowdsecMetricsAppsecEngine,
+  CrowdsecMetricsAppsecChallenge,
+  CrowdsecMetricsAppsecChallengeReason,
   CrowdsecMetricsLapiRoute,
   CrowdsecMetricsBouncerMode,
   CrowdsecMetricsParserNode,

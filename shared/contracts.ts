@@ -807,6 +807,38 @@ export interface CrowdsecMetricsAppsecEngine {
   blockRate: number | null;
 }
 
+/** Outcome a bot-detection reason belongs to, as CrowdSec labels it. */
+export type CrowdsecMetricsAppsecChallengeReasonKind = 'granted' | 'exempt' | 'protocol' | 'submission' | 'cookie';
+
+export interface CrowdsecMetricsAppsecChallengeReason {
+  kind: CrowdsecMetricsAppsecChallengeReasonKind;
+  reason: string;
+  count: number;
+}
+
+/** AppSec bot-detection (challenge) counters of one engine and source. */
+export interface CrowdsecMetricsAppsecChallenge {
+  source_id?: string;
+  engine: string;
+  source: string;
+  /** Challenge pages served. */
+  requested: number;
+  submitted: number;
+  /** Cookies issued for a valid submission. */
+  solved: number;
+  /** Cookies issued by a GrantChallengeCookie hook. */
+  granted: number;
+  exempt: number;
+  /** Submissions that failed the crypto or proof-of-work check. */
+  rejectedProtocol: number;
+  /** Submissions refused by a RejectSubmission hook. */
+  rejectedSubmission: number;
+  /** Incoming challenge cookies that were invalid. */
+  rejectedCookie: number;
+  /** Most frequent reasons first. */
+  reasons: CrowdsecMetricsAppsecChallengeReason[];
+}
+
 export interface CrowdsecMetricsScenario {
   source_id?: string;
   name: string;
@@ -869,6 +901,7 @@ export interface CrowdsecMetricsResponse {
   parserTimings: CrowdsecMetricsTiming[];
   lapiRoutes?: CrowdsecMetricsLapiRoute[];
   appsecEngines?: CrowdsecMetricsAppsecEngine[];
+  appsecChallenges?: CrowdsecMetricsAppsecChallenge[];
 }
 
 export const DEFAULT_MANUAL_DECISION_SCENARIO = 'manual/web-ui';

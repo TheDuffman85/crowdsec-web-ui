@@ -202,6 +202,40 @@ describe('long-term statistics capture and aggregation', () => {
     expect(result.remediationTypes).toEqual([{ label: 'ban', count: 2 }, { label: 'captcha', count: 1 }]);
   });
 
+  it('summarizes bot detection apart from the listed scenarios', () => {
+    const f = fixture(); configureStatisticsCapture(f.source.db, true);
+    f.alert(1);
+    f.consolidate();
+    // Without bot-detection activity there is nothing to summarize.
+    expect(f.query().botDetection).toBeNull();
+
+    const ip = (value: string) => ({ source: { ip: value, cn: 'DE', as_number: '42', as_name: 'Network' } });
+    f.alert(2, { scenario: 'crowdsecurity/rejected-browser-submission', events_count: 1, ...ip('198.51.100.1') });
+    f.alert(3, { scenario: 'crowdsecurity/rejected-browser-submission', events_count: 1, ...ip('198.51.100.1') });
+    f.alert(4, { scenario: 'crowdsecurity/rejected-browser-submission', events_count: 1, ...ip('198.51.100.2') });
+    f.alert(5, { scenario: 'crowdsecurity/suspicious-browser-submission', events_count: 1, ...ip('198.51.100.3') });
+    // A too-many scenario bans one of the rejected IPs.
+    f.alert(6, { scenario: 'crowdsecurity/appsec-bot-challenge-too-many-submissions', events_count: 6, ...ip('198.51.100.1') });
+    f.decision(60, 6, { value: '198.51.100.1' });
+    f.consolidate();
+
+    // Ten busier scenarios fill the listed ten; the summary still covers every bot-detection scenario.
+    for (let index = 0; index < 40; index += 1) f.alert(100 + index, { scenario: `noise-${index % 10}` });
+    f.consolidate();
+    const result = f.query({ limit: 10 });
+    expect(result.scenarios.some((row) => row.label.includes('browser-submission') || row.label.includes('bot-challenge'))).toBe(false);
+    expect(result.botDetection).toEqual({
+      rejected: { alerts: 3, uniqueIPs: 2, remediatedIPsAnyScenario: 1, previous: null },
+      flagged: { alerts: 1, uniqueIPs: 1, remediatedIPsAnyScenario: 0, previous: null },
+      bans: { remediations: 1, remediatedIPs: 1, previous: null },
+    });
+    // Filters apply: a scenario filter keeps only its share.
+    expect(f.query({ scenario: 'crowdsecurity/suspicious-browser-submission' }).botDetection).toMatchObject({
+      rejected: { alerts: 0, uniqueIPs: 0 }, flagged: { alerts: 1, uniqueIPs: 1 }, bans: { remediations: 0 },
+    });
+    expect(f.query({ scenario: 'ssh' }).botDetection).toBeNull();
+  });
+
   it('keeps the location of a top IP from its latest enriched alert when a later manual ban has none', () => {
     const f = fixture(); configureStatisticsCapture(f.source.db, true);
     f.alert(1, { created_at: '2026-01-10T10:00:00.000Z' });

@@ -116,6 +116,51 @@ cs_parsing_time_seconds_sum{source="/var/log/auth.log",type="syslog"} 0.25
       blocked: 7,
       blockRate: 0.07,
     });
+    // Without bot detection CrowdSec exposes no challenge counters.
+    expect(summary.appsecChallenges).toEqual([]);
+  });
+
+  test('summarizes the AppSec bot-detection challenge funnel per engine', () => {
+    const summary = summarizeCrowdsecMetrics(parsePrometheusText(`
+cs_appsec_challenge_requested_total{source="10.0.0.2",appsec_engine="web"} 120
+cs_appsec_challenge_submitted_total{source="10.0.0.2",appsec_engine="web"} 90
+cs_appsec_challenge_accepted_total{source="10.0.0.2",appsec_engine="web",kind="solved",reason=""} 70
+cs_appsec_challenge_accepted_total{source="10.0.0.2",appsec_engine="web",kind="granted",reason="trusted-partner"} 3
+cs_appsec_challenge_rejected_total{source="10.0.0.2",appsec_engine="web",kind="protocol",reason="pow_invalid"} 4
+cs_appsec_challenge_rejected_total{source="10.0.0.2",appsec_engine="web",kind="submission",reason="request score 115"} 15
+cs_appsec_challenge_rejected_total{source="10.0.0.2",appsec_engine="web",kind="submission",reason="webdriver"} 1
+cs_appsec_challenge_rejected_total{source="10.0.0.2",appsec_engine="web",kind="cookie",reason="expired"} 2
+cs_appsec_challenge_rejected_total{source="10.0.0.2",appsec_engine="web",kind="other",reason="ignored"} 9
+cs_appsec_challenge_exempt_total{source="10.0.0.2",appsec_engine="web",reason="static"} 40
+cs_appsec_challenge_requested_total{source="10.0.0.3",appsec_engine="api"} 5
+cs_appsec_challenge_kepoch_generated_total 12
+`));
+
+    expect(summary.appsecChallenges).toEqual([
+      {
+        engine: 'web',
+        source: '10.0.0.2',
+        requested: 120,
+        submitted: 90,
+        solved: 70,
+        granted: 3,
+        exempt: 40,
+        rejectedProtocol: 4,
+        rejectedSubmission: 16,
+        rejectedCookie: 2,
+        reasons: [
+          { kind: 'exempt', reason: 'static', count: 40 },
+          { kind: 'submission', reason: 'request score 115', count: 15 },
+          { kind: 'protocol', reason: 'pow_invalid', count: 4 },
+          { kind: 'granted', reason: 'trusted-partner', count: 3 },
+          { kind: 'cookie', reason: 'expired', count: 2 },
+          { kind: 'submission', reason: 'webdriver', count: 1 },
+        ],
+      },
+      expect.objectContaining({ engine: 'api', source: '10.0.0.3', requested: 5, reasons: [] }),
+    ]);
+    // Challenges are not blocks: the AppSec engine counters stay untouched.
+    expect(summary.totals).toMatchObject({ appsecRequests: 0, appsecBlocked: 0 });
   });
 
   test('separates log processor activity, identifies bouncer mode, and includes scenarios', () => {
