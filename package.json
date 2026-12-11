@@ -40,7 +40,7 @@
     "coverage:check": "node --experimental-strip-types scripts/check-coverage.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint client eslint.config.js vite.config.ts vitest.config.ts vitest.server.config.ts vitest.client.config.ts tsup.config.ts",
-    "verify": "pnpm run test && pnpm run coverage && pnpm run typecheck && pnpm run lint && pnpm run build"
+    "verify": "pnpm run coverage && pnpm run typecheck && pnpm run lint && pnpm run build"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",

@@ -34,19 +34,7 @@ jobs:
           ref: dev
           fetch-depth: 0
 
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 24.24.0
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Verify project
-        run: pnpm run verify
+      # Checks, tests and the build run inside the Docker build (build stage).
 
       - name: Calculate dev version
         id: version
@@ -96,6 +84,11 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # The weekly build ignores the cache to pick up OS package updates
+          # and the current GeoNames and DB-IP data.
+          no-cache: ${{ github.event_name == 'schedule' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -106,6 +99,8 @@ jobs:
             VITE_VERSION=${{ steps.version.outputs.build_number }}
             DOCKER_IMAGE_REF=${{ github.repository }}
 
+      # The rootless and load-test images share every layer but their last
+      # stages with the regular image, which the builder has just built.
       - name: Build and push rootless Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:

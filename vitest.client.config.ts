@@ -12,6 +12,9 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // In CI (and the Docker build) only failing tests print their console output, so their
+    // report is not lost in the log of the passing ones.
+    silent: process.env.CI ? 'passed-only' : false,
     globals: true,
     include: ['client/src/**/*.test.ts', 'client/src/**/*.test.tsx'],
     setupFiles: ['./client/src/test/setup.ts'],

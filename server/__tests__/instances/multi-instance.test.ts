@@ -541,7 +541,8 @@ describe('multi-instance API', () => {
       }]);
       await vi.waitFor(() => expect(controller.getSyncStatus().state).toBe('complete'), { timeout: 5_000 });
       expect(primary.fetchAlerts).not.toHaveBeenCalled();
-      expect(database.getMeta('sync_watermark:secondary')?.value).toBeTruthy();
+      // The status turns complete just before the watermark is written.
+      await vi.waitFor(() => expect(database.getMeta('sync_watermark:secondary')?.value).toBeTruthy(), { timeout: 5_000 });
       expect(database.db.prepare('SELECT instance_id FROM alerts ORDER BY instance_id').all()).toEqual([
         { instance_id: 'primary' },
         { instance_id: 'secondary' },
