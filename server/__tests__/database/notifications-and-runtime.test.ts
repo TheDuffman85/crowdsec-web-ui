@@ -247,6 +247,20 @@ describe('CrowdsecDatabase notifications and runtime', () => {
     expect(entrypoint).not.toMatch(/rm -f .*\.db-(wal|shm)/);
   });
 
+  test('Docker image runs as non-root without changing ownership at startup', () => {
+    const dockerfile = readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
+    const entrypoint = readFileSync(path.resolve(process.cwd(), 'docker-entrypoint.sh'), 'utf8');
+    const loadTestEntrypoint = readFileSync(path.resolve(process.cwd(), 'docker-loadtest-entrypoint.sh'), 'utf8');
+
+    expect(dockerfile).toMatch(/^USER 1000:1000$/m);
+    expect(dockerfile).not.toContain('gosu');
+    for (const script of [entrypoint, loadTestEntrypoint]) {
+      expect(script).not.toContain('gosu');
+      expect(script).not.toMatch(/^\s*chown\b/m);
+    }
+    expect(entrypoint).toContain('is not writable');
+  });
+
   test('load-test Docker image keeps synthetic data away from the regular database', () => {
     const dockerfile = readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
     const entrypoint = readFileSync(path.resolve(process.cwd(), 'docker-loadtest-entrypoint.sh'), 'utf8');
@@ -272,14 +286,8 @@ describe('CrowdsecDatabase notifications and runtime', () => {
     expect(mkdirResult.status).toBe(0);
 
     const nodeStub = path.join(binDir, 'node');
-    const gosuStub = path.join(binDir, 'gosu');
-    const chownStub = path.join(binDir, 'chown');
     writeFileSync(nodeStub, '#!/bin/sh\nexit 0\n', 'utf8');
-    writeFileSync(gosuStub, '#!/bin/sh\nshift\nexec "$@"\n', 'utf8');
-    writeFileSync(chownStub, '#!/bin/sh\nexit 0\n', 'utf8');
     chmodSync(nodeStub, 0o755);
-    chmodSync(gosuStub, 0o755);
-    chmodSync(chownStub, 0o755);
 
     const result = spawnSync(
       '/bin/bash',

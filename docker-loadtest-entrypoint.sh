@@ -32,13 +32,6 @@ set +a
 export LOADTEST_PROFILE
 export LOADTEST_DB_DIR
 
-if [ "$UID" == "0" ]; then
-    mkdir -p "$LOADTEST_DB_DIR"
-    chown -R node:node "$LOADTEST_DB_DIR"
-    gosu node node dist/server/seed-load-test-data.js
-    exec gosu node "$@"
-fi
-
 mkdir -p "$LOADTEST_DB_DIR"
 node dist/server/seed-load-test-data.js
 exec "$@"

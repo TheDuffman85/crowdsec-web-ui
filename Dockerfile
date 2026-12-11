@@ -91,9 +91,9 @@ RUN pnpm exec vite build \
 FROM node-base AS runner
 
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
-        /opt/yarn-v* \
+    /opt/yarn-v* \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-        /usr/local/bin/yarn /usr/local/bin/yarnpkg
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 WORKDIR /app
 
@@ -116,11 +116,6 @@ ENV NODE_ENV=production
 # The server records the port it listens on here for the health check
 ENV HEALTHCHECK_PORT_FILE=/tmp/crowdsec-web-ui.port
 
-# Install gosu (for entrypoint); security updates are applied in node-base
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
-    && rm -rf /var/lib/apt/lists/*
-
 # Copy backend dependencies from builder
 COPY --from=builder /app/node_modules ./node_modules
 
@@ -133,21 +128,22 @@ COPY --from=builder /app/ipgeo ./ipgeo
 COPY package.json ./
 COPY pnpm-workspace.yaml ./
 COPY scripts ./scripts
-COPY docker-entrypoint.sh /usr/local/bin/
-
-# Set permissions
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/
 
 # Pre-create data directory with correct ownership
 # This ensures Docker named volumes inherit the right permissions
 RUN mkdir -p /app/data && chown node:node /app/data
+
+# Run as the unprivileged 'node' user (1000:1000). Ownership of
+# mounted data directories is left to the platform (host chown, fsGroup).
+USER 1000:1000
 
 # Expose port
 EXPOSE 3000
 
 # Health check against the port the server actually listens on
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "/app/dist/server/healthcheck.js"]
+    CMD ["node", "/app/dist/server/healthcheck.js"]
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "dist/server/index.js"]
@@ -163,8 +159,7 @@ FROM runner AS loadtest
 ENV LOADTEST_DB_DIR="/tmp/crowdsec-web-ui-load-test" \
     LOADTEST_PROFILE="default"
 
-COPY docker-loadtest-entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/docker-loadtest-entrypoint.sh
+COPY --chmod=755 docker-loadtest-entrypoint.sh /usr/local/bin/
 
 ENTRYPOINT ["docker-loadtest-entrypoint.sh"]
 CMD ["node", "dist/server/load-test-server.js"]

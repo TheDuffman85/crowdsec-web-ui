@@ -126,7 +126,10 @@ services:
 
 A ready-to-use [`docker-compose.yml`](docker-compose.yml) is included. Add the generated password, make sure the Web UI can reach CrowdSec on the same Docker network, then start it.
 
+The container runs as the unprivileged user `1000:1000` and does not change file ownership at startup. Create the bind-mounted data directory and give it to that user before the first start; otherwise Docker creates it as root and the container exits with `/app/data is not writable`. Named volumes need no preparation.
+
 ```bash
+mkdir -p ./data && sudo chown 1000:1000 ./data
 docker compose up -d
 ```
 
@@ -136,7 +139,7 @@ Open `http://localhost:3000` and create the initial administrator account.
 
 ```bash
 docker pull ghcr.io/theduffman85/crowdsec-web-ui:latest
-mkdir -p data
+mkdir -p data && sudo chown 1000:1000 data
 docker run -d \
   --name crowdsec_web_ui \
   -p 3000:3000 \
@@ -1094,6 +1097,26 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 
 A [Helm chart for CrowdSec Web UI](https://github.com/zekker6/helm-charts/tree/main/charts/apps/crowdsec-web-ui) is maintained by zekker6.
 
+The image runs as UID/GID `1000` by default, needs no added capabilities, and meets the Pod Security Standards **restricted** profile. Let Kubernetes set volume ownership with `fsGroup`:
+
+```yaml
+spec:
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: crowdsec-web-ui
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
 ## Persistence and Alert History
 
 Application state, cached alert details, and optional historical statistics use separate SQLite files:
@@ -1111,7 +1134,9 @@ volumes:
   - ./data:/app/data
 ```
 
-To keep the cache on fast node-local storage while `state.db` and `config.yaml` stay on backed-up or network storage, set `storage.cacheDir` to a separate mount. The container only fixes ownership of `/app/data`, so a cache mount elsewhere must be writable by the container user. `state.db` uses a rollback journal and is written rarely, so it works on network filesystems that do not support WAL.
+To keep the cache on fast node-local storage while `state.db` and `config.yaml` stay on backed-up or network storage, set `storage.cacheDir` to a separate mount. Like `/app/data`, a cache mount elsewhere must be writable by the container user (`1000:1000` by default). `state.db` uses a rollback journal and is written rarely, so it works on network filesystems that do not support WAL.
+
+Earlier images started as root and changed the ownership of `/app/data` on every start. Current images run as `1000:1000` from the start, so a bind-mounted directory that is still owned by root needs a one-time `sudo chown -R 1000:1000 ./data` after upgrading. The container explains this when it cannot write to the directory.
 
 Upgrading from a version that used a single `crowdsec.db` copies its durable data into `state.db` on the first start and then deletes `crowdsec.db`. Cached alerts and decisions are not copied; the first start runs a full synchronization of `crowdsec.sync.lookback`. Back up the data directory before upgrading. Older versions cannot read the new files.
 
