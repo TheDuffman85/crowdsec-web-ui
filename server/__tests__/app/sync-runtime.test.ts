@@ -211,6 +211,65 @@ describe('createApp synchronization runtime', () => {
     }
   });
 
+  test('backs off bootstrap retries up to a cap and starts over after a complete bootstrap', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // No jitter, so every delay is the exact backoff step.
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    let lapiDown = true;
+    const { controller, database } = createController({
+      env: {
+        CROWDSEC_REFRESH_INTERVAL: '0',
+        CROWDSEC_HEARTBEAT_INTERVAL: '0',
+        CROWDSEC_BOOTSTRAP_RETRY_DELAY: '5m',
+      },
+      fetchResolver: (url) => (lapiDown ? Response.json({ message: 'unavailable' }, { status: 503 }) : undefined),
+    });
+    const realSetTimeout = globalThis.setTimeout;
+    const scheduledDelays = () => logSpy.mock.calls
+      .map((call) => /^Next bootstrap attempt scheduled in (\S+):/.exec(String(call[0]))?.[1])
+      .filter((delay): delay is string => delay !== undefined);
+    const settle = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await new Promise((resolve) => realSetTimeout(resolve, 5));
+    };
+    vi.useFakeTimers();
+
+    try {
+      controller.startBackgroundTasks();
+      await settle(0);
+      expect(scheduledDelays()).toEqual(['5m']);
+      await settle(5 * 60_000);
+      await settle(10 * 60_000);
+      await settle(15 * 60_000);
+      expect(scheduledDelays()).toEqual(['5m', '10m', '15m', '15m']);
+
+      lapiDown = false;
+      const recovered = () => logSpy.mock.calls.some((call) => String(call[0]).includes('Bootstrap recovery completed successfully'));
+      for (let attempt = 0; attempt < 100 && !recovered(); attempt += 1) {
+        await settle(attempt === 0 ? 15 * 60_000 : 100);
+      }
+      expect(recovered()).toBe(true);
+      expect(controller.getSyncStatus().state).toBe('complete');
+
+      lapiDown = true;
+      const cacheCleared = controller.fetch(new Request('http://localhost/crowdsec/api/cache/clear', { method: 'POST' }));
+      for (let attempt = 0; attempt < 200 && scheduledDelays().length < 5; attempt += 1) await settle(1_000);
+      await cacheCleared;
+      expect(scheduledDelays()).toEqual(['5m', '10m', '15m', '15m', '5m']);
+    } finally {
+      controller.stopBackgroundTasks();
+      vi.useRealTimers();
+      randomSpy.mockRestore();
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('does not start a refresh after cache data is visible while bootstrap is still finalizing', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     let releaseDashboard!: () => void;

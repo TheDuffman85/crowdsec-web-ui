@@ -119,6 +119,11 @@ const RETENTION_CLEANUP_MIN_BATCH_SIZE = 1_000;
 const RETENTION_CLEANUP_MAX_BATCH_SIZE = 100_000;
 const RETENTION_CLEANUP_TARGET_BATCH_MS = 3_000;
 const RETENTION_CLEANUP_TIME_BUDGET_MS = 60_000;
+// Bootstrap retries double their delay after each failed attempt, up to this
+// cap (or the configured delay when it is longer), and shorten each delay by
+// up to BOOTSTRAP_RETRY_JITTER_RATIO so retries of several replicas spread out.
+const BOOTSTRAP_RETRY_MAX_DELAY_MS = 15 * 60 * 1_000;
+const BOOTSTRAP_RETRY_JITTER_RATIO = 0.2;
 
 type CleanupResult = { alerts: number; decisions: number; succeeded: boolean };
 
@@ -147,6 +152,8 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
   let heartbeatGeneration = 0;
   const instanceHeartbeats = new Map<string, InstanceHeartbeatRuntime>();
   let retentionCleanupBatchSize = RETENTION_CLEANUP_MIN_BATCH_SIZE;
+  // Retries scheduled since the last complete bootstrap; sets the backoff.
+  let bootstrapRetryAttempts = 0;
   let notificationEvaluation: Promise<void> | null = null;
   let notificationEvaluationRerunRequested = false;
   let latestNotificationEvaluationSource = '';
@@ -1679,6 +1686,11 @@ interface InitializeCacheOptions {
   showOverlay?: boolean;
   // Re-import the whole lookback even when a valid sync watermark exists.
   forceFull?: boolean;
+  // Multi-instance only: synchronize just these instances and keep the cache
+  // state of the others. A bootstrap retry uses it for the instances whose
+  // history is incomplete, so a healthy instance is not re-synchronized (and
+  // the shared search index not rebuilt) on every attempt.
+  instanceIds?: string[];
 }
 
 // Overlap with the previous sync, matching the delta refresh overlap.
@@ -1902,7 +1914,18 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
     const freshBulkImport = database.countAlerts() === 0 && database.countDecisions() === 0;
     let deferredIndexes = false;
     let indexesRebuilt = false;
-    const runtimes = config.instances.map((instance) => getInstanceSyncRuntime(instance.id));
+    const requestedInstanceIds = options.instanceIds ? new Set(options.instanceIds) : null;
+    const instances = requestedInstanceIds
+      ? config.instances.filter((instance) => requestedInstanceIds.has(instance.id))
+      : config.instances;
+    // Instances left out keep their history and status; the cache stays usable
+    // through them even if every retried instance fails again.
+    const retryingSubset = instances.length < config.instances.length;
+    const initializedBefore = cache.isInitialized;
+    const runtimes = instances.map((instance) => getInstanceSyncRuntime(instance.id));
+    if (retryingSubset) {
+      console.log(`Retrying historical sync for ${runtimes.map((runtime) => runtime.instanceName).join(', ')}...`);
+    }
     const resolvedAt = Date.now();
     const resumePoints = runtimes.map((runtime) => resolveSyncResumePoint(runtime, options, resolvedAt));
     const deferSearchIndexes = runtimes.some((runtime, index) => (
@@ -1970,12 +1993,19 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
       await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
 
       const anyUsable = summaries.some((summary) => summary.state !== 'failed');
-      cache.isInitialized = anyUsable;
+      cache.isInitialized = anyUsable || (retryingSubset && initializedBefore);
       cache.isComplete = summaries.every((summary) => summary.state === 'complete');
       const successfulThrough = summaries
         .filter((summary) => summary.state !== 'failed')
-        .map((summary) => summary.syncedThrough)
-        .sort();
+        .map((summary) => summary.syncedThrough);
+      if (retryingSubset) {
+        for (const instance of config.instances) {
+          if (requestedInstanceIds?.has(instance.id)) continue;
+          const lastUpdate = instanceLastUpdates.get(instance.id);
+          if (lastUpdate) successfulThrough.push(lastUpdate);
+        }
+      }
+      successfulThrough.sort();
       cache.lastUpdate = successfulThrough[0] || null;
       for (let index = 0; index < runtimes.length; index += 1) {
         const runtime = runtimes[index];
@@ -2048,11 +2078,13 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
     dependencies.state.cacheRefreshCompletedAt = completedAt;
       publishCacheUpdate(completedAt, runtimes.map((runtime) => runtime.instanceId));
 
+      // Equivalent to "every instance failed" for a full sync; a retried subset
+      // that fails again leaves a cache that is still usable, so partial.
       const state = summaries.every((summary) => summary.state === 'complete')
         ? 'complete'
-        : summaries.every((summary) => summary.state === 'failed')
-          ? 'failed'
-          : 'partial';
+        : cache.isInitialized
+          ? 'partial'
+          : 'failed';
       const result: SyncHistorySummary = {
         historicalAlerts: summaries.reduce((total, summary) => total + summary.historicalAlerts, 0),
         historicalDecisions: summaries.reduce((total, summary) => total + summary.historicalDecisions, 0),
@@ -2067,7 +2099,7 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
       console.log(`All instance histories finalized in ${formatElapsedTime(Date.now() - startedAt)}.`);
       return result;
     } catch (error: any) {
-      cache.isInitialized = false;
+      cache.isInitialized = retryingSubset && initializedBefore;
       cache.isComplete = false;
       const completedAt = new Date().toISOString();
       for (const runtime of runtimes) {
@@ -2441,6 +2473,15 @@ function finalizeBootstrapRecovery(): void {
   }
 }
 
+function getBootstrapRetryDelayMs(attempt: number): number {
+  const baseMs = config.bootstrapRetryDelayMs;
+  const maxMs = Math.max(baseMs, BOOTSTRAP_RETRY_MAX_DELAY_MS);
+  const backoffMs = Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 30));
+  const delayMs = backoffMs * (1 - BOOTSTRAP_RETRY_JITTER_RATIO * Math.random());
+  // Whole seconds keep the log readable; sub-second delays are left as set.
+  return backoffMs >= 1_000 ? Math.max(1_000, Math.round(delayMs / 1_000) * 1_000) : Math.round(delayMs);
+}
+
 function scheduleBootstrapRetry(reason = 'retry requested', options: { allowInitialized?: boolean } = {}): void {
   if (
     state.stopped ||
@@ -2452,11 +2493,24 @@ function scheduleBootstrapRetry(reason = 'retry requested', options: { allowInit
     return;
   }
 
-  console.log(`Next bootstrap attempt scheduled in ${getIntervalName(config.bootstrapRetryDelayMs)}: ${reason}.`);
+  const delayMs = getBootstrapRetryDelayMs(bootstrapRetryAttempts);
+  bootstrapRetryAttempts += 1;
+  console.log(`Next bootstrap attempt scheduled in ${getIntervalName(delayMs)}: ${reason}.`);
   state.bootstrapRetryTimeout = setTimeout(() => {
     state.bootstrapRetryTimeout = null;
     void ensureBootstrapReady('bootstrap retry');
-  }, config.bootstrapRetryDelayMs);
+  }, delayMs);
+}
+
+// Instances whose historical sync has not completed since the cache was
+// loaded. Only these need a bootstrap retry; the others are kept current by
+// the regular refresh.
+function getIncompleteHistoryInstanceIds(): string[] | undefined {
+  if (config.instances.length < 2) return undefined;
+  const incomplete = config.instances
+    .filter((instance) => !syncWatermarkEligible.has(instance.id))
+    .map((instance) => instance.id);
+  return incomplete.length > 0 && incomplete.length < config.instances.length ? incomplete : undefined;
 }
 
 async function prepareReadCache(source: string): Promise<void> {
@@ -2493,6 +2547,8 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
   if (cache.isInitialized && !shouldRetryIncompleteCache) {
     if (!cache.isComplete) {
       scheduleBootstrapRetry(`cache is partially initialized during ${source}`, { allowInitialized: true });
+    } else {
+      bootstrapRetryAttempts = 0;
     }
     finalizeBootstrapRecovery();
     return true;
@@ -2524,14 +2580,19 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
     await processPendingAlertDeletions(`before historical sync: ${source}`);
     if (state.stopped) return false;
 
-    const syncSummary = await initializeCache();
+    const syncSummary = await initializeCache(shouldRetryIncompleteCache
+      ? { instanceIds: getIncompleteHistoryInstanceIds() }
+      : {});
     if (syncSummary?.state === 'complete') {
+      bootstrapRetryAttempts = 0;
       finalizeBootstrapRecovery();
       console.log(`Bootstrap recovery completed successfully (${source}).`);
       return true;
     }
 
-    if (syncSummary?.state === 'partial') {
+    // A retry of some instances can fail while the others keep the cache
+    // usable; keep retrying those in the background.
+    if (syncSummary?.state === 'partial' || (cache.isInitialized && !cache.isComplete)) {
       finalizeBootstrapRecovery();
       console.warn(`Bootstrap recovery completed partially (${source}); retrying incomplete windows in the background.`);
       scheduleBootstrapRetry(`partial cache initialization during ${source}`, { allowInitialized: true });

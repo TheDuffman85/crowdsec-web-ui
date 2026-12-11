@@ -449,6 +449,10 @@ export class CrowdsecDatabase {
   public readonly wasFresh: boolean;
   public readonly searchIndexAvailable: boolean;
   private searchIndexUpdatesDeferred = false;
+  // Whether the search index lost rows during the current deferral, either
+  // because it was cleared or because a write skipped it. When neither
+  // happened, ending the deferral needs no rebuild.
+  private deferredSearchIndexStale = false;
   private dashboardChangeTrackingDeferred = false;
   private decisionDuplicateFlagsDirty = true;
   private decisionDuplicateFlagsInitialized = false;
@@ -1132,6 +1136,7 @@ export class CrowdsecDatabase {
   }
 
   beginDeferredSearchIndexUpdates(dropSecondaryIndexes = true, clearSearchIndexes = true): void {
+    if (!this.searchIndexUpdatesDeferred) this.deferredSearchIndexStale = false;
     this.searchIndexUpdatesDeferred = true;
     if (dropSecondaryIndexes) {
       const deferDashboardChanges = this.db.transaction(() => {
@@ -1155,7 +1160,10 @@ export class CrowdsecDatabase {
       deferDashboardChanges();
       this.dashboardChangeTrackingDeferred = true;
     }
-    if (this.searchIndexAvailable && clearSearchIndexes) this.clearSearchIndexes();
+    if (this.searchIndexAvailable && clearSearchIndexes) {
+      this.clearSearchIndexes();
+      this.deferredSearchIndexStale = true;
+    }
     if (dropSecondaryIndexes) {
       for (const indexName of SYNC_SECONDARY_INDEX_NAMES) {
         this.db.exec(`DROP INDEX IF EXISTS ${indexName}`);
@@ -1169,13 +1177,18 @@ export class CrowdsecDatabase {
         this.rebuildScopedSearchIndexes(scope);
       } else {
         this.db.exec(CREATE_SYNC_SECONDARY_INDEXES_SQL);
-        if (this.searchIndexAvailable) {
+        // A deferral that neither cleared the index nor skipped a write left
+        // it complete. Rebuilding it anyway rewrites the whole index, which a
+        // repeated bootstrap retry would do on every attempt.
+        const indexStillComplete = this.searchIndexUpdatesDeferred && !this.deferredSearchIndexStale;
+        if (this.searchIndexAvailable && !indexStillComplete) {
           this.clearSearchIndexes();
           backfillSearchIndexes(this.db);
         }
       }
     } finally {
       this.searchIndexUpdatesDeferred = false;
+      this.deferredSearchIndexStale = false;
       if (this.dashboardChangeTrackingDeferred) {
         const publishDashboardChanges = this.db.transaction(() => {
           this.db.prepare(`
@@ -1311,6 +1324,7 @@ export class CrowdsecDatabase {
       await backfillSearchIndexesCooperative(this.db, yieldControl, batchSize);
     } finally {
       this.searchIndexUpdatesDeferred = false;
+      this.deferredSearchIndexStale = false;
     }
   }
 
@@ -1615,14 +1629,14 @@ export class CrowdsecDatabase {
         const ids = (
           this.db.prepare('SELECT id FROM decisions WHERE stop_at < ? LIMIT ?').all(threshold, limit) as IdRow[]
         ).map((row) => String(row.id));
-        if (!this.searchIndexUpdatesDeferred) this.deleteDecisionSearchIndexes(ids);
+        if (ids.length > 0 && !this.skipDeferredSearchIndexWrite()) this.deleteDecisionSearchIndexes(ids);
         return runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE id IN', ids);
       });
       return deleteBatch(cutoff);
     }
 
     const cleanup = this.db.transaction((threshold: string) => {
-      if (!this.searchIndexUpdatesDeferred && this.searchIndexAvailable) {
+      if (this.searchIndexAvailable && !this.skipDeferredSearchIndexWrite()) {
         this.db.prepare(`
           DELETE FROM decisions_fts
           WHERE rowid IN (
@@ -2942,8 +2956,16 @@ export class CrowdsecDatabase {
     this.runSearchIndexStatement('DELETE FROM decision_fts_rows');
   }
 
+  // Returns true when search-index maintenance is deferred, and records that
+  // the index no longer matches the tables until it is rebuilt.
+  private skipDeferredSearchIndexWrite(): boolean {
+    if (!this.searchIndexUpdatesDeferred) return false;
+    this.deferredSearchIndexStale = true;
+    return true;
+  }
+
   private upsertAlertSearchIndex(id: string | number, searchText: string): void {
-    if (this.searchIndexUpdatesDeferred) return;
+    if (this.skipDeferredSearchIndexWrite()) return;
     if (!this.searchIndexAvailable || !this.deleteAlertSearchIndexStatement || !this.insertAlertSearchIndexStatement) return;
     const numericId = Number(id);
     if (!Number.isSafeInteger(numericId) || numericId === 0) return;
@@ -2956,7 +2978,7 @@ export class CrowdsecDatabase {
   }
 
   private upsertDecisionSearchIndex(id: string | number, searchText: string): void {
-    if (this.searchIndexUpdatesDeferred) return;
+    if (this.skipDeferredSearchIndexWrite()) return;
     if (!this.searchIndexAvailable || !this.deleteDecisionSearchIndexStatement || !this.insertDecisionSearchIndexStatement) return;
     try {
       this.deleteDecisionSearchIndex(id);
@@ -2974,7 +2996,7 @@ export class CrowdsecDatabase {
   }
 
   private deleteAlertSearchIndex(id: string | number): void {
-    if (this.searchIndexUpdatesDeferred) return;
+    if (this.skipDeferredSearchIndexWrite()) return;
     if (!this.searchIndexAvailable || !this.deleteAlertSearchIndexStatement) return;
     try {
       this.deleteAlertSearchIndexStatement.run(String(id));
@@ -2984,8 +3006,8 @@ export class CrowdsecDatabase {
   }
 
   private deleteAlertSearchIndexes(ids: string[]): void {
-    if (this.searchIndexUpdatesDeferred) return;
     if (!this.searchIndexAvailable || ids.length === 0) return;
+    if (this.skipDeferredSearchIndexWrite()) return;
     runChunkedIdMutation(this.db, 'DELETE FROM alerts_fts WHERE rowid IN', ids);
   }
 
@@ -3018,8 +3040,8 @@ export class CrowdsecDatabase {
   }
 
   private deleteDecisionSearchIndexesByAlertIds(alertIds: string[]): void {
-    if (this.searchIndexUpdatesDeferred) return;
     if (!this.searchIndexAvailable || alertIds.length === 0) return;
+    if (this.skipDeferredSearchIndexWrite()) return;
     const decisionIds: string[] = [];
     const chunkSize = 900;
     for (let offset = 0; offset < alertIds.length; offset += chunkSize) {
