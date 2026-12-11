@@ -84,6 +84,8 @@ RUN pnpm exec vite build \
 # ==========================================
 # Stage 2: Shared runner
 # ==========================================
+# Common to the regular and the rootless image. It has no USER and no gosu;
+# the stages below add one or the other.
 # The app runs with plain node, so the runner starts from node-base instead of
 # node-pnpm, and the package managers bundled with the node image (npm, npx,
 # corepack, yarn) are removed. Their vendored dependencies (tar, glob,
@@ -115,11 +117,6 @@ ENV DOCKER_IMAGE_REF=$DOCKER_IMAGE_REF
 ENV NODE_ENV=production
 # The server records the port it listens on here for the health check
 ENV HEALTHCHECK_PORT_FILE=/tmp/crowdsec-web-ui.port
-
-# Install gosu (for entrypoint); security updates are applied in node-base
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
-    && rm -rf /var/lib/apt/lists/*
 
 # Copy backend dependencies from builder
 COPY --from=builder /app/node_modules ./node_modules
@@ -154,9 +151,39 @@ CMD ["node", "dist/server/index.js"]
 
 
 # ==========================================
-# Stage 3: Load-test runner
+# Stage 3: Rootless image (tags *-rootless)
 # ==========================================
-FROM runner AS loadtest
+# Starts as the unprivileged 'node' user (1000:1000) and never changes file
+# ownership, so it needs no capabilities and meets the Kubernetes Pod Security
+# Standards "restricted" profile. Mounted data directories must already be
+# writable by the container user (host chown, or fsGroup on Kubernetes).
+# /app/data is group 0 writable so platforms that assign a random UID with
+# GID 0 (OpenShift) can use the image's directory for named volumes.
+FROM runner AS rootless
+
+ENV IMAGE_VARIANT=rootless
+
+RUN chgrp 0 /app/data && chmod g+rwX /app/data
+
+USER 1000:1000
+
+
+# ==========================================
+# Stage 4: Root-start runner
+# ==========================================
+# Starts as root so the entrypoint can give /app/data to 'node' before it
+# drops privileges with gosu. Security updates are applied in node-base.
+FROM runner AS runner-root
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
+
+
+# ==========================================
+# Stage 5: Load-test runner
+# ==========================================
+FROM runner-root AS loadtest
 
 # Keep synthetic data away from /app/data so this image can replace the regular
 # image in an existing deployment without touching its mounted database.
@@ -171,4 +198,4 @@ CMD ["node", "dist/server/load-test-server.js"]
 
 
 # Keep the regular image as the default target for plain `docker build` calls.
-FROM runner AS production
+FROM runner-root AS production

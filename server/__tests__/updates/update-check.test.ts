@@ -80,6 +80,39 @@ describe('update checker', () => {
     });
   });
 
+  test('reports the variant tag for rootless images', async () => {
+    const release = createUpdateChecker({
+      dockerImageRef: 'owner/repo',
+      imageVariant: 'rootless',
+      branch: 'main',
+      commitHash: 'abc123',
+      version: '1.0.0',
+      enabled: true,
+      fetchImpl: async () => Response.json({ tag_name: 'v1.1.0', html_url: 'https://example.com/release' }),
+    });
+    await expect(release()).resolves.toMatchObject({ update_available: true, tag: 'latest-rootless' });
+
+    const dev = createUpdateChecker({
+      dockerImageRef: 'owner/repo',
+      imageVariant: 'rootless',
+      branch: 'dev',
+      commitHash: 'abc123',
+      version: '202401010000',
+      enabled: true,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.startsWith('https://ghcr.io/token')) return Response.json({ token: 'token' });
+        return Response.json({ tags: ['dev-rootless', 'dev-202401010000', 'dev-202501010000'] });
+      },
+    });
+    await expect(dev()).resolves.toEqual({
+      update_available: true,
+      local_version: '202401010000',
+      remote_version: '202501010000',
+      tag: 'dev-rootless',
+    });
+  });
+
   test('does not report a release update when local version is equal or newer', async () => {
     let remoteVersion = 'v2026.5.2';
     const check = createUpdateChecker({

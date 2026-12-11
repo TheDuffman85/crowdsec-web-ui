@@ -469,6 +469,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   const checkForUpdates = options.updateChecker || createUpdateChecker({
     dockerImageRef: config.dockerImageRef,
+    imageVariant: config.imageVariant,
     branch: config.branch,
     commitHash: config.commitHash,
     version: config.version,

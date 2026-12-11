@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { describe, expect, test } from 'vitest';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { tmpdir } from 'os';
@@ -247,13 +247,85 @@ describe('CrowdsecDatabase notifications and runtime', () => {
     expect(entrypoint).not.toMatch(/rm -f .*\.db-(wal|shm)/);
   });
 
+  test('Docker image has a rootless variant without gosu and keeps the regular image as default', () => {
+    const dockerfile = readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
+    const entrypoint = readFileSync(path.resolve(process.cwd(), 'docker-entrypoint.sh'), 'utf8');
+    const stages = new Map(
+      dockerfile.split(/^(?=FROM )/m)
+        .filter((chunk) => chunk.startsWith('FROM '))
+        .map((chunk) => [
+          chunk.match(/^FROM \S+ AS (\S+)/)?.[1] ?? '',
+          chunk.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n'),
+        ]),
+    );
+    const stageNames = [...stages.keys()];
+
+    expect(stageNames.at(-1)).toBe('production');
+    expect(stages.get('rootless')).toMatch(/^FROM runner AS rootless/);
+    expect(stages.get('rootless')).toMatch(/^USER 1000:1000$/m);
+    expect(stages.get('rootless')).toContain('ENV IMAGE_VARIANT=rootless');
+    expect(stages.get('runner')).not.toContain('gosu');
+    expect(stages.get('rootless')).not.toContain('gosu');
+    expect(stages.get('runner-root')).toContain('gosu');
+    expect(stages.get('production')).toMatch(/^FROM runner-root AS production/);
+    expect(stages.get('loadtest')).toMatch(/^FROM runner-root AS loadtest/);
+    expect(dockerfile.match(/^USER /gm)).toHaveLength(1);
+
+    expect(entrypoint).toContain('if [ "$UID" == "0" ] && [ "$IMAGE_VARIANT" != "rootless" ]; then');
+    expect(entrypoint).toContain('-exec chown -h node:node {} +');
+    // config.yaml may be mounted read-only; it is only written when overrides are persisted.
+    expect(entrypoint).not.toMatch(/-name 'config\.yaml'/);
+    expect(entrypoint).toMatch(/CONFIG_PERSIST_OVERRIDES[\s\S]*fail_not_writable "\$config_file"/);
+  });
+
+  test.each([
+    { uid: '0', variant: '', expectedStatus: 1 },
+    { uid: '1000', variant: '', expectedStatus: 0 },
+    { uid: '1000', variant: 'rootless', expectedStatus: 0 },
+  ])('entrypoint handles a denied user switch for uid=$uid, variant=$variant', ({ uid, variant, expectedStatus }) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-entrypoint-'));
+    tempDirs.push(dir);
+    const binDir = path.join(dir, 'bin');
+    const dataDir = path.join(dir, 'data');
+    mkdirSync(binDir);
+    mkdirSync(dataDir);
+    const idStub = path.join(binDir, 'id');
+    const gosuStub = path.join(binDir, 'gosu');
+    writeFileSync(idStub, '#!/bin/sh\nprintf "1000\\n"\n');
+    writeFileSync(gosuStub, '#!/bin/sh\necho "failed switching to node: operation not permitted" >&2\nexit 1\n');
+    chmodSync(idStub, 0o755);
+    chmodSync(gosuStub, 0o755);
+    // Simulate each container user without requiring a privileged test runner.
+    const entrypoint = readFileSync(path.resolve(process.cwd(), 'docker-entrypoint.sh'), 'utf8')
+      .replaceAll('$UID', uid)
+      .replaceAll('/app/data', dataDir);
+    const result = spawnSync('/bin/bash', ['-c', entrypoint, 'entrypoint', '/bin/echo', 'app-started'], {
+      encoding: 'utf8',
+      env: { PATH: `${binDir}:/usr/bin:/bin`, IMAGE_VARIANT: variant },
+    });
+
+    expect(result.status).toBe(expectedStatus);
+    if (expectedStatus === 1) {
+      expect(result.stderr).toContain('cannot switch from root to node (1000:1000)');
+      expect(result.stderr).toContain('operation not permitted');
+      expect(result.stderr).toContain('SETUID and SETGID');
+      expect(result.stderr).toContain('cap_drop: [ALL]');
+      expect(result.stderr).toContain('*-rootless');
+      expect(result.stderr).not.toContain('not writable');
+      expect(result.stdout).toBe('');
+    } else {
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toBe('app-started\n');
+    }
+  });
+
   test('load-test Docker image keeps synthetic data away from the regular database', () => {
     const dockerfile = readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
     const entrypoint = readFileSync(path.resolve(process.cwd(), 'docker-loadtest-entrypoint.sh'), 'utf8');
     const loadTestServer = readFileSync(path.resolve(process.cwd(), 'scripts/load-test-server.ts'), 'utf8');
     const loadTestConfig = readFileSync(path.resolve(process.cwd(), 'scripts/load-test-config.ts'), 'utf8');
 
-    expect(dockerfile).toContain('FROM runner AS loadtest');
+    expect(dockerfile).toContain('FROM runner-root AS loadtest');
     expect(dockerfile).toContain('ENV LOADTEST_DB_DIR="/tmp/crowdsec-web-ui-load-test"');
     expect(entrypoint).toContain('export LOADTEST_DB_DIR');
     expect(entrypoint).not.toContain('export DB_DIR=');

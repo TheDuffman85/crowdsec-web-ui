@@ -42,6 +42,7 @@ import {
   type WebhookConfig,
   type WebhookField,
 } from '../lib/notification-config';
+import { formatUpdateTargetVersion } from '../../../shared/update-tag';
 import { useNotificationUnreadCount } from '../contexts/useNotificationUnreadCount';
 import { useDateTime } from '../lib/dateTime';
 import { useRefresh } from '../contexts/useRefresh';
@@ -444,7 +445,7 @@ function localizeNotificationText(
         message: t('server.notifications.applicationUpdate.message', {
           appName,
           currentVersion: localVersion || t('server.notifications.currentVersion'),
-          targetVersion: tag === 'dev' ? `dev-${targetVersion}` : targetVersion,
+          targetVersion: formatUpdateTargetVersion(tag, targetVersion),
         }),
       };
     }

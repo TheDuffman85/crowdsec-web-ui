@@ -166,6 +166,7 @@ describe('config helpers', () => {
       CROWDSEC_BOOTSTRAP_RETRY_DELAY: '1m',
       CROWDSEC_BOOTSTRAP_RETRY_ENABLED: 'false',
       DOCKER_IMAGE_REF: 'Example/Repo',
+      IMAGE_VARIANT: 'Rootless',
       VITE_VERSION: '1.2.3',
       VITE_BRANCH: 'dev',
       VITE_COMMIT_HASH: 'abc123',
@@ -225,6 +226,7 @@ describe('config helpers', () => {
     expect(config.refreshIntervalManaged).toBe(true);
     expect(config.manualRefreshEnabledManaged).toBe(true);
     expect(config.dockerImageRef).toBe('example/repo');
+    expect(config.imageVariant).toBe('rootless');
     expect(config.updateCheckEnabled).toBe(true);
     expect(config.dbDir).toBe('/tmp/app');
     expect(config.geonamesDumpDir).toBe('/tmp/geonames');

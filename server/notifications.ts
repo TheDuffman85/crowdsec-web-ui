@@ -43,6 +43,7 @@ import { getAppName } from './branding';
 import type { DateFormat, TimeFormat } from './config';
 import { formatDateTime } from './utils/date-time';
 import { isUnspecifiedSourceAddress } from '../shared/source';
+import { formatUpdateTargetVersion } from '../shared/update-tag';
 import {
   ALERT_RECORD_COLUMNS,
   DECISION_RECORD_COLUMNS,
@@ -1029,7 +1030,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       return [];
     }
 
-    const targetVersion = status.tag === 'dev' ? `dev-${status.remote_version}` : status.remote_version;
+    const targetVersion = formatUpdateTargetVersion(status.tag, status.remote_version);
     const currentVersion = status.local_version || t('server.notifications.currentVersion');
 
     return [{

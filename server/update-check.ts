@@ -3,6 +3,8 @@ import type { FetchLike } from './lapi';
 
 export interface UpdateCheckOptions {
   dockerImageRef: string;
+  /** Image variant such as 'rootless'; its tags carry the variant as a suffix. */
+  imageVariant?: string;
   branch: string;
   commitHash: string;
   version: string;
@@ -65,7 +67,7 @@ export function createUpdateChecker(options: UpdateCheckOptions) {
           update_available: Boolean(local.version && remoteVersion > local.version),
           local_version: local.version || local.commitHash,
           remote_version: remoteVersion,
-          tag: 'dev',
+          tag: imageTag('dev', options.imageVariant),
         };
       } else {
         const response = await fetchImpl(`https://api.github.com/repos/${owner}/${repo}/releases/latest`, {
@@ -89,7 +91,7 @@ export function createUpdateChecker(options: UpdateCheckOptions) {
           local_version: local.version || null,
           remote_version: remoteVersion,
           release_url: release.html_url,
-          tag: 'latest',
+          tag: imageTag('latest', options.imageVariant),
         };
       }
 
@@ -100,6 +102,10 @@ export function createUpdateChecker(options: UpdateCheckOptions) {
       return { update_available: false, error: 'Update check failed' };
     }
   };
+}
+
+function imageTag(base: string, variant: string | undefined): string {
+  return variant ? `${base}-${variant}` : base;
 }
 
 function normalizeLocalValue(value: string | undefined): string {
