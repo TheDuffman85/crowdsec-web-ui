@@ -3,6 +3,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
+    // In CI (and the Docker build) only failing tests print their console output, so their
+    // report is not lost in the log of the passing ones.
+    silent: process.env.CI ? 'passed-only' : false,
     include: ['server/**/*.test.ts'],
     setupFiles: ['./server/__tests__/setup.ts'],
     // These tests start the whole app, its workers, and real SQLite databases on disk, so a busy

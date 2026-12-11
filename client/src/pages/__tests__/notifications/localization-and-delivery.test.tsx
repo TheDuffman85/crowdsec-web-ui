@@ -122,6 +122,40 @@ describe('Notifications page localization and delivery', () => {
     expect(screen.getByText('CrowdSec 更新')).toBeInTheDocument();
   });
 
+  test('formats dev versions in application update notices for image variants', async () => {
+    vi.mocked(fetchNotificationSettings).mockResolvedValueOnce(buildSettings());
+    vi.mocked(fetchNotificationsPaginated).mockResolvedValueOnce(buildNotificationPage({
+      data: [{
+        id: 'notif-update',
+        rule_id: 'rule-update',
+        rule_name: 'Updates',
+        rule_type: 'application-update',
+        severity: 'info',
+        title: 'Updates: application update available',
+        message: 'An update is available',
+        created_at: '2026-09-24T10:00:00.000Z',
+        read_at: null,
+        metadata: {
+          local_version: '202609240000',
+          remote_version: '202609250000',
+          tag: 'dev-rootless',
+        },
+        deliveries: [],
+      }],
+      selectable_ids: ['notif-update'],
+      unread_count: 1,
+      total: 1,
+    }));
+
+    render(
+      <BrandingContext.Provider value={{ ...DEFAULT_BRANDING, appName: 'Acme SOC', setBranding: vi.fn(), refreshBranding: vi.fn() }}>
+        <Notifications />
+      </BrandingContext.Provider>,
+    );
+
+    expect(await screen.findByText('A newer Acme SOC version is available: 202609240000 -> dev-202609250000.')).toBeInTheDocument();
+  });
+
   test('names the branded application in application update notices and rule help', async () => {
     const user = userEvent.setup();
     vi.mocked(fetchNotificationSettings).mockResolvedValueOnce(buildSettings());

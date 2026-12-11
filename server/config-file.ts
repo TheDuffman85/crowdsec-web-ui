@@ -27,6 +27,7 @@ export const DEFAULT_SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 // remain environment variables and are never treated as application settings.
 const RETAINED_METADATA_ENV = [
   'DOCKER_IMAGE_REF',
+  'IMAGE_VARIANT',
   'VITE_VERSION',
   'VITE_BRANCH',
   'VITE_COMMIT_HASH',

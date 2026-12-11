@@ -561,4 +561,92 @@ describe('CrowdsecDatabase duplicates and indexes', () => {
     db.close();
   });
 
+  describe('ending a search-index deferral', () => {
+    const alert = (id: number, message: string) => ({
+      $id: id,
+      $uuid: `alert-${id}`,
+      $created_at: '2026-01-01T00:00:00.000Z',
+      $scenario: 'crowdsecurity/ssh-bf',
+      $source_ip: '1.2.3.4',
+      $message: message,
+      $raw_data: JSON.stringify({ id, message }),
+    });
+    const totalChanges = (db: CrowdsecDatabase) => (
+      db.db.prepare('SELECT total_changes() AS count').get() as { count: number }
+    ).count;
+    const searchRows = (db: CrowdsecDatabase, term: string) => (
+      db.db.prepare('SELECT COUNT(*) AS count FROM alerts_fts WHERE alerts_fts MATCH ?').get(term) as { count: number }
+    ).count;
+
+    test('skips the full rebuild when no write bypassed the index', () => {
+      const db = createTestDatabase();
+      db.insertAlert(alert(1, 'existing searchable alert'));
+
+      db.beginDeferredSearchIndexUpdates(false, false);
+      // An unchanged upsert writes nothing, so the index stays complete.
+      expect(db.insertAlert(alert(1, 'existing searchable alert'))).toBe(false);
+      const changesBefore = totalChanges(db);
+      db.rebuildSearchIndexes();
+
+      expect(totalChanges(db)).toBe(changesBefore);
+      expect(searchRows(db, 'existing')).toBe(1);
+      // The deferral has ended: later writes are indexed directly again.
+      db.insertAlert(alert(2, 'later searchable alert'));
+      expect(searchRows(db, 'later')).toBe(1);
+      db.close();
+    });
+
+    test('rebuilds the index after a write skipped it', () => {
+      const db = createTestDatabase();
+      db.insertAlert(alert(1, 'existing searchable alert'));
+
+      db.beginDeferredSearchIndexUpdates(false, false);
+      db.insertAlert(alert(2, 'deferred searchable alert'));
+      expect(searchRows(db, 'deferred')).toBe(0);
+      db.rebuildSearchIndexes();
+
+      expect(searchRows(db, 'deferred')).toBe(1);
+      expect(searchRows(db, 'existing')).toBe(1);
+      db.close();
+    });
+
+    test('rebuilds the index after the deferral cleared it', () => {
+      const db = createTestDatabase();
+      db.insertAlert(alert(1, 'existing searchable alert'));
+
+      db.beginDeferredSearchIndexUpdates(false, true);
+      expect(searchRows(db, 'existing')).toBe(0);
+      db.rebuildSearchIndexes();
+
+      expect(searchRows(db, 'existing')).toBe(1);
+      db.close();
+    });
+
+    test('rebuilds the index when a rebuild is requested outside a deferral', () => {
+      const db = createTestDatabase();
+      db.insertAlert(alert(1, 'existing searchable alert'));
+      db.db.exec('DELETE FROM alerts_fts');
+
+      db.rebuildSearchIndexes();
+
+      expect(searchRows(db, 'existing')).toBe(1);
+      db.close();
+    });
+
+    test('does not carry a skipped write over into the next deferral', () => {
+      const db = createTestDatabase();
+      db.beginDeferredSearchIndexUpdates(false, false);
+      db.insertAlert(alert(1, 'deferred searchable alert'));
+      db.rebuildSearchIndexes();
+
+      db.beginDeferredSearchIndexUpdates(false, false);
+      const changesBefore = totalChanges(db);
+      db.rebuildSearchIndexes();
+
+      expect(totalChanges(db)).toBe(changesBefore);
+      expect(searchRows(db, 'deferred')).toBe(1);
+      db.close();
+    });
+  });
+
 });

@@ -465,6 +465,100 @@ describe('multi-instance API', () => {
     }
   });
 
+  test('retries only an unreachable instance, with backoff and without rebuilding the shared search index', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-retry-test-'));
+    tempDirs.push(dir);
+    const config = createRuntimeConfig({
+      DB_DIR: dir,
+      CROWDSEC_USER: 'watcher',
+      CROWDSEC_PASSWORD: 'secret',
+      CROWDSEC_LOOKBACK_PERIOD: '1h',
+      CROWDSEC_REFRESH_INTERVAL: '1h',
+      CROWDSEC_BOOTSTRAP_RETRY_DELAY: '200ms',
+      AUTH_ENABLED: 'false',
+    }, { defaultConfigFile: path.join(dir, 'config.yaml') });
+    const base = config.instances[0];
+    config.instances = [
+      { ...base, id: 'primary', name: 'Primary', lapiUrl: 'http://primary:8080' },
+      { ...base, id: 'secondary', name: 'Secondary', lapiUrl: 'http://secondary:8080' },
+    ];
+    const createdAt = new Date().toISOString();
+    const primary = fakeClient('primary');
+    primary.fetchAlerts.mockResolvedValue([{
+      id: 1, uuid: 'primary-alert', created_at: createdAt, message: 'primaryneedle alert', decisions: [],
+    }]);
+    const secondary = fakeClient('secondary');
+    secondary.fetchAlerts.mockRejectedValue(new Error('connect ECONNREFUSED'));
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const database = new CrowdsecDatabase({ dataDir: dir });
+    const controller = createApp({
+      config,
+      ipGeolocator: createDisabledIpGeolocator(),
+      database,
+      lapiClients: new Map([
+        ['primary', primary as never],
+        ['secondary', secondary as never],
+      ]),
+      startBackgroundTasks: false,
+      updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: createdAt }),
+    });
+    const scheduledDelays = () => logSpy.mock.calls
+      .map((call) => /^Next bootstrap attempt scheduled in (\d+)ms/.exec(String(call[0])))
+      .filter((match): match is RegExpExecArray => match !== null)
+      .map((match) => Number(match[1]));
+    const searchRows = (term: string) => (
+      database.db.prepare('SELECT COUNT(*) AS count FROM alerts_fts WHERE alerts_fts MATCH ?').get(term) as { count: number }
+    ).count;
+
+    try {
+      expect((await controller.fetch(new Request('http://localhost/api/alerts'))).status).toBe(200);
+      expect(controller.getSyncStatus().state).toBe('partial');
+      expect(database.getMeta('sync_watermark')?.value).toBeTruthy();
+      expect(database.getMeta('sync_watermark:secondary')?.value).toBeFalsy();
+      expect(searchRows('primaryneedle')).toBe(1);
+      expect(scheduledDelays()).toHaveLength(1);
+
+      // Only a full rebuild of the shared search index would restore this row.
+      database.db.exec('DELETE FROM alerts_fts');
+      primary.fetchAlerts.mockClear();
+      secondary.fetchAlerts.mockClear();
+
+      await vi.waitFor(() => expect(scheduledDelays()).toHaveLength(2), { timeout: 5_000 });
+      expect(secondary.fetchAlerts).toHaveBeenCalled();
+      expect(primary.fetchAlerts).not.toHaveBeenCalled();
+      expect(searchRows('primaryneedle')).toBe(0);
+      expect(controller.getSyncStatus().state).toBe('partial');
+      const [firstDelay, secondDelay] = scheduledDelays();
+      expect(firstDelay).toBeGreaterThanOrEqual(160);
+      expect(firstDelay).toBeLessThanOrEqual(200);
+      expect(secondDelay).toBeGreaterThanOrEqual(320);
+      expect(secondDelay).toBeLessThanOrEqual(400);
+
+      secondary.fetchAlerts.mockResolvedValue([{
+        id: 1, uuid: 'secondary-alert', created_at: createdAt, message: 'secondaryneedle alert', decisions: [],
+      }]);
+      await vi.waitFor(() => expect(controller.getSyncStatus().state).toBe('complete'), { timeout: 5_000 });
+      expect(primary.fetchAlerts).not.toHaveBeenCalled();
+      // The status turns complete just before the watermark is written.
+      await vi.waitFor(() => expect(database.getMeta('sync_watermark:secondary')?.value).toBeTruthy(), { timeout: 5_000 });
+      expect(database.db.prepare('SELECT instance_id FROM alerts ORDER BY instance_id').all()).toEqual([
+        { instance_id: 'primary' },
+        { instance_id: 'secondary' },
+      ]);
+      // The recovered import wrote rows, so its deferred indexes were rebuilt.
+      expect(searchRows('secondaryneedle')).toBe(1);
+      expect(searchRows('primaryneedle')).toBe(1);
+    } finally {
+      controller.stopBackgroundTasks();
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      database.close();
+    }
+  });
+
   test('a manual full historical refresh synchronizes every configured instance', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-full-refresh-test-'));
     tempDirs.push(dir);

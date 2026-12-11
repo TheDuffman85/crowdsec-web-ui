@@ -222,7 +222,8 @@ CrowdSec Web UI keeps normalized alert and decision history in SQLite.
 - The moving current window shares the normal delta request when due, avoiding a duplicate LAPI call.
 - Normal and idle refresh intervals trigger each target cadence.
 - Timed-out history requests retry with smaller windows down to `crowdsec.sync.alertSyncMinChunk`.
-- Failed bootstrap work retries in the background using `crowdsec.sync.bootstrapRetryDelay`; partially imported caches remain available and are marked partial.
+- Failed bootstrap work retries in the background, starting after `crowdsec.sync.bootstrapRetryDelay` and doubling the delay after each failed attempt up to 15 minutes (with up to 20% jitter); a complete bootstrap resets the backoff. Partially imported caches remain available and are marked partial. With several instances, a retry re-synchronizes only the instances whose history is incomplete; the others stay current through their regular refresh.
+- Ending a deferred search-index import rebuilds the full-text index only if the deferral cleared it or a write skipped it, so a retry that imports nothing does not rewrite the index.
 
 ### Refresh recovery
 

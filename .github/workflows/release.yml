@@ -25,19 +25,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: 24.24.0
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Verify project
-        run: pnpm run verify
+      # Checks, tests and the build run inside the Docker build (build stage).
 
       - name: Calculate version
         id: version
@@ -82,6 +70,15 @@ jobs:
             type=raw,value=latest
             type=raw,value=${{ steps.version.outputs.version }}
 
+      - name: Extract metadata for rootless Docker image
+        id: rootless_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest-rootless
+            type=raw,value=${{ steps.version.outputs.version }}-rootless
+
       - name: Build and push Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
@@ -90,6 +87,23 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VITE_COMMIT_HASH=${{ steps.version.outputs.sha8 }}
+            VITE_BUILD_DATE=${{ steps.version.outputs.date }}
+            VITE_REPO_URL=${{ github.server_url }}/${{ github.repository }}
+            VITE_BRANCH=main
+            VITE_VERSION=${{ steps.version.outputs.version }}
+            DOCKER_IMAGE_REF=${{ github.repository }}
+
+      - name: Build and push rootless Docker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          target: rootless
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.rootless_meta.outputs.tags }}
+          labels: ${{ steps.rootless_meta.outputs.labels }}
           build-args: |
             VITE_COMMIT_HASH=${{ steps.version.outputs.sha8 }}
             VITE_BUILD_DATE=${{ steps.version.outputs.date }}

@@ -150,6 +150,8 @@ docker run -d \
 
 Current images use Node.js and do not have the former Bun/AVX-specific x64 limitation.
 
+For Kubernetes or hardened hosts that do not allow containers to start as root, use the [rootless image](#rootless-image) (`latest-rootless`).
+
 ### mTLS Compose Alternative
 
 ```yaml
@@ -354,7 +356,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | `crowdsec.sync.reconcileActiveInterval` | `5m` | Reconciliation cadence for windows with active decisions. | `CONFIG_CROWDSEC_SYNC_RECONCILE_ACTIVE_INTERVAL` |
 | `crowdsec.sync.reconcileOldInterval` | `3h` | Reconciliation cadence for older windows. | `CONFIG_CROWDSEC_SYNC_RECONCILE_OLD_INTERVAL` |
 | `crowdsec.sync.reconcileWindowsPerRefresh` | `2` | Maximum due windows processed per refresh. | `CONFIG_CROWDSEC_SYNC_RECONCILE_WINDOWS_PER_REFRESH` |
-| `crowdsec.sync.bootstrapRetryDelay` | `30s` | Delay between failed initial-sync retries; `0` retries immediately. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_DELAY` |
+| `crowdsec.sync.bootstrapRetryDelay` | `30s` | Delay before the first retry of a failed initial sync. Each further failed attempt doubles the delay, up to 15 minutes (or this delay, if longer), with a small random reduction; a complete sync resets it. `0` retries immediately. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_DELAY` |
 | `crowdsec.sync.bootstrapRetryEnabled` | `true` | Enables background retry after initial synchronization failure. | `CONFIG_CROWDSEC_SYNC_BOOTSTRAP_RETRY_ENABLED` |
 | `crowdsec.sync.fullResyncOnStartup` | `false` | Re-imports the whole lookback on every start instead of resuming from the last successful synchronization of a persisted `cache.db`. | `CONFIG_CROWDSEC_SYNC_FULL_RESYNC_ON_STARTUP` |
 | `crowdsec.sync.reconcileDecisionsBeyondLookback` | `false` | Also checks active decisions older than the lookback at the `reconcileActiveInterval` cadence, so decisions deleted in CrowdSec disappear without a restart. Otherwise they are only checked on startup and on a manual full refresh. Each check queries every alert with an active decision, which can be expensive with large blocklists. | `CONFIG_CROWDSEC_SYNC_RECONCILE_DECISIONS_BEYOND_LOOKBACK` |
@@ -878,6 +880,48 @@ The check calls `/api/health` on the port the server actually listens on, which 
 
 The image contains neither `curl` nor `wget`, so a custom `healthcheck:` in Compose must use Node, for example `["CMD", "node", "/app/dist/server/healthcheck.js"]`.
 
+### Rootless Image
+
+The regular image starts as root, gives `/app/data` to the `node` user (`1000:1000`) and then drops privileges, so a new bind mount works without preparation. Each release is also published as a rootless image that starts as `1000:1000`, does not contain `gosu`, never changes file ownership, and needs no added capabilities. It meets the Kubernetes Pod Security Standards **restricted** profile.
+
+| Image | Tags |
+| --- | --- |
+| Regular | `latest`, `<version>`, `dev` |
+| Rootless | `latest-rootless`, `<version>-rootless`, `dev-rootless` |
+
+Both run the same application, and the regular image's process runs as `node` as well. The difference is only who prepares the data directory: with the rootless image, a bind-mounted directory must be writable by `1000:1000` before the first start. Otherwise Docker creates it as root and the container exits with `/app/data is not writable`. Named volumes need no preparation.
+
+With `cap_drop: [ALL]`, use the rootless image or set `user: "1000:1000"` and prepare the data directory. Starting the regular image as root requires `SETUID` and `SETGID` to drop privileges; the entrypoint reports a user-switch error if that fails.
+
+```bash
+mkdir -p ./data && sudo chown 1000:1000 ./data
+```
+
+Switching from the regular image needs no change: it has already given `/app/data` to `1000:1000`. A separate `storage.cacheDir` mount must be writable by the container user with either image. With rootless Docker or Podman, change the ownership inside the user namespace instead, for example `podman unshare chown 1000:1000 ./data`.
+
+On Kubernetes, let `fsGroup` set the ownership of the volume:
+
+```yaml
+spec:
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: crowdsec-web-ui
+      image: ghcr.io/theduffman85/crowdsec-web-ui:latest-rootless
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+```
+
+`/app/data` in the rootless image also belongs to group `0`, so platforms that assign a random UID with GID `0`, such as OpenShift, can use it.
+
 ## Runtime Behavior
 
 ### Prometheus Metrics Page
@@ -1092,7 +1136,7 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 
 ## Kubernetes
 
-A [Helm chart for CrowdSec Web UI](https://github.com/zekker6/helm-charts/tree/main/charts/apps/crowdsec-web-ui) is maintained by zekker6.
+A [Helm chart for CrowdSec Web UI](https://github.com/zekker6/helm-charts/tree/main/charts/apps/crowdsec-web-ui) is maintained by zekker6. For a restricted security context, use the [rootless image](#rootless-image).
 
 ## Persistence and Alert History
 
@@ -1111,7 +1155,7 @@ volumes:
   - ./data:/app/data
 ```
 
-To keep the cache on fast node-local storage while `state.db` and `config.yaml` stay on backed-up or network storage, set `storage.cacheDir` to a separate mount. The container only fixes ownership of `/app/data`, so a cache mount elsewhere must be writable by the container user. `state.db` uses a rollback journal and is written rarely, so it works on network filesystems that do not support WAL.
+To keep the cache on fast node-local storage while `state.db` and `config.yaml` stay on backed-up or network storage, set `storage.cacheDir` to a separate mount. The regular image only fixes ownership of `/app/data`, and the [rootless image](#rootless-image) none, so a cache mount elsewhere must be writable by the container user. `state.db` uses a rollback journal and is written rarely, so it works on network filesystems that do not support WAL.
 
 Upgrading from a version that used a single `crowdsec.db` copies its durable data into `state.db` on the first start and then deletes `crowdsec.db`. Cached alerts and decisions are not copied; the first start runs a full synchronization of `crowdsec.sync.lookback`. Back up the data directory before upgrading. Older versions cannot read the new files.
 

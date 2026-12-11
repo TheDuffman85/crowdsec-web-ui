@@ -150,6 +150,7 @@ export interface RuntimeConfig {
   fullResyncOnStartup: boolean;
   reconcileDecisionsBeyondLookback: boolean;
   dockerImageRef: string;
+  imageVariant: string;
   version: string;
   branch: string;
   commitHash: string;
@@ -523,6 +524,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     fullResyncOnStartup: parseBooleanEnv(env.CROWDSEC_FULL_RESYNC_ON_STARTUP, false),
     reconcileDecisionsBeyondLookback: parseBooleanEnv(env.CROWDSEC_RECONCILE_DECISIONS_BEYOND_LOOKBACK, false),
     dockerImageRef: (env.DOCKER_IMAGE_REF || 'theduffman85/crowdsec-web-ui').toLowerCase(),
+    imageVariant: env.IMAGE_VARIANT?.trim().toLowerCase() || '',
     version: env.VITE_VERSION || '0.0.0',
     branch: env.VITE_BRANCH || 'main',
     commitHash: env.VITE_COMMIT_HASH || '',

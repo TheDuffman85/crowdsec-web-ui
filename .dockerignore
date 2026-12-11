@@ -14,3 +14,8 @@ config.dev.yaml
 data/
 secrets/
 ipgeo/
+geonames/
+output/
+screenshots/
+certs/
+.github/
