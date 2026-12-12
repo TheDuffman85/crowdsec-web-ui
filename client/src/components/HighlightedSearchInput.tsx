@@ -190,10 +190,10 @@ export const HighlightedSearchInput = forwardRef<HTMLInputElement, HighlightedSe
           onKeyUp={handleKeyUp}
           onSelect={handleSelect}
           onScroll={handleScroll}
-          className={`relative z-10 block h-11 w-full rounded-md border-0 bg-transparent py-0 pr-3 font-mono text-sm leading-5 text-transparent caret-gray-900 placeholder-gray-500 focus:outline-none focus:ring-0 dark:caret-gray-100 dark:placeholder-gray-400 selection:bg-primary-500/20 dark:selection:bg-primary-900/60 ${
+          className={`relative z-10 block h-11 w-full rounded-md border-0 bg-transparent py-0 pr-3 font-mono text-sm leading-5 text-transparent caret-gray-900 placeholder-gray-500 placeholder:font-sans focus:outline-none focus:ring-0 dark:caret-gray-100 dark:placeholder-gray-400 selection:bg-primary-500/20 dark:selection:bg-primary-900/60 ${
             showSearchIcon ? 'pl-10' : 'pl-3'
           } ${className}`}
-          style={{ WebkitTextFillColor: 'transparent' }}
+          style={{ WebkitTextFillColor: query ? 'transparent' : undefined }}
           spellCheck={false}
           autoComplete="off"
         />

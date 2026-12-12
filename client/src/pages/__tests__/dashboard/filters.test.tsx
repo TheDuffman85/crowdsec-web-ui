@@ -18,6 +18,21 @@ function getStatCard(heading: HTMLElement): HTMLElement {
 }
 
 describe('Dashboard filters and drilldowns', () => {
+  test('numbers each top list independently in display order', async () => {
+    fetchDashboardStatsMock.mockResolvedValue({
+      ...buildDashboardStatsResponse(),
+      topTargets: [{ label: 'ssh', count: 6 }, { label: 'http', count: 3 }],
+    });
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+
+    for (const name of ['Top Countries', 'Top Scenarios', 'Top AS', 'Top Targets']) {
+      const card = getStatCard(await screen.findByRole('heading', { name }));
+      expect(within(card).getByRole('button', { name: /^#1 / })).toBeVisible();
+    }
+    const targets = getStatCard(screen.getByRole('heading', { name: 'Top Targets' }));
+    expect(within(targets).getByRole('button', { name: /^#2 http/ })).toBeVisible();
+  });
+
   test('sends the browser timezone with dashboard filters', async () => {
     render(
       <MemoryRouter>
@@ -50,15 +65,16 @@ describe('Dashboard filters and drilldowns', () => {
       'rounded-md',
       'border-gray-300',
     );
-    const statisticsHeading = screen.getByRole('heading', { name: 'Last 7 Days Statistics' });
+    const statisticsHeading = screen.getByRole('heading', { name: 'Last 7 days' });
     const searchButton = screen.getByRole('button', { name: 'Expand search' });
     const filtersButton = screen.getByRole('button', { name: 'Filters' });
     const toolbar = statisticsHeading.parentElement?.parentElement;
     expect(statisticsHeading.parentElement).toHaveClass('min-h-11', 'items-center');
     expect(searchButton).toHaveClass('min-h-11');
-    expect(toolbar).toHaveClass('md:items-start');
+    expect(toolbar).toHaveClass('flex-wrap', 'sm:flex-nowrap');
+    expect(statisticsHeading.parentElement?.nextElementSibling).toHaveClass('contents', 'sm:flex');
     expect(toolbar?.parentElement).toHaveClass('space-y-2');
-    expect(toolbar?.parentElement?.parentElement).toHaveClass('space-y-6');
+    expect(toolbar?.parentElement?.parentElement).toHaveClass('space-y-4');
     expect(toolbar).toContainElement(searchButton);
     expect(toolbar).toContainElement(filtersButton);
     expect(statisticsHeading.compareDocumentPosition(searchButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -177,6 +193,9 @@ describe('Dashboard filters and drilldowns', () => {
     await screen.findByText('Top Countries');
     await user.click(screen.getByRole('button', { name: 'Expand search' }));
     const input = screen.getByPlaceholderText('Search');
+    expect(input.closest('.order-last.basis-full')).toContainElement(
+      screen.getByRole('button', { name: 'Search syntax help' }),
+    );
     const query = 'date>=2026-07-27T00:00 AND target=tausend ';
 
     await user.type(input, query);
@@ -212,6 +231,8 @@ describe('Dashboard filters and drilldowns', () => {
 
     await screen.findByText('Top Countries');
 
+    expect(screen.queryByPlaceholderText('Search')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Expand search' }));
     expect(screen.getByPlaceholderText('Search')).toHaveValue('target:abc');
     expect(screen.getByRole('button', { name: /^Filters:/ })).toBeDisabled();
     expect(screen.getByText(/The `:` operator performs a broad match/)).toBeInTheDocument();
@@ -542,75 +563,6 @@ describe('Dashboard filters and drilldowns', () => {
       });
       expect(latestChartProps.isSticky).toBe(false);
     });
-  });
-
-  test.each([
-    { connected: [true, true], status: 'All online', count: '2 of 2 online' },
-    { connected: [true, false], status: 'Partial', count: '1 of 2 online' },
-    { connected: [false, false], status: 'Offline', count: '0 of 2 online' },
-  ])('shows aggregate LAPI status $status in All instances scope', async ({ connected, status, count }) => {
-    const syncStatus = { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null };
-    const lapiStatus = (isConnected: boolean) => ({ isConnected, lastCheck: null, lastError: null, offline_since: null });
-    fetchConfigMock.mockResolvedValue({
-      lookback_period: '7d',
-      lookback_hours: 168,
-      lookback_days: 7,
-      refresh_interval: 30000,
-      current_interval_name: '30s',
-      lapi_status: lapiStatus(connected[0]),
-      instances: [
-        { id: 'primary', name: 'Primary', lapi_status: lapiStatus(connected[0]), sync_status: syncStatus, prometheus: [] },
-        { id: 'secondary', name: 'Secondary', lapi_status: lapiStatus(connected[1]), sync_status: syncStatus, prometheus: [] },
-      ],
-      aggregate_lapi_status: connected.every(Boolean) ? 'healthy' : connected.some(Boolean) ? 'partial' : 'offline',
-      sync_status: syncStatus,
-      simulations_enabled: true,
-      machine_features_enabled: false,
-      origin_features_enabled: false,
-    });
-
-    render(
-      <MemoryRouter initialEntries={['/?instance=all']}>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-
-    await waitFor(() => expect(screen.getByText(status)).toBeInTheDocument());
-    expect(screen.getByText('CrowdSec LAPIs')).toBeInTheDocument();
-    expect(screen.getByText(count)).toBeInTheDocument();
-  });
-
-  test('shows only the selected instance LAPI status in instance scope', async () => {
-    const syncStatus = { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null };
-    const onlineStatus = { isConnected: true, lastCheck: null, lastError: null, offline_since: null };
-    const offlineStatus = { isConnected: false, lastCheck: null, lastError: 'unavailable', offline_since: '2026-07-19T12:00:00.000Z' };
-    fetchConfigMock.mockResolvedValue({
-      lookback_period: '7d',
-      lookback_hours: 168,
-      lookback_days: 7,
-      refresh_interval: 30000,
-      current_interval_name: '30s',
-      lapi_status: onlineStatus,
-      instances: [
-        { id: 'primary', name: 'Primary', lapi_status: onlineStatus, sync_status: syncStatus, prometheus: [] },
-        { id: 'secondary', name: 'Secondary', lapi_status: offlineStatus, sync_status: syncStatus, prometheus: [] },
-      ],
-      aggregate_lapi_status: 'partial',
-      sync_status: syncStatus,
-      simulations_enabled: true,
-      machine_features_enabled: false,
-      origin_features_enabled: false,
-    });
-
-    render(
-      <MemoryRouter initialEntries={['/?instance=secondary']}>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-
-    await waitFor(() => expect(screen.getByText('Offline')).toBeInTheDocument());
-    expect(screen.getByText('CrowdSec LAPI')).toBeInTheDocument();
-    expect(screen.queryByText(/of 2 online/)).not.toBeInTheDocument();
   });
 
   test('passes map layers only for the instance scope they were loaded for', async () => {

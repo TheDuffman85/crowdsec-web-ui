@@ -4,8 +4,9 @@ import { describe, expect, test, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Settings } from '../../Settings';
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateManualRefreshSetting, updateMetricsSidebarPreference } from '../../../lib/api';
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
 import { DateTimeContext, createDateTimeContextValue } from '../../../lib/dateTime';
+import { ThemeContext } from '../../../lib/theme';
 import { FontContext } from '../../../lib/font';
 
 async function mockAdminConfig() {
@@ -158,6 +159,29 @@ describe('Settings general and password', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(setLanguagePreferenceMock).toHaveBeenCalledWith('de', { sync: false }));
     expect(updateLanguagePreference).toHaveBeenCalledWith('de');
+  });
+
+  test.each([true, false])('applies the theme on save and syncs only with an account (auth enabled: %s)', async (authEnabled) => {
+    useAuthMock.mockReturnValue({ ...useAuthMock(), authEnabled });
+    vi.mocked(updateThemePreference).mockClear();
+    const user = userEvent.setup();
+    const setTheme = vi.fn();
+    render(
+      <ThemeContext.Provider value={['system', setTheme]}>
+        <SettingsRouter><Settings /></SettingsRouter>
+      </ThemeContext.Provider>,
+    );
+
+    const theme = await screen.findByLabelText('Theme');
+    expect(theme).toHaveValue('system');
+    await user.selectOptions(theme, 'dark');
+    expect(updateThemePreference).not.toHaveBeenCalled();
+    expect(setTheme).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(setTheme).toHaveBeenCalledWith('dark'));
+    if (authEnabled) expect(updateThemePreference).toHaveBeenCalledWith('dark');
+    else expect(updateThemePreference).not.toHaveBeenCalled();
   });
 
   test('only applies font changes when saved', async () => {

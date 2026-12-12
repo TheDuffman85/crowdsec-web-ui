@@ -467,7 +467,7 @@ describe('Alerts page grouped sessions', () => {
     await waitFor(() => expect(screen.queryByText('38 alert(s) over <1m')).not.toBeInTheDocument());
   });
 
-  test('pins the actions column and tightens the cells only while grouped', async () => {
+  test('pins actions in both layouts and top-aligns grouped rows', async () => {
     vi.mocked(api.fetchAlertSessionsPaginated).mockResolvedValue(sessionsResponse([session()]));
     mockExpandedAlerts();
     renderAlerts('/alerts?group=ip');
@@ -475,13 +475,12 @@ describe('Alerts page grouped sessions', () => {
     const row = (await screen.findByText('38 alert(s) over <1m')).closest('tr')!;
     expect(row.lastElementChild).toHaveClass('lg:sticky', 'lg:end-0');
     expect(screen.getByRole('columnheader', { name: 'Actions' })).toHaveClass('lg:sticky', 'lg:end-0');
-    expect(screen.getByRole('table')).toHaveClass('[&_td]:px-3', '[&_td]:align-top');
+    expect(screen.getByRole('table')).toHaveClass('[&_td]:align-top');
 
     await userEvent.click(screen.getByRole('button', { name: 'Grouped by IP' }));
 
     await screen.findByText('1.2.3.4');
     expect(screen.getByRole('columnheader', { name: 'Actions' })).toHaveClass('lg:sticky', 'lg:end-0');
-    expect(screen.getByRole('table')).not.toHaveClass('[&_td]:px-3');
     expect(screen.getByRole('table')).not.toHaveClass('[&_td]:align-top');
   });
 

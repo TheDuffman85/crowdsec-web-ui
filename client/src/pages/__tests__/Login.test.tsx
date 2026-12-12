@@ -197,7 +197,7 @@ describe('Login', () => {
     await user.click(screen.getByRole('button', { name: 'Sign In' }));
 
     await screen.findByLabelText('Authenticator code');
-    expect(screen.getByText('Authenticator code required')).toHaveClass('text-amber-100');
+    expect(screen.getByText('Authenticator code required')).toHaveClass('text-amber-800', 'dark:text-amber-100');
     expect(screen.queryByLabelText('Username')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
     expect(screen.getByText('admin')).toBeInTheDocument();
@@ -222,7 +222,7 @@ describe('Login', () => {
 
     await user.click(submitButton);
 
-    expect(await screen.findByText('Enter your username and password.')).toHaveClass('text-red-200');
+    expect(await screen.findByText('Enter your username and password.')).toHaveClass('text-red-700', 'dark:text-red-200');
     expect(loginMock).not.toHaveBeenCalled();
   });
 
@@ -244,7 +244,7 @@ describe('Login', () => {
     await user.type(screen.getByLabelText('Authenticator code'), 'sf');
     await user.click(screen.getByRole('button', { name: 'Sign In' }));
 
-    expect(await screen.findByText('Authenticator code can only contain digits and spaces.')).toHaveClass('text-red-200');
+    expect(await screen.findByText('Authenticator code can only contain digits and spaces.')).toHaveClass('text-red-700', 'dark:text-red-200');
     expect(loginMock).toHaveBeenCalledTimes(1);
   });
 
@@ -268,7 +268,7 @@ describe('Login', () => {
     await user.type(screen.getByLabelText('Authenticator code'), '000000');
     await user.click(screen.getByRole('button', { name: 'Sign In' }));
 
-    expect(await screen.findByText('Invalid authenticator code')).toHaveClass('text-red-200');
+    expect(await screen.findByText('Invalid authenticator code')).toHaveClass('text-red-700', 'dark:text-red-200');
   });
 
   test('can reset from the TOTP prompt back to password login', async () => {

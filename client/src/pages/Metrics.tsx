@@ -1,3 +1,4 @@
+import { SummaryGrid, SummaryItem } from '../components/ui/SummaryGrid';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -259,22 +260,7 @@ function MetricTile({
   icon: LucideIcon;
   tone?: MetricTone;
 }) {
-  const toneClass = toneClasses[tone];
-
-  return (
-    <Card>
-      <CardContent className="flex min-h-32 items-center gap-4 p-4 sm:p-5">
-        <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${toneClass.bg} ${toneClass.text}`}>
-          <Icon className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-gray-500 dark:text-gray-400">{title}</p>
-          <p className="mt-1 truncate text-2xl font-bold text-gray-900 dark:text-white">{value}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{detail}</p>
-        </div>
-      </CardContent>
-    </Card>
-  );
+  return <SummaryItem icon={<Icon className={toneClasses[tone].text} />} label={title} value={value} detail={detail} />;
 }
 
 function EmptyState({ message }: { message: string }) {
@@ -473,7 +459,7 @@ function EntityList({
         ) : list.filteredItems.length === 0 ? (
           <EmptyState message={t('pages.metrics.listFilterNoMatches')} />
         ) : (
-          <div className="space-y-3">
+          <div className="divide-y divide-gray-200 dark:divide-gray-700">
             {list.visibleItems.map((item) => {
               const nonEmptyDecisions = item.decisionsOk || 0;
               const emptyDecisions = item.decisionsKo || 0;
@@ -509,7 +495,7 @@ function EntityList({
                   : undefined;
 
               return (
-                <div key={`${item.source_id || ''}-${item.name}`} className="rounded-lg border border-gray-100 p-3 dark:border-gray-700/70">
+                <div key={`${item.source_id || ''}-${item.name}`} className="py-4 first:pt-0 last:pb-0">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -620,7 +606,7 @@ function ParserSourceList({ items }: { items: CrowdsecMetricsParserSource[] }) {
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {list.visibleItems.map((item) => (
-              <div key={`${item.source_id || ''}-${item.source}-${item.type}`} className="rounded-lg border border-gray-100 p-4 dark:border-gray-700/70">
+              <div key={`${item.source_id || ''}-${item.source}-${item.type}`} className="rounded-md bg-gray-50 p-3 dark:bg-gray-900/40">
                 <div className="relative flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-gray-900 dark:text-white" title={item.source}>{item.source}</p>
@@ -992,7 +978,7 @@ function AppsecEngineList({ items }: { items?: CrowdsecMetricsAppsecEngine[] }) 
               const allowed = Math.max(item.requests - item.blocked, 0);
 
               return (
-                <div key={`${item.source_id || ''}-${item.engine}-${item.source}`} className="rounded-lg border border-gray-100 p-4 dark:border-gray-700/70">
+                <div key={`${item.source_id || ''}-${item.engine}-${item.source}`} className="rounded-md bg-gray-50 p-3 dark:bg-gray-900/40">
                   <div className="relative flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-gray-900 dark:text-white" title={item.engine}>{item.engine}</p>
@@ -1073,7 +1059,7 @@ function AppsecChallengeList({ items }: { items: CrowdsecMetricsAppsecChallenge[
               const reasons = item.reasons.slice(0, CHALLENGE_TOP_REASONS);
 
               return (
-                <div key={`${item.source_id || ''}-${item.engine}-${item.source}`} className="rounded-lg border border-gray-100 p-4 dark:border-gray-700/70">
+                <div key={`${item.source_id || ''}-${item.engine}-${item.source}`} className="rounded-md bg-gray-50 p-3 dark:bg-gray-900/40">
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-gray-900 dark:text-white" title={item.engine}>{item.engine}</p>
                     <p className="mt-1 truncate text-xs text-gray-500 dark:text-gray-400" title={item.source}>{item.source}</p>
@@ -1169,38 +1155,22 @@ function MetricsSourceSummary({ data }: { data: CrowdsecMetricsResponse }) {
       },
   ];
   const summaryMetrics = summaryMetricCandidates.filter((metric): metric is MetricsSourceSummaryItem => metric !== null);
-  const summaryMetricLayout = summaryMetrics.length === 1
-    ? 'grid-cols-1 2xl:w-[13rem] 2xl:grid-cols-1'
-    : summaryMetrics.length === 2
-      ? 'grid-cols-2 2xl:w-[24rem] 2xl:grid-cols-2'
-      : summaryMetrics.length === 3
-        ? 'grid-cols-2 2xl:w-[38rem] 2xl:grid-cols-3'
-        : 'grid-cols-2 2xl:w-[50rem] 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)_minmax(0,1.15fr)_minmax(0,0.85fr)]';
-
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
-      <div className={summaryMetrics.length > 0 ? 'grid 2xl:grid-cols-[minmax(0,1fr)_auto]' : undefined}>
-        <div className="flex items-center gap-3 px-4 py-3.5 sm:px-5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400">
-            <DatabaseZap className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">{t('pages.metrics.counterScope')}</p>
-          </div>
-        </div>
-        {summaryMetrics.length > 0 && (
-          <dl
-            className={`grid gap-2 border-t border-gray-100 p-2 dark:border-gray-700/70 2xl:border-t-0 ${summaryMetricLayout}`}
-          >
-            {summaryMetrics.map((metric) => (
-              <div key={metric.key} className="min-w-0 rounded-lg border border-gray-100 bg-gray-50 px-4 py-2.5 dark:border-gray-700/70 dark:bg-gray-900/30 sm:px-5">
-                <dt className="text-xs font-medium text-gray-500 dark:text-gray-400">{metric.label}</dt>
-                <dd className={`mt-1 truncate font-mono font-semibold tabular-nums ${metric.valueClassName}`} title={metric.title}>{metric.value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+      <div className="flex min-w-0 flex-1 basis-72 items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
+        <DatabaseZap className="size-4 shrink-0" aria-hidden="true" />
+        <p>{t('pages.metrics.counterScope')}</p>
       </div>
+      {summaryMetrics.length > 0 && (
+        <dl className="grid w-full grid-cols-2 gap-px overflow-hidden rounded-xl border border-gray-200 bg-gray-200 sm:w-auto sm:grid-flow-col sm:grid-cols-none dark:border-gray-700 dark:bg-gray-700">
+          {summaryMetrics.map((metric) => (
+            <div key={metric.key} className="min-w-0 bg-white px-3 py-2 wrap-anywhere max-sm:last:odd:col-span-2 sm:px-4 dark:bg-gray-800">
+              <dt className="text-xs font-medium text-gray-600 dark:text-gray-300">{metric.label}</dt>
+              <dd className={`flex min-h-7 items-center font-mono font-semibold ${metric.valueClassName}`} title={metric.title}>{metric.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
     </div>
   );
 }
@@ -1221,7 +1191,7 @@ function CombinedSourcesSummary({ sources, includeInstance }: { sources: Crowdse
               ? `${source.instance_name} — ${source.endpoint_name}`
               : source.endpoint_name;
             return (
-              <div key={source.id} className="rounded-lg border border-gray-100 p-3 dark:border-gray-700/70">
+              <div key={source.id} className="py-4 first:pt-0 last:pb-0">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <InstanceIcon
@@ -1435,7 +1405,7 @@ export function Metrics() {
 
     return (
       <MetricsSourcesContext.Provider value={metricsSourcesContext}>
-      <div className="space-y-6">
+      <div className="space-y-4">
         {aggregation?.partial && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1449,16 +1419,16 @@ export function Metrics() {
         )}
         <MetricsSourceSummary data={data} />
         {aggregation && <CombinedSourcesSummary sources={aggregation.sources} includeInstance={includeInstanceInSource} />}
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 min-[1800px]:grid-cols-6">
+        <SummaryGrid>
           <MetricTile title={t('pages.metrics.remediationComponentApiRequests')} value={formatNumber(data.totals.bouncerRequests)} detail={t('pages.metrics.groupedByBouncer')} icon={ShieldCheck} />
           <MetricTile title={t('pages.metrics.machineAlertPosts')} value={formatNumber(machineAlertRequests)} detail={t('pages.metrics.machineAlertPostsDetail', { calls: formatNumber(data.totals.machineRequests), heartbeats: formatNumber(machineHeartbeatRequests) })} icon={Server} />
           <MetricTile title={t('pages.metrics.appsecRequests')} value={formatNumber(data.totals.appsecRequests)} detail={t('pages.metrics.blockedCount', { count: formatNumber(data.totals.appsecBlocked) })} icon={ShieldOff} />
           <MetricTile title={t('pages.metrics.whitelistHits')} value={formatNumber(data.totals.whitelistHits)} detail={t('pages.metrics.whitelistedCount', { count: formatNumber(data.totals.whitelisted) })} icon={ListChecks} />
           <MetricTile title={t('pages.metrics.parserEvents')} value={formatNumber(data.totals.parserProcessed)} detail={t('pages.metrics.unparsedCount', { count: formatNumber(data.totals.parserKo) })} icon={Activity} />
           <MetricTile title={t('pages.metrics.parsedSuccessfully')} value={formatPercent(data.totals.parserSuccessRate, t('pages.metrics.notAvailable'))} detail={t('pages.metrics.averageDuration', { duration: formatDuration(data.totals.parserAverageSeconds, t('pages.metrics.notAvailable')) })} icon={CheckCircle2} />
-        </div>
+        </SummaryGrid>
 
-        <div className="grid gap-6 xl:grid-cols-2">
+        <div className="grid gap-4 xl:grid-cols-2">
           <EntityList title={t('pages.metrics.remediationComponents')} icon={ShieldCheck} items={data.bouncers} emptyMessage={t('pages.metrics.emptyBouncers')} description={t('pages.metrics.bouncersDescription')} entityType="bouncer" fetchedAt={data.fetched_at} />
           <EntityList title={t('pages.metrics.logProcessors')} icon={Bot} items={data.machines} emptyMessage={t('pages.metrics.emptyMachines')} description={t('pages.metrics.machinesDescription')} entityType="machine" fetchedAt={data.fetched_at} />
         </div>
@@ -1492,11 +1462,11 @@ export function Metrics() {
     && (requestedEndpointId === COMBINED_ENDPOINT_ID || !selectedChoice);
 
   return (
-    <div className="space-y-6 wrap-anywhere">
+    <div className="space-y-4 wrap-anywhere">
       {showEndpointSelector && (
-        <div className="flex flex-wrap gap-3 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-          <div className="w-64 max-w-full">
-            <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500" htmlFor="metrics-endpoint-selector">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex w-full max-w-lg flex-wrap items-center gap-3 sm:flex-nowrap">
+            <label className="shrink-0 text-sm font-medium text-gray-600 dark:text-gray-300" htmlFor="metrics-endpoint-selector">
               {t('pages.metrics.metricsEndpoint')}
             </label>
             <DropdownSelect

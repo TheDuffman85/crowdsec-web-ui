@@ -1,8 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Layout } from '../Layout';
+import { PageActions } from '../PageActions';
 
 vi.mock('../Sidebar', () => ({
   Sidebar: ({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => void }) => (
@@ -10,14 +11,17 @@ vi.mock('../Sidebar', () => ({
   ),
 }));
 
+let connections: Record<string, boolean> = {};
+vi.mock('../../contexts/useRefresh', () => ({
+  useRefresh: () => ({ lapiConnections: connections }),
+}));
+
+vi.mock('../RefreshControls', () => ({ RefreshControls: () => null }));
+
 vi.mock('../BackToTop', () => ({ BackToTop: () => null }));
 
 vi.mock('../../contexts/useToast', () => ({
   useToast: () => ({ toasts: [], removeToast: vi.fn() }),
-}));
-
-vi.mock('../../lib/theme', () => ({
-  useTheme: () => ['light', vi.fn()],
 }));
 
 function LocationState() {
@@ -38,12 +42,51 @@ function renderLayout(initialEntries: Parameters<typeof MemoryRouter>[0]['initia
 
 describe('Layout sidebar state', () => {
   beforeEach(() => {
+    connections = {};
     localStorage.clear();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     localStorage.clear();
+  });
+
+  test.each([
+    { primary: true, secondary: true, status: 'All online', count: '2 of 2 online' },
+    { primary: true, secondary: false, status: 'Partial', count: '1 of 2 online' },
+    { primary: false, secondary: false, status: 'Offline', count: '0 of 2 online' },
+  ])('shows aggregate LAPI status $status in the shared header', ({ primary, secondary, status, count }) => {
+    connections = { primary, secondary };
+    renderLayout(['/?instance=all']);
+    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
+    expect(screen.getByText(status)).toBeInTheDocument();
+    expect(screen.getByText(count)).toBeInTheDocument();
+  });
+
+  test('shows only the selected instance LAPI status', () => {
+    connections = { primary: true, secondary: false };
+    renderLayout(['/?instance=secondary']);
+    expect(screen.getByText('Offline')).toBeVisible();
+    expect(screen.queryByText(/of 2 online/)).not.toBeInTheDocument();
+  });
+
+  test('places route actions in the header and clears them on navigation', async () => {
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<PageActions><Link to="/alerts">View alerts</Link></PageActions>} />
+            <Route path="/alerts" element={<p>Alert list</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole('link', { name: 'View alerts' });
+    expect(link.closest('header')).toBeInTheDocument();
+    await userEvent.click(link);
+    expect(screen.getByText('Alert list')).toBeVisible();
+    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
+    expect(link).not.toBeInTheDocument();
   });
 
   describe('on mobile', () => {

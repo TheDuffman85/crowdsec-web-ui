@@ -3,7 +3,6 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import { fetchDashboardStats, fetchConfig, fetchDashboardMapLayers } from "../lib/api";
 import { useRefresh } from "../contexts/useRefresh";
-import { Card, CardContent } from "../components/ui/Card";
 import { StatCard } from "../components/StatCard";
 import { ScenarioName } from "../components/ScenarioName";
 import { QuickFilterDisabledNotice, QuickFilters, type QuickFilterDefinition, type QuickFilterSectionId } from "../components/QuickFilters";
@@ -14,9 +13,8 @@ import { HighlightedSearchInput } from "../components/HighlightedSearchInput";
 import { SearchSyntaxModal } from "../components/SearchSyntaxModal";
 import {
     ShieldAlert,
-    Gavel,
-    Activity,
-    TrendingUp,
+    ArrowUpRight,
+    CalendarDays,
     Globe,
     Network,
     Crosshair,
@@ -171,7 +169,6 @@ function dashboardConfigMatches(
     if (!current) return false;
     return current.lookback_hours === next.lookback_hours
         && current.simulations_enabled === next.simulations_enabled
-        && JSON.stringify(current.lapi_status) === JSON.stringify(next.lapi_status)
         && JSON.stringify(current.instances || []) === JSON.stringify(next.instances || []);
 }
 
@@ -632,7 +629,7 @@ function StatCardToggle<TValue extends string>({
 }: StatCardToggleProps<TValue>) {
     return (
         <div
-            className="flex p-1 bg-gray-100 dark:bg-gray-800 rounded-lg"
+            className="flex divide-x divide-gray-200 rounded-md border border-gray-200 dark:border-gray-600 dark:divide-gray-600"
             role="group"
             aria-label={label}
             title={label}
@@ -650,10 +647,7 @@ function StatCardToggle<TValue extends string>({
                     key={option}
                     type="button"
                     onClick={() => onChange(option)}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${value === option
-                        ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm'
-                        : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
-                        }`}
+                    className="px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors first:rounded-l-md last:rounded-r-md hover:bg-gray-50 aria-pressed:bg-primary-50 aria-pressed:text-primary-700 dark:text-gray-300 dark:hover:bg-gray-700 dark:aria-pressed:bg-primary-900/40 dark:aria-pressed:text-primary-300"
                     aria-pressed={value === option}
                 >
                     {getOptionLabel(option)}
@@ -720,7 +714,6 @@ export function Dashboard() {
         ? undefined
         : t(`components.quickFilters.disabled.${dashboardQuickFilterCompatibility.reason}`);
 
-    const [configRequestFailed, setConfigRequestFailed] = useState(false);
     const [dashboardStats, setDashboardStats] = useState<DashboardStatsResponse | null>(null);
     const [dashboardStatsLoadKey, setDashboardStatsLoadKey] = useState<string | null>(null);
     const dashboardStatsRef = useRef<DashboardStatsResponse | null>(null);
@@ -1030,7 +1023,6 @@ export function Dashboard() {
             }
 
             setConfig((current) => dashboardConfigMatches(current, configData) ? current : configData);
-            setConfigRequestFailed(false);
             if (pendingStatsRetryTimeoutRef.current !== null) {
                 window.clearTimeout(pendingStatsRetryTimeoutRef.current);
                 pendingStatsRetryTimeoutRef.current = null;
@@ -1068,7 +1060,6 @@ export function Dashboard() {
                 return;
             }
             console.error("Failed to load dashboard data", error);
-            setConfigRequestFailed(true);
             setDashboardStatsPending(false);
         } finally {
             if (inFlightLoadKeysRef.current.get(loadKey)?.requestId === requestId) {
@@ -1150,43 +1141,6 @@ export function Dashboard() {
         () => Object.fromEntries(configuredInstances.map((instance) => [instance.id, instance.name])),
         [configuredInstances],
     );
-    const isAllInstancesScope = requestedInstanceId === 'all' && configuredInstances.length > 1;
-    const selectedInstance = requestedInstanceId === 'all'
-        ? configuredInstances[0]
-        : configuredInstances.find((instance) => instance.id === requestedInstanceId);
-    const onlineInstanceCount = isAllInstancesScope
-        ? configuredInstances.filter((instance) => instance.lapi_status.isConnected).length
-        : Number(selectedInstance?.lapi_status.isConnected ?? config?.lapi_status.isConnected ?? false);
-    const totalInstanceCount = isAllInstancesScope ? configuredInstances.length : 1;
-    const lapiAvailability = configRequestFailed || onlineInstanceCount === 0
-        ? 'offline'
-        : onlineInstanceCount === totalInstanceCount
-            ? 'online'
-            : 'partial';
-    const lapiStatusLabel = isAllInstancesScope && lapiAvailability === 'online'
-        ? t('pages.dashboard.allLapisOnline')
-        : lapiAvailability === 'partial'
-            ? t('pages.dashboard.lapisPartiallyOnline')
-            : lapiAvailability === 'online'
-                ? t('common.online')
-                : t('common.offline');
-    const lapiStatusTone = lapiAvailability === 'online'
-        ? {
-            background: 'bg-green-100 dark:bg-green-900/20',
-            icon: 'text-green-600 dark:text-green-400',
-            text: 'text-gray-900 dark:text-white',
-        }
-        : lapiAvailability === 'partial'
-            ? {
-                background: 'bg-amber-100 dark:bg-amber-900/20',
-                icon: 'text-amber-600 dark:text-amber-400',
-                text: 'text-amber-600 dark:text-amber-400',
-            }
-            : {
-                background: 'bg-red-100 dark:bg-red-900/20',
-                icon: 'text-red-600 dark:text-red-400',
-                text: 'text-red-600 dark:text-red-400',
-            };
     const currentDashboardStatsLoadKey = useMemo(() => JSON.stringify(buildDashboardStatsFilters()), [buildDashboardStatsFilters]);
     const isDashboardStatsStaleForFilters = dashboardStatsLoadKey !== null && dashboardStatsLoadKey !== currentDashboardStatsLoadKey;
 
@@ -1495,128 +1449,79 @@ export function Dashboard() {
     const dashboardFacetFilters = buildDashboardStatsFilters();
     const dashboardRefreshing = backgroundRefreshing || dashboardStatsPending || filterApplying;
 
+    // Keep memoized chart props stable during background refresh and search edits.
+    const summary = useMemo(() => {
+        const metrics = [
+            {
+                label: t('pages.dashboard.totalAlerts'), link: alertsLink,
+                total: modeAwareAlertsTotal, filtered: modeAwareAlertsFiltered,
+                simulated: stats.simulatedAlerts, filteredSimulated: filteredSimulationAlertsCount,
+                color: DASHBOARD_COLORS.liveAlerts, simulationColor: DASHBOARD_COLORS.simulatedAlerts,
+            },
+            {
+                label: t('pages.dashboard.activeDecisions'), link: decisionsLink,
+                total: modeAwareDecisionsTotal, filtered: modeAwareDecisionsFiltered,
+                simulated: stats.simulatedDecisions, filteredSimulated: filteredSimulationDecisionsCount,
+                color: DASHBOARD_COLORS.liveDecisions, simulationColor: DASHBOARD_COLORS.simulatedDecisions,
+            },
+        ];
+
+        return (
+            <div className="flex flex-wrap gap-y-2 divide-x divide-gray-200 dark:divide-gray-700">
+                {metrics.map((metric) => (
+                    <Link key={metric.label} to={metric.link} className="group min-w-0 max-w-1/2 px-3 first:pl-0 last:pr-0 sm:px-5">
+                        <span className="flex items-center gap-1.5 text-xs font-medium text-gray-600 group-hover:text-primary-600 dark:text-gray-300 dark:group-hover:text-primary-400 sm:text-sm">
+                            <span className="size-2.5 shrink-0 rounded-xs" style={{ backgroundColor: metric.color }} />
+                            <span>{metric.label}</span>
+                            <ArrowUpRight size={14} className="shrink-0" />
+                        </span>
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                            <h3 className="text-2xl font-semibold tracking-tight sm:text-[28px] lg:[@media(max-height:900px)]:text-xl">{metric.total.toLocaleString()}</h3>
+                            {hasActiveFilters && <span className="text-sm text-gray-500 dark:text-gray-400">{metric.filtered.toLocaleString()}</span>}
+                        </div>
+                        {showSimulationBreakout && metric.simulated > 0 && (
+                            <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-gray-600 dark:text-gray-300">
+                                <span className="size-2 rounded-xs" style={{ backgroundColor: metric.simulationColor }} />
+                                <span>{t('pages.dashboard.simulation')}</span>
+                                <strong>{metric.simulated.toLocaleString()}</strong>
+                                {hasActiveFilters && <span>{metric.filteredSimulated.toLocaleString()}</span>}
+                            </div>
+                        )}
+                    </Link>
+                ))}
+            </div>
+        );
+    }, [
+        t, alertsLink, decisionsLink, modeAwareAlertsTotal, modeAwareAlertsFiltered,
+        modeAwareDecisionsTotal, modeAwareDecisionsFiltered, stats.simulatedAlerts,
+        stats.simulatedDecisions, filteredSimulationAlertsCount, filteredSimulationDecisionsCount,
+        hasActiveFilters, showSimulationBreakout,
+    ]);
+
     if (initialLoading) {
         return <div className="text-center p-8 text-gray-500">{t('common.loadingDashboard')}</div>;
     }
 
+    const hours = config?.lookback_hours ?? (config?.lookback_days ?? 7) * 24;
+    const period = hours === 1 ? t('components.quickFilters.lastHour')
+        : hours <= 24 || hours % 24 ? t('components.quickFilters.lastHours', { count: hours })
+        : t('components.quickFilters.lastDays', { count: hours / 24 });
     return (
-        <div className="space-y-8">
-            {/* Summary Cards */}
-            <div className="grid grid-cols-3 gap-3 sm:gap-4 lg:gap-6">
-                <Link to={alertsLink} className="block h-full transition-transform hover:scale-105">
-                    <Card className="h-full cursor-pointer hover:shadow-lg transition-shadow">
-                        <CardContent className="flex flex-col items-center gap-2 p-3 text-center sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-left lg:gap-4 lg:p-6">
-                            <div className="rounded-full bg-red-100 p-2 text-red-600 dark:bg-red-900/20 dark:text-red-400 sm:p-3 lg:p-4">
-                                <ShieldAlert className="h-5 w-5 sm:h-6 sm:w-6 lg:h-8 lg:w-8" />
-                            </div>
-                            <div className="min-w-0">
-                                <p className="text-[11px] font-medium leading-tight text-gray-500 dark:text-gray-400 sm:text-sm">{t('pages.dashboard.totalAlerts')}</p>
-                                <div className="flex items-baseline justify-center gap-1 sm:justify-start sm:gap-2">
-                                    <h3 className="text-lg font-bold text-gray-900 dark:text-white sm:text-2xl">{modeAwareAlertsTotal}</h3>
-                                    {hasActiveFilters && (
-                                        <span className="text-xs text-gray-500 dark:text-gray-400 sm:text-sm">
-                                            {modeAwareAlertsFiltered}
-                                        </span>
-                                    )}
-                                </div>
-                                {showSimulationBreakout && stats.simulatedAlerts > 0 && (
-                                    <div className="mt-2 sm:mt-3">
-                                        <p className="text-[10px] font-medium uppercase tracking-[0.08em] text-gray-500 dark:text-gray-400 sm:text-[11px]">
-                                            {t('pages.dashboard.simulation')}
-                                        </p>
-                                        <div className="flex items-baseline justify-center gap-1 sm:justify-start sm:gap-2">
-                                            <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 sm:text-lg">
-                                                {stats.simulatedAlerts}
-                                            </span>
-                                            {hasActiveFilters && (
-                                                <span className="text-[10px] text-gray-500 dark:text-gray-400 sm:text-xs">
-                                                    {filteredSimulationAlertsCount}
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </CardContent>
-                    </Card>
-                </Link>
-
-                <Link to={decisionsLink} className="block h-full transition-transform hover:scale-105">
-                    <Card className="h-full cursor-pointer hover:shadow-lg transition-shadow">
-                        <CardContent className="flex flex-col items-center gap-2 p-3 text-center sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-left lg:gap-4 lg:p-6">
-                            <div className="rounded-full bg-blue-100 p-2 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 sm:p-3 lg:p-4">
-                                <Gavel className="h-5 w-5 sm:h-6 sm:w-6 lg:h-8 lg:w-8" />
-                            </div>
-                            <div className="min-w-0">
-                                <p className="text-[11px] font-medium leading-tight text-gray-500 dark:text-gray-400 sm:text-sm">{t('pages.dashboard.activeDecisions')}</p>
-                                <div className="flex items-baseline justify-center gap-1 sm:justify-start sm:gap-2">
-                                    <h3 className="text-lg font-bold text-gray-900 dark:text-white sm:text-2xl">{modeAwareDecisionsTotal}</h3>
-                                    {hasActiveFilters && (
-                                        <span className="text-xs text-gray-500 dark:text-gray-400 sm:text-sm">
-                                            {modeAwareDecisionsFiltered}
-                                        </span>
-                                    )}
-                                </div>
-                                {showSimulationBreakout && stats.simulatedDecisions > 0 && (
-                                    <div className="mt-2 sm:mt-3">
-                                        <p className="text-[10px] font-medium uppercase tracking-[0.08em] text-gray-500 dark:text-gray-400 sm:text-[11px]">
-                                            {t('pages.dashboard.simulation')}
-                                        </p>
-                                        <div className="flex items-baseline justify-center gap-1 sm:justify-start sm:gap-2">
-                                            <span className="text-sm font-semibold text-gray-900 dark:text-gray-100 sm:text-lg">
-                                                {stats.simulatedDecisions}
-                                            </span>
-                                            {hasActiveFilters && (
-                                                <span className="text-[10px] text-gray-500 dark:text-gray-400 sm:text-xs">
-                                                    {filteredSimulationDecisionsCount}
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </CardContent>
-                    </Card>
-                </Link>
-
-                <Card>
-                    <CardContent className="flex flex-col items-center gap-2 p-3 text-center sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-left lg:gap-4 lg:p-6">
-                        <div className={`rounded-full p-2 sm:p-3 lg:p-4 ${lapiStatusTone.background}`}>
-                            <Activity className={`h-5 w-5 sm:h-6 sm:w-6 lg:h-8 lg:w-8 ${lapiStatusTone.icon}`} />
-                        </div>
-                        <div className="min-w-0">
-                            <p className="text-[11px] font-medium leading-tight text-gray-500 dark:text-gray-400 sm:text-sm">
-                                {t(isAllInstancesScope ? 'pages.dashboard.crowdsecLapis' : 'pages.dashboard.crowdsecLapi')}
-                            </p>
-                            <h3 className={`text-lg font-bold sm:text-2xl ${lapiStatusTone.text}`}>{lapiStatusLabel}</h3>
-                            {isAllInstancesScope && (
-                                <p className="text-[10px] text-gray-500 dark:text-gray-400 sm:text-xs">
-                                    {t('pages.dashboard.lapisOnlineCount', {
-                                        online: configRequestFailed ? 0 : onlineInstanceCount,
-                                        total: totalInstanceCount,
-                                    })}
-                                </p>
-                            )}
-                        </div>
-                    </CardContent>
-                </Card>
-            </div>
-
+        <div>
             {/* Statistics Section */}
-            <div className="space-y-6">
+            <div className="space-y-4 lg:[@media(max-height:850px)]:space-y-3">
                 <div className="relative space-y-2">
-                    <div className="flex flex-col gap-4 md:flex-row md:items-start">
-                        <div className="flex min-h-11 shrink-0 items-center gap-2">
-                            <TrendingUp className="w-6 h-6 text-primary-600 dark:text-primary-400" />
-                            <h3 className="text-2xl font-bold text-gray-900 dark:text-white">
-                                {t('pages.dashboard.lastDaysStats', { days: config?.lookback_days ?? 7 })}
-                            </h3>
+                    <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap">
+                        <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2 sm:flex-none">
+                            <CalendarDays size={16} className="shrink-0 text-gray-500 dark:text-gray-400" />
+                            <h2 className="text-sm font-medium">{period}</h2>
                         </div>
-                        <div className="flex w-full min-w-0 flex-1 items-start justify-end gap-2">
+                        <div className="contents sm:ml-auto sm:flex sm:min-w-0 sm:flex-1 sm:items-start sm:justify-end sm:gap-2 lg:ml-4">
                             <CollapsibleSearchControls
                                 inputRef={dashboardSearchInputRef}
                                 onHelp={() => setShowDashboardSearchSyntax(true)}
-                                forceExpanded={Boolean(quickFilterDisabledReason)}
+                                query={dashboardSearchDraft}
+                                onClear={() => updateDashboardSearchDraftFromUser('')}
                                 footer={(dashboardSearchError || quickFilterDisabledReason) ? (
                                     <div className="space-y-1">
                                         {dashboardSearchError && (
@@ -1674,7 +1579,7 @@ export function Dashboard() {
                             />
                         </div>
                     </div>
-                    <div className="pointer-events-none absolute left-0 top-full mt-1 text-sm text-gray-500" aria-live="polite">
+                    <div className="pointer-events-none absolute left-0 top-full -mt-2 text-xs text-gray-500 dark:text-gray-400" aria-live="polite">
                         <span className={`inline-flex items-center gap-2 transition-opacity ${dashboardRefreshing ? 'opacity-100' : 'opacity-0'}`}>
                             <span className={`h-2 w-2 rounded-full bg-primary-500 ${dashboardRefreshing && !isSyncing ? 'motion-safe:animate-pulse' : ''}`} aria-hidden="true" />
                             {t('common.refreshingDashboard')}
@@ -1684,13 +1589,13 @@ export function Dashboard() {
 
                 {/* Charts Area */}
                 <div
-                    className="grid gap-8 md:grid-cols-2"
+                    className="grid gap-4 md:grid-cols-[minmax(0,1.14fr)_minmax(0,1fr)]"
                     aria-busy={dashboardRefreshing}
                     aria-disabled={filterApplying}
                     inert={filterApplying ? true : undefined}
                 >
                     {/* Activity Chart - Left */}
-                    <div className="h-[450px]">
+                    <div className="min-w-0 h-[390px] lg:h-[clamp(300px,36vh,460px)]">
                         <Suspense fallback={<div className="text-center p-8 text-gray-500">{t('common.loadingChart')}</div>}>
                             <ActivityBarChart
                                 alertsData={statistics.alertsHistory}
@@ -1713,12 +1618,14 @@ export function Dashboard() {
                                 setGranularity={handleGranularityChange}
                                 scaleMode={scaleMode}
                                 setScaleMode={setScaleMode}
-                            />
+                            >
+                                {summary}
+                            </ActivityBarChart>
                         </Suspense>
                     </div>
 
                     {/* World Map - Right */}
-                    <div className="h-[450px]">
+                    <div className="min-w-0 h-[clamp(280px,55vw,390px)] md:h-auto">
                         <Suspense fallback={<div className="text-center p-8 text-gray-500">{t('common.loadingMap')}</div>}>
                             <WorldMapCard
                                 data={statistics.allCountries}
@@ -1736,7 +1643,7 @@ export function Dashboard() {
 
                 {/* Top Statistics Grid */}
                 <div
-                    className="grid gap-8 md:grid-cols-2 2xl:grid-cols-4"
+                    className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:gap-4"
                     aria-busy={dashboardRefreshing}
                     aria-disabled={filterApplying}
                     inert={filterApplying ? true : undefined}
@@ -1750,7 +1657,7 @@ export function Dashboard() {
                         selectedValue={filters.country}
                         selectedValues={selectedCountryValues}
                         renderLabel={(item) => (
-                            <span className="text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}>
+                            <span className="block text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}>
                                 {item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}
                             </span>
                         )}
@@ -1776,7 +1683,7 @@ export function Dashboard() {
                         selectedValue={filters.scenario}
                         selectedValues={selectedScenarioValues}
                         renderLabel={(item) => (
-                            <ScenarioName name={item.label} showLink={true} />
+                            <ScenarioName name={item.label} showLink className="lg:[&>span]:sr-only" />
                         )}
                         total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
                         selectionDisabledReason={quickFilterDisabledReason}
@@ -1794,7 +1701,7 @@ export function Dashboard() {
                                 ? getCountryName(item.sourceCountryCode, language) ?? item.sourceCountryCode
                                 : null;
                             return (
-                                <div className="flex flex-col min-w-0 leading-tight">
+                                <div className="flex flex-col min-w-0 leading-tight lg:flex-row lg:gap-1.5">
                                     <span className="text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.label}>
                                         {item.label}
                                     </span>

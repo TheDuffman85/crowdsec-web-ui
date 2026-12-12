@@ -22,6 +22,7 @@ const { setLanguagePreferenceMock, tMock, useAuthMock } = vi.hoisted(() => {
     'pages.settings.language': 'Language',
     'pages.settings.languageDescription': 'Choose the language used by the interface.',
     'pages.settings.languageHelp': 'Browser default help.',
+    'pages.settings.theme': 'Theme',
     'pages.settings.font': 'Font',
     'pages.settings.fontAuto': 'Match language ({font})',
     'pages.settings.fontSystem': 'System default',
@@ -142,6 +143,7 @@ vi.mock('../../../lib/api', () => ({
   updateAllowlistsSidebarPreference: vi.fn(),
   updateStatisticsSidebarPreference: vi.fn(),
   updateLanguagePreference: vi.fn(async (language: string) => ({ success: true, language })),
+  updateThemePreference: vi.fn(async (theme: string) => ({ success: true, theme })),
   updateFontPreference: vi.fn(async (font: string) => ({ success: true, font })),
 }));
 

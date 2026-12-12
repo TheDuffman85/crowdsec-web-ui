@@ -1,7 +1,7 @@
 import { StatisticsSettings } from '../components/StatisticsSettings';
 import { DangerZoneSettings } from '../components/DangerZoneSettings';
 import { ExportSettings } from '../components/ExportSettings';
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import i18next from "i18next";
 import QRCode from "qrcode";
 import { useSearchParams } from "react-router-dom";
@@ -13,10 +13,11 @@ import { Badge } from "../components/ui/Badge";
 import { TabPanel, Tabs, type TabItem } from "../components/ui/Tabs";
 import { useRefresh } from "../contexts/useRefresh";
 import { useOptionalToast } from "../contexts/useToast";
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateManualDecisionScenarios, updateManualRefreshSetting, updateMetricsSidebarPreference } from "../lib/api";
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateThemePreference, updateManualDecisionScenarios, updateManualRefreshSetting, updateMetricsSidebarPreference } from "../lib/api";
 import { DEFAULT_MANUAL_DECISION_SCENARIO, isValidDecisionScenario, type ManagedSettingSource } from "../../../shared/contracts";
 import { apiUrl, withBasePath } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
+import { ThemeContext, type ThemeMode } from "../lib/theme";
 import { useAuth } from "../contexts/AuthContext";
 import { useBranding } from "../contexts/useBranding";
 import { AppLogo } from "../components/AppLogo";
@@ -158,6 +159,8 @@ export function Settings() {
     const [authSettings, setAuthSettings] = useState<AuthSettings | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [languagePreference, setLanguagePreferenceValue] = useState<LanguagePreference>(preference);
+    const [savedTheme, setTheme] = useContext(ThemeContext);
+    const [themePreference, setThemePreference] = useState<ThemeMode | null>(null);
     const [fontPreference, setFontPreferenceValue] = useState<FontPreference>(savedFontPreference);
     const [refreshInterval, setRefreshInterval] = useState(intervalMs);
     const [manualRefreshEnabled, setManualRefreshEnabled] = useState(false);
@@ -441,6 +444,11 @@ export function Settings() {
             if (hasFontChange) {
                 await updateFontPreference(fontPreference);
                 setFontPreference(fontPreference, { sync: false });
+            }
+            if (themePreference !== null) {
+                if (authEnabled) await updateThemePreference(themePreference);
+                setTheme(themePreference);
+                setThemePreference(null);
             }
             if (!metricsSidebarSource && hasMetricsSidebarChange) {
                 const payload = await updateMetricsSidebarPreference({ visible: metricsSidebarVisible });
@@ -906,11 +914,11 @@ export function Settings() {
                     <Card>
                         <CardHeader>
                             <CardTitle>{t("pages.settings.preferences")}</CardTitle>
-                            <CardDescription>{t("pages.settings.preferencesDescription")}</CardDescription>
+                            {authEnabled && <CardDescription>{t("pages.settings.preferencesDescription")}</CardDescription>}
                         </CardHeader>
                         <CardContent>
-                            <div className="grid gap-6 xl:grid-cols-2">
-                                <div className="space-y-2">
+                            <div className="grid gap-6 md:grid-cols-3">
+                                <div className="min-w-0 space-y-2">
                                     <label htmlFor="settings-language" className={labelClass}>
                                         {t("pages.settings.language")}
                                     </label>
@@ -932,7 +940,7 @@ export function Settings() {
                                     <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.languageHelp")}</p>
                                 </div>
 
-                                <div className="space-y-2">
+                                <div className="min-w-0 space-y-2">
                                     <label htmlFor="settings-font" className={labelClass}>
                                         {t("pages.settings.font")}
                                     </label>
@@ -955,69 +963,81 @@ export function Settings() {
                                     <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.fontHelp")}</p>
                                 </div>
 
-                                <div className="space-y-2">
-                                    <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-                                        <Switch
-                                            id="settings-metrics-sidebar"
-                                            checked={metricsSidebarVisible}
-                                            onCheckedChange={setMetricsSidebarVisible}
-                                            disabled={isSavingPreferences || Boolean(metricsSidebarSource)}
-                                        />
-                                        <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5">
-                                                <label htmlFor="settings-metrics-sidebar" className={labelClass}>
-                                                    {t("pages.settings.showMetricsInSidebar")}
-                                                </label>
-                                                {renderManagedLock(metricsSidebarSource)}
-                                            </div>
-                                            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                                {t("pages.settings.showMetricsInSidebarHelp")}
-                                            </p>
+                                <div className="min-w-0 space-y-2">
+                                    <label htmlFor="settings-theme" className={labelClass}>
+                                        {t("pages.settings.theme")}
+                                    </label>
+                                    <select
+                                        id="settings-theme"
+                                        value={themePreference ?? savedTheme}
+                                        onChange={(event) => setThemePreference(event.target.value as ThemeMode)}
+                                        disabled={isSavingPreferences}
+                                        className={inputClass}
+                                    >
+                                        <option value="system">{t("pages.settings.systemMode")}</option>
+                                        <option value="light">{t("pages.settings.lightMode")}</option>
+                                        <option value="dark">{t("pages.settings.darkMode")}</option>
+                                    </select>
+                                    <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.themeHelp")}</p>
+                                </div>
+
+                                <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+                                    <Switch
+                                        id="settings-metrics-sidebar"
+                                        checked={metricsSidebarVisible}
+                                        onCheckedChange={setMetricsSidebarVisible}
+                                        disabled={isSavingPreferences || Boolean(metricsSidebarSource)}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                            <label htmlFor="settings-metrics-sidebar" className={labelClass}>
+                                                {t("pages.settings.showMetricsInSidebar")}
+                                            </label>
+                                            {renderManagedLock(metricsSidebarSource)}
                                         </div>
+                                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            {t("pages.settings.showMetricsInSidebarHelp")}
+                                        </p>
                                     </div>
                                 </div>
 
-                                <div className="space-y-2">
-                                    <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-                                        <Switch
-                                            id="settings-allowlists-sidebar"
-                                            checked={allowlistsSidebarVisible}
-                                            onCheckedChange={setAllowlistsSidebarVisible}
-                                            disabled={isSavingPreferences || Boolean(allowlistsSidebarSource)}
-                                        />
-                                        <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5">
-                                                <label htmlFor="settings-allowlists-sidebar" className={labelClass}>
-                                                    {t("pages.settings.showAllowlistsInSidebar")}
-                                                </label>
-                                                {renderManagedLock(allowlistsSidebarSource)}
-                                            </div>
-                                            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                                {t("pages.settings.showAllowlistsInSidebarHelp")}
-                                            </p>
+                                <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+                                    <Switch
+                                        id="settings-allowlists-sidebar"
+                                        checked={allowlistsSidebarVisible}
+                                        onCheckedChange={setAllowlistsSidebarVisible}
+                                        disabled={isSavingPreferences || Boolean(allowlistsSidebarSource)}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                            <label htmlFor="settings-allowlists-sidebar" className={labelClass}>
+                                                {t("pages.settings.showAllowlistsInSidebar")}
+                                            </label>
+                                            {renderManagedLock(allowlistsSidebarSource)}
                                         </div>
+                                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            {t("pages.settings.showAllowlistsInSidebarHelp")}
+                                        </p>
                                     </div>
                                 </div>
 
-                                <div className="space-y-2">
-                                    <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-                                        <Switch
-                                            id="settings-statistics-sidebar"
-                                            checked={statisticsSidebarVisible}
-                                            onCheckedChange={setStatisticsSidebarVisible}
-                                            disabled={isSavingPreferences || Boolean(statisticsSidebarSource)}
-                                        />
-                                        <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5">
-                                                <label htmlFor="settings-statistics-sidebar" className={labelClass}>
-                                                    {t("pages.settings.showStatisticsInSidebar")}
-                                                </label>
-                                                {renderManagedLock(statisticsSidebarSource)}
-                                            </div>
-                                            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                                {t("pages.settings.showStatisticsInSidebarHelp")}
-                                            </p>
+                                <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+                                    <Switch
+                                        id="settings-statistics-sidebar"
+                                        checked={statisticsSidebarVisible}
+                                        onCheckedChange={setStatisticsSidebarVisible}
+                                        disabled={isSavingPreferences || Boolean(statisticsSidebarSource)}
+                                    />
+                                    <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                            <label htmlFor="settings-statistics-sidebar" className={labelClass}>
+                                                {t("pages.settings.showStatisticsInSidebar")}
+                                            </label>
+                                            {renderManagedLock(statisticsSidebarSource)}
                                         </div>
+                                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                            {t("pages.settings.showStatisticsInSidebarHelp")}
+                                        </p>
                                     </div>
                                 </div>
                             </div>

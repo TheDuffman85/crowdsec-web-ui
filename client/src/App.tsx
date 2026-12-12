@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useContext, useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from "./components/Layout";
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -10,6 +10,7 @@ import { useSyncStatus } from "./contexts/useSyncStatus";
 import { SyncOverlay } from "./components/SyncOverlay";
 import { getBasePath } from "./lib/basePath";
 import { normalizeLanguagePreference, useI18n } from "./lib/i18n";
+import { normalizeThemeMode, ThemeContext, useTheme } from "./lib/theme";
 import { normalizeFontPreference, useFont } from "./lib/font";
 
 const Statistics = lazy(async () => ({ default: (await import('./pages/Statistics')).Statistics }));
@@ -30,7 +31,7 @@ function RouteFallback() {
   return <div className="text-center p-8 text-gray-500">{t('app.loading')}</div>;
 }
 
-// Applies the language and font the signed-in user saved, so they follow the user across browsers.
+// Keep the browser choice for any display preference the user has not saved yet.
 function useUserPreferenceSync() {
   const { authenticated, preferences, user } = useAuth();
   const { setLanguagePreference } = useI18n();
@@ -38,6 +39,12 @@ function useUserPreferenceSync() {
   const userId = user?.userId;
   const language = preferences?.language;
   const font = preferences?.font;
+  const theme = preferences?.theme;
+  const [, setTheme] = useContext(ThemeContext);
+
+  useEffect(() => {
+    if (authenticated && userId !== undefined && theme) setTheme(normalizeThemeMode(theme));
+  }, [authenticated, setTheme, theme, userId]);
 
   useEffect(() => {
     if (!authenticated || userId === undefined) return;
@@ -183,14 +190,17 @@ function AuthenticatedRoutes() {
 }
 
 function App() {
+  const theme = useTheme();
   return (
-    <BrandingProvider>
-      <AuthProvider>
-        <BrowserRouter basename={getBasePath() || '/'}>
-          <AuthenticatedRoutes />
-        </BrowserRouter>
-      </AuthProvider>
-    </BrandingProvider>
+    <ThemeContext.Provider value={theme}>
+      <BrandingProvider>
+        <AuthProvider>
+          <BrowserRouter basename={getBasePath() || '/'}>
+            <AuthenticatedRoutes />
+          </BrowserRouter>
+        </AuthProvider>
+      </BrandingProvider>
+    </ThemeContext.Provider>
   );
 }
 

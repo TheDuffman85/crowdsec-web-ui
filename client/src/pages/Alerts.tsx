@@ -8,6 +8,9 @@ import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
 import { AddDecisionModal } from "../components/AddDecisionModal";
 import { HighlightedSearchInput } from "../components/HighlightedSearchInput";
+import { CompactTableToggle } from "../components/CompactTableToggle";
+import { useCompactTable } from "../lib/useCompactTable";
+import { FilterContextAction } from "../components/FilterBar";
 import { CollapsibleSearchControls } from "../components/CollapsibleSearchControls";
 import { SavedFiltersMenu } from "../components/SavedFiltersMenu";
 import { useRecentFilter } from "../lib/savedFilters";
@@ -34,6 +37,7 @@ import {
     loadStoredTableColumnOrders,
     loadStoredTableColumnPreferences,
     saveStoredTableColumnPreferences,
+    RESULT_TABLE_CLASS_NAME,
     STICKY_ACTIONS_CELL_CLASS_NAME,
     STICKY_ACTIONS_HEADER_CLASS_NAME,
     STICKY_ACTIONS_NESTED_CELL_CLASS_NAME,
@@ -352,6 +356,7 @@ export function Alerts() {
     const [instanceNames, setInstanceNames] = useState<Record<string, string>>({});
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
     const [tableColumnPreferences, setTableColumnPreferences] = useState<TableColumnPreferences>(() => loadStoredTableColumnPreferences());
+    const { phone, compact, setCompact } = useCompactTable();
     const [showColumnsModal, setShowColumnsModal] = useState(false);
     const [searchDraft, setSearchDraft] = useState(initialQueryParam);
     const [debouncedSearchDraft, setDebouncedSearchDraft] = useState(initialQueryParam);
@@ -526,15 +531,16 @@ export function Alerts() {
         ),
         [],
     );
+    const compactRows = compact && !groupedView;
     const visibleAlertColumnCount = visibleAlertColumns.length;
-    const alertTableColSpan = visibleAlertColumnCount + (canManageEnforcement ? 2 : 0) + (groupedView ? 1 : 0);
+    const alertTableColSpan = compactRows ? 1 + Number(canManageEnforcement) : visibleAlertColumnCount + (canManageEnforcement ? 2 : 0) + (groupedView ? 1 : 0);
     const alertTableRef = useRef<HTMLTableElement>(null);
-    // The grouped view tightens the cell padding, which the select and actions widths account for.
+    // Include horizontal cell padding in the select and actions widths.
     const alertColumnWidths = useTableColumnWidths('alerts', alertTableRef, [
-        ...(canManageEnforcement ? [{ id: 'select', fixedWidth: groupedView ? 40 : 64 }] : []),
+        ...(canManageEnforcement ? [{ id: 'select', fixedWidth: 40 }] : []),
         ...(groupedView ? [{ id: 'session', defaultWidth: 240 }] : []),
         ...visibleAlertColumns.map((id): TableLayoutColumn => ({ id })),
-        ...(canManageEnforcement ? [{ id: 'actions', fixedWidth: groupedView ? 136 : 160 }] : []),
+        ...(canManageEnforcement ? [{ id: 'actions', fixedWidth: 136 }] : []),
     ]);
     const isAlertColumnVisible = useCallback((columnId: TableColumnId) => (
         visibleAlertColumns.includes(columnId)
@@ -1580,7 +1586,8 @@ export function Alerts() {
         skipSearchParamSyncRef.current = currentQuery === query ? null : query;
         if (currentQuery !== query) {
             const nextParams = new URLSearchParams(searchParams);
-            nextParams.set('q', query);
+            if (query) nextParams.set('q', query);
+            else nextParams.delete('q');
             setSearchParams(nextParams);
         }
     }, [cancelSearchDebounce, searchParams, setSearchParams]);
@@ -1873,6 +1880,7 @@ export function Alerts() {
         dateRange: quickFilterDateRange,
         onDateRangeChange: applyDateRange,
         onClearAll: clearQuickFilters,
+        onResetQuery: appliedQuery ? clearAllFilters : undefined,
         lookbackHours,
         simulation: simulationsEnabled
             ? { value: quickFilterSimulation, onChange: applySimulationSelection }
@@ -2020,7 +2028,7 @@ export function Alerts() {
                                         {activeDecisionCount > 0 && (
                                             <Link
                                                 to={buildDecisionListHref(alert.id, { simulation: decisionFilter, instanceId: alert.instance_id })}
-                                                className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
+                                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
                                                 title={t('pages.alerts.viewActiveDecisions', { count: activeDecisionCount })}
                                             >
                                                 <Shield size={14} className="fill-current" />
@@ -2031,7 +2039,7 @@ export function Alerts() {
                                         {expiredDecisionCount > 0 && (
                                             <Link
                                                 to={buildDecisionListHref(alert.id, { includeExpired: true, simulation: decisionFilter, instanceId: alert.instance_id })}
-                                                className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+                                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
                                                 title={t('pages.alerts.viewExpiredDecisions', { count: expiredDecisionCount })}
                                             >
                                                 <Shield size={14} className="opacity-50" />
@@ -2064,7 +2072,7 @@ export function Alerts() {
                                 event.stopPropagation();
                                 openAlertDecision(alert);
                             }}
-                            className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors p-2 rounded-full relative z-10 cursor-pointer"
+                            className="text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-colors p-2 rounded-md relative z-10 cursor-pointer"
                             title={t('pages.decisions.addDecision')}
                             aria-label={t('pages.decisions.addDecision')}
                         >
@@ -2078,7 +2086,7 @@ export function Alerts() {
                                 setPendingDeleteErrorInfo(null);
                                 setPendingDeleteAction({ kind: "ip", ip: sourceValue });
                             }}
-                            className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-full relative z-10 cursor-pointer"
+                            className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-md relative z-10 cursor-pointer"
                             title={t('common.deleteAllForIp', { value: sourceValue })}
                             aria-label={t('common.deleteAllForIp', { value: sourceValue })}
                         >
@@ -2087,7 +2095,7 @@ export function Alerts() {
                     )}
                     <button
                         onClick={(e) => (session ? requestSessionDelete(session, e) : requestDelete(alert, e))}
-                        className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-full relative z-10 cursor-pointer"
+                        className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-md relative z-10 cursor-pointer"
                         title={deleteLabel}
                         aria-label={deleteLabel}
                     >
@@ -2151,7 +2159,7 @@ export function Alerts() {
                                 {decisionCounts.active > 0 && (
                                     <Link
                                         to={buildDecisionListHref(session.decision_alert_ids, { simulation: decisionFilter, instanceId: session.latest.instance_id })}
-                                        className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
+                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
                                         title={t('pages.alerts.viewActiveDecisions', { count: decisionCounts.active })}
                                     >
                                         <Shield size={14} className="fill-current" />
@@ -2162,7 +2170,7 @@ export function Alerts() {
                                 {decisionCounts.expired > 0 && (
                                     <Link
                                         to={buildDecisionListHref(session.decision_alert_ids, { includeExpired: true, simulation: decisionFilter, instanceId: session.latest.instance_id })}
-                                        className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
                                         title={t('pages.alerts.viewExpiredDecisions', { count: decisionCounts.expired })}
                                     >
                                         <Shield size={14} className="opacity-50" />
@@ -2299,179 +2307,139 @@ export function Alerts() {
     const alertTableRowCount = groupedView ? alertSessions.length : visibleAlerts.length;
 
     return (
-        <div className="space-y-6">
-            <div
-                data-testid="alerts-summary"
-                className="flex min-h-[1.5rem] items-center justify-between gap-3 text-sm text-gray-500"
-            >
-                <span>{summaryText}</span>
-                <span
-                    className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0'}`}
-                    aria-live="polite"
-                >
-                    <span className="h-2 w-2 rounded-full bg-primary-500 animate-pulse" aria-hidden="true" />
-                    {t('common.refreshing')}
-                </span>
-            </div>
-
-            {canManageEnforcement && (
-                <div className="flex items-center gap-3">
-                    <button
-                        onClick={() => {
-                            setPendingDeleteErrorInfo(null);
-                            setPendingDeleteAction({
-                                kind: "selected",
-                                refs: selectedFilteredAlertRefs,
-                                sessions: groupedView ? selectedAlertSessions : undefined,
-                            });
-                        }}
-                        disabled={selectedAlertCount === 0}
-                        className="rounded-md bg-red-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        {t('pages.alerts.deleteSelected')}
-                    </button>
-                </div>
-            )}
-
+        <div className="space-y-4">
             {/* Error Message */}
             {errorInfo && (
                 <ErrorBanner errorInfo={errorInfo} onDismiss={() => setErrorInfo(null)} />
             )}
 
-            {/* Show active filters */}
-            {(appliedQuery || (simulationsEnabled && searchParams.get("simulation"))) && (
-                <div className="flex flex-wrap gap-2">
-                    {appliedQuery && (
-                        <Badge variant="secondary" className="flex items-center gap-1 max-w-full">
-                            <span className="font-semibold">{t('common.search')}:</span>
-                            <span className="font-mono text-xs truncate max-w-[320px]">{appliedQuery}</span>
-                            <button
-                                onClick={() => {
-                                    const nextParams = new URLSearchParams(searchParams);
-                                    nextParams.delete("q");
-                                    cancelSearchDebounce();
-                                    setSearchDraft("");
-                                    setDebouncedSearchDraft("");
-                                    setSearchParams(nextParams);
-                                }}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-                    {simulationsEnabled && searchParams.get("simulation") && (
-                        <Badge variant="secondary" className="flex items-center gap-1">
-                            <span className="font-semibold">{t('pages.dashboard.simulation')}:</span> {searchParams.get("simulation")}
-                            <button
-                                onClick={() => {
-                                    const newParams = new URLSearchParams(searchParams);
-                                    newParams.delete("simulation");
-                                    setSearchParams(newParams);
-                                }}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-                    <button
-                        onClick={clearAllFilters}
-                        className="text-xs text-gray-500 hover:text-gray-900 dark:hover:text-gray-300 underline"
+            <div className="flex flex-wrap items-start gap-x-1.5 gap-y-2 min-[380px]:gap-x-2 sm:flex-nowrap max-[380px]:[&_button.min-h-11]:min-w-9 max-[380px]:[&_button.min-h-11]:px-2">
+                <button
+                    type="button"
+                    onClick={() => {
+                        if (compactRows) setCompact(false);
+                        setShowColumnsModal(true);
+                    }}
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700"
+                    aria-label={t('components.tableColumns.chooseAlertColumns')}
+                    title={t('components.tableColumns.chooseColumns')}
+                >
+                    <Columns3 size={18} />
+                </button>
+                <button
+                    type="button"
+                    onClick={toggleGroupedView}
+                    aria-label={t('pages.alerts.groupByIp')}
+                    aria-pressed={groupedView}
+                    title={t('pages.alerts.groupByIpDescription')}
+                    className={`mr-auto inline-flex min-h-11 flex-shrink-0 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors ${groupedView
+                        ? 'border-primary-300 bg-primary-50 text-primary-700 hover:bg-primary-100 dark:border-primary-700 dark:bg-primary-900/30 dark:text-primary-300 dark:hover:bg-primary-900/40'
+                        : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}`}
+                >
+                    <Layers size={18} aria-hidden="true" />
+                    <span className="hidden sm:inline">{t('pages.alerts.groupByIp')}</span>
+                </button>
+                <div className="contents sm:ml-auto sm:flex sm:min-w-0 sm:flex-1 sm:items-start sm:justify-end sm:gap-2 lg:ml-2">
+                    <CollapsibleSearchControls
+                        inputRef={searchInputRef}
+                        onHelp={() => setShowSearchSyntaxModal(true)}
+                        query={searchDraft}
+                        onClear={() => applySavedFilter('')}
+                        footer={(queryError || quickFilterDisabledReason) ? (
+                            <div className="space-y-1">
+                                {queryError && (
+                                    <p id="alerts-search-error" className="text-xs text-red-600 dark:text-red-400">
+                                        {t('common.searchSyntaxError', { position: queryError.position + 1, message: queryError.message })}
+                                    </p>
+                                )}
+                                {quickFilterDisabledReason && (
+                                    <QuickFilterDisabledNotice reason={quickFilterDisabledReason} />
+                                )}
+                            </div>
+                        ) : undefined}
                     >
-                        {t('common.resetAllFilters')}
-                    </button>
-                </div>
-            )
-            }
-
-            <div className="space-y-2">
-                <div className="flex flex-wrap items-start gap-x-1.5 gap-y-2 min-[360px]:gap-x-2 sm:flex-nowrap">
-                    <button
-                        type="button"
-                        onClick={() => setShowColumnsModal(true)}
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700"
-                        aria-label={t('components.tableColumns.chooseAlertColumns')}
-                        title={t('components.tableColumns.chooseColumns')}
-                    >
-                        <Columns3 size={18} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={toggleGroupedView}
-                        aria-label={t('pages.alerts.groupByIp')}
-                        aria-pressed={groupedView}
-                        title={t('pages.alerts.groupByIpDescription')}
-                        className={`mr-auto inline-flex min-h-11 flex-shrink-0 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors ${groupedView
-                            ? 'border-primary-300 bg-primary-50 text-primary-700 hover:bg-primary-100 dark:border-primary-700 dark:bg-primary-900/30 dark:text-primary-300 dark:hover:bg-primary-900/40'
-                            : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}`}
-                    >
-                        <Layers size={18} aria-hidden="true" />
-                        <span className="hidden sm:inline">{t('pages.alerts.groupByIp')}</span>
-                    </button>
-                    <div className="contents sm:ml-auto sm:flex sm:min-w-0 sm:flex-1 sm:items-start sm:justify-end sm:gap-2">
-                        <CollapsibleSearchControls
-                            inputRef={searchInputRef}
-                            onHelp={() => setShowSearchSyntaxModal(true)}
-                            forceExpanded={Boolean(quickFilterDisabledReason)}
-                            stackInputOnMobile
-                            footer={(queryError || quickFilterDisabledReason) ? (
-                                <div className="space-y-1">
-                                    {queryError && (
-                                        <p id="alerts-search-error" className="text-xs text-red-600 dark:text-red-400">
-                                            {t('common.searchSyntaxError', { position: queryError.position + 1, message: queryError.message })}
-                                        </p>
-                                    )}
-                                    {quickFilterDisabledReason && (
-                                        <QuickFilterDisabledNotice reason={quickFilterDisabledReason} />
-                                    )}
-                                </div>
-                            ) : undefined}
-                        >
-                            <HighlightedSearchInput
-                                ref={searchInputRef}
-                                searchPage="alerts"
-                                showSearchIcon={false}
-                                containerClassName="sm:rounded-r-none"
-                                className="sm:rounded-r-none"
-                                searchFeatures={searchValidationFeatures}
-                                placeholder={t('pages.alerts.filterPlaceholder')}
-                                value={searchDraft}
-                                error={queryError}
-                                onChange={(e) => {
-                                    searchDraftRef.current = e.target.value;
-                                    setSearchDraft(e.target.value);
-                                    updateSearchSelectionFromInput(e.target);
-                                }}
-                                onClick={(e) => updateSearchSelectionFromInput(e.currentTarget)}
-                                onKeyUp={(e) => updateSearchSelectionFromInput(e.currentTarget)}
-                                onSelect={(e) => updateSearchSelectionFromInput(e.currentTarget)}
-                                aria-invalid={queryError ? 'true' : 'false'}
-                                aria-describedby={queryError ? 'alerts-search-error' : undefined}
-                            />
-                        </CollapsibleSearchControls>
-                        <SavedFiltersMenu page="alerts" query={searchDraft} onApply={applySavedFilter} />
-                        <QuickFilters {...quickFilterProps} onOpenChange={setQuickFiltersOpen} />
-                    </div>
+                        <HighlightedSearchInput
+                            ref={searchInputRef}
+                            searchPage="alerts"
+                            showSearchIcon={false}
+                            containerClassName="rounded-r-none"
+                            className="rounded-r-none"
+                            searchFeatures={searchValidationFeatures}
+                            placeholder={t('pages.alerts.filterPlaceholder')}
+                            value={searchDraft}
+                            error={queryError}
+                            onChange={(e) => {
+                                searchDraftRef.current = e.target.value;
+                                setSearchDraft(e.target.value);
+                                updateSearchSelectionFromInput(e.target);
+                            }}
+                            onClick={(e) => updateSearchSelectionFromInput(e.currentTarget)}
+                            onKeyUp={(e) => updateSearchSelectionFromInput(e.currentTarget)}
+                            onSelect={(e) => updateSearchSelectionFromInput(e.currentTarget)}
+                            aria-invalid={queryError ? 'true' : 'false'}
+                            aria-describedby={queryError ? 'alerts-search-error' : undefined}
+                        />
+                    </CollapsibleSearchControls>
+                    <SavedFiltersMenu page="alerts" query={searchDraft} onApply={applySavedFilter} />
+                    <QuickFilters {...quickFilterProps} onOpenChange={setQuickFiltersOpen} />
                 </div>
             </div>
 
             <div
-                className="bg-white dark:bg-gray-800 shadow-sm rounded-lg overflow-clip border border-gray-200 dark:border-gray-700"
+                className="bg-white dark:bg-gray-800 rounded-xl overflow-clip border border-gray-200 dark:border-gray-700"
                 aria-busy={tableBusy}
             >
+                <div
+                    data-testid="alerts-summary"
+                    className="relative flex min-h-[1.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs text-gray-600 sm:px-4 sm:py-3 sm:text-sm dark:text-gray-300"
+                >
+                    <span className="mr-auto">{summaryText}</span>
+                    {currentSimulationFilter !== 'all' && (
+                        <FilterContextAction label={t(currentSimulationFilter === 'live' ? 'common.live' : 'pages.dashboard.simulation')} onClear={() => {
+                            const next = new URLSearchParams(searchParams);
+                            next.delete('simulation');
+                            setSearchParams(next);
+                        }} />
+                    )}
+                    {phone && !groupedView && <CompactTableToggle compact={compact} onChange={setCompact} />}
+                    <span
+                        className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0 max-sm:hidden'}`}
+                        aria-live="polite"
+                    >
+                        <span className="h-2 w-2 rounded-full bg-primary-500 animate-pulse" aria-hidden="true" />
+                        {t('common.refreshing')}
+                    </span>
+                    {canManageEnforcement && (
+                        <button
+                            aria-label={t('pages.alerts.deleteSelected')}
+                            onClick={() => {
+                                setPendingDeleteErrorInfo(null);
+                                setPendingDeleteAction({
+                                    kind: "selected",
+                                    refs: selectedFilteredAlertRefs,
+                                    sessions: groupedView ? selectedAlertSessions : undefined,
+                                });
+                            }}
+                            disabled={selectedAlertCount === 0}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-red-300 px-2 py-2 text-xs sm:px-3 sm:text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30 dark:disabled:border-gray-700 dark:disabled:text-gray-400"
+                        >
+                            <Trash2 size={15} aria-hidden="true" />
+                            <span className="max-sm:hidden">{t('pages.alerts.deleteSelected')}</span>
+                        </button>
+                    )}
+                </div>
                 <HorizontalScrollArea>
-                    {/* The grouped view adds the Session column, so it tightens every cell to make room. Its rows are tall, so their cells start at the top. */}
+                    {/* Grouped sessions can span several lines. Align their cells to the top. */}
                     <table
                         ref={alertTableRef}
-                        {...alertColumnWidths.tableProps}
-                        className={`min-w-full divide-y divide-gray-200 dark:divide-gray-700 transition-opacity duration-200 ${groupedView ? '[&_td]:px-3 [&_td]:align-top [&_th]:px-3' : ''}`}
+                        {...(compactRows ? {} : alertColumnWidths.tableProps)}
+                        className={`${compactRows ? 'w-full table-fixed' : ''} ${RESULT_TABLE_CLASS_NAME} transition-opacity duration-200 ${groupedView ? '[&_td]:align-top' : ''}`}
                     >
-                        <TableColumnGroup columnWidths={alertColumnWidths} />
+                        {!compactRows && <TableColumnGroup columnWidths={alertColumnWidths} />}
                         <thead className="bg-gray-50 dark:bg-gray-900/50">
                             <tr>
                                 {canManageEnforcement && (
-                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                    <th className="w-10 px-3 py-3 text-left">
                                         <input
                                             ref={selectAllAlertsRef}
                                             type="checkbox"
@@ -2491,7 +2459,14 @@ export function Alerts() {
                                         className="w-px whitespace-nowrap px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider"
                                     />
                                 )}
-                                {visibleAlertColumns.map((columnId) => {
+                                {compactRows ? (
+                                    <th className="py-2 text-left text-xs text-gray-600 dark:text-gray-300">
+                                        <div className="flex justify-between">
+                                            <span>{t('tableColumns.scenario')}</span>
+                                            <span>{t('tableColumns.time')}</span>
+                                        </div>
+                                    </th>
+                                ) : visibleAlertColumns.map((columnId) => {
                                     const column = alertColumnDefinitionById.get(columnId);
                                     if (!column) {
                                         return null;
@@ -2507,7 +2482,7 @@ export function Alerts() {
                                         />
                                     );
                                 })}
-                                {canManageEnforcement && (
+                                {canManageEnforcement && !compactRows && (
                                     <th className={`px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${STICKY_ACTIONS_HEADER_CLASS_NAME}`}>{t('tableColumns.actions')}</th>
                                 )}
                             </tr>
@@ -2529,7 +2504,8 @@ export function Alerts() {
                                             key={rowKey}
                                             ref={isLastElement ? lastAlertElementRef : null}
                                             onClick={() => handleAlertClick(alert)}
-                                            className="group hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors cursor-pointer"
+                                            aria-selected={isSelected}
+                                            className="group hover:bg-gray-50 aria-selected:bg-primary-50 dark:hover:bg-gray-700/50 dark:aria-selected:bg-primary-900/40 transition-colors cursor-pointer"
                                         >
                                             {canManageEnforcement && (
                                                 <td className="px-6 py-4 whitespace-nowrap text-sm" onClick={(e) => e.stopPropagation()}>
@@ -2542,8 +2518,34 @@ export function Alerts() {
                                                     />
                                                 </td>
                                             )}
-                                            {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}
-                                            {canManageEnforcement && renderAlertActionsCell(alert)}
+                                            {compactRows ? (
+                                                <td>
+                                                    <button
+                                                        type="button"
+                                                        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-left text-xs"
+                                                        onClick={(event) => {
+                                                            event.stopPropagation();
+                                                            void handleAlertClick(alert);
+                                                        }}
+                                                    >
+                                                        <span className="truncate text-sm font-semibold" title={alert.scenario}>
+                                                            {alert.scenario?.split('/').pop() || alert.reason || `#${alert.id}`}
+                                                        </span>
+                                                        <TimeDisplay timestamp={alert.created_at} className="row-span-2 !items-end" />
+                                                        <span className="flex min-w-0 items-center gap-1.5">
+                                                            {alert.source?.cn && alert.source.cn !== 'Unknown' && <CountryFlag code={alert.source.cn} />}
+                                                            <span className="truncate font-mono">{getAlertSourceValue(alert.source) || '—'}</span>
+                                                        </span>
+                                                        {combinedScope && <span className="truncate text-gray-500 dark:text-gray-400">{alert.instance_name || alert.instance_id}</span>}
+                                                        {simulationsEnabled && isSimulatedAlert(alert) && <Badge variant="warning">{t('pages.dashboard.simulation')}</Badge>}
+                                                    </button>
+                                                </td>
+                                            ) : (
+                                                <>
+                                                    {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}
+                                                    {canManageEnforcement && renderAlertActionsCell(alert)}
+                                                </>
+                                            )}
                                         </tr>
                                     );
                                 })
@@ -2810,7 +2812,7 @@ export function Alerts() {
                                                                             ? (isSimulatedDecision(decision) ? 'simulated' : 'live')
                                                                             : undefined,
                                                                     })}
-                                                                    className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
+                                                                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
                                                                     title={t('pages.alerts.viewActiveDecision')}
                                                                 >
                                                                     <Shield size={14} className="fill-current" />
@@ -2827,7 +2829,7 @@ export function Alerts() {
                                                                             ? (isSimulatedDecision(decision) ? 'simulated' : 'live')
                                                                             : undefined,
                                                                     })}
-                                                                    className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+                                                                    className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
                                                                     title={t('pages.alerts.viewExpiredDecision')}
                                                                 >
                                                                     <Shield size={14} className="opacity-50" />

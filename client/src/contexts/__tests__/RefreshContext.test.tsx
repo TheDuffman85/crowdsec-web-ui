@@ -146,6 +146,25 @@ function makeConfig(
 }
 
 describe('RefreshContext', () => {
+  test('publishes the current LAPI status on config refresh', async () => {
+    function ConnectionProbe() {
+      const { lapiConnections } = useRefresh();
+      return <span>{JSON.stringify(lapiConnections)}</span>;
+    }
+    const config = makeConfig()!;
+    vi.mocked(fetchConfig).mockResolvedValueOnce(config).mockResolvedValueOnce({
+      ...config,
+      instances: ['primary', 'secondary'].map((id, index) => ({
+        id, name: id, prometheus: [], sync_status: config.sync_status,
+        lapi_status: { ...config.lapi_status, isConnected: index === 0 },
+      })),
+    });
+    render(<RefreshProvider><ConnectionProbe /></RefreshProvider>);
+    expect(await screen.findByText('{"default":true}')).toBeVisible();
+    window.dispatchEvent(new Event('manual-refresh-setting-changed'));
+    expect(await screen.findByText('{"primary":true,"secondary":false}')).toBeVisible();
+  });
+
   test('shows historical sync status immediately while a full refresh runs', async () => {
     let releaseRefresh: ((response: Response) => void) | null = null;
     const fetchSpy = vi.fn(async () => new Promise<Response>((resolve) => {

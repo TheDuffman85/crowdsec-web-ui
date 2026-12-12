@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect, useCallback, type PointerEvent as ReactPointerEvent } from 'react';
+import { useMemo, useRef, useState, useEffect, useCallback, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import {
     BarChart,
     Bar,
@@ -6,11 +6,10 @@ import {
     YAxis,
     CartesianGrid,
     Tooltip,
-    Legend,
     ResponsiveContainer
 } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
-import { BarChart3, ShieldAlert, Gavel } from 'lucide-react';
+import { ShieldAlert, Gavel } from 'lucide-react';
 import type { ActivityChartSeriesPoint, DateRangeSelection } from '../types';
 import { DASHBOARD_COLORS } from '../lib/dashboardColors';
 import { useI18n } from '../lib/i18n';
@@ -138,6 +137,7 @@ const getSymlogTicks = (maxValue: number, targetTickCount = SYMLOG_TICK_TARGET) 
 };
 
 interface ActivityBarChartProps {
+    children?: ReactNode;
     alertsData: ActivityChartSeriesPoint[];
     decisionsData: ActivityChartSeriesPoint[];
     activeDecisionsData?: ActivityChartSeriesPoint[];
@@ -191,7 +191,7 @@ export const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) =>
                     return (
                         <div key={index} className="flex items-center gap-2 mb-1 last:mb-0">
                             <Icon className="w-4 h-4" style={{ color: entry.color }} />
-                            <span className="text-sm" style={{ color: entry.color }}>
+                            <span className="text-sm text-gray-800 dark:text-gray-100">
                                 {entry.name || t('components.dashboardCharts.value')}: {entry.value ?? 0}
                                 {activeDecisionCount !== undefined && (
                                     <> ({activeDecisionCount.toLocaleString()} {t('common.active').toLocaleLowerCase(language)})</>
@@ -210,6 +210,7 @@ export const CustomTooltip = ({ active, payload, label }: CustomTooltipProps) =>
  * Combined Bar Chart for Alerts and Decisions
  */
 export function ActivityBarChart({
+    children,
     alertsData,
     decisionsData,
     activeDecisionsData = [],
@@ -388,6 +389,13 @@ export function ActivityBarChart({
         }
         return Object.values(merged).sort((left, right) => left.date.localeCompare(right.date));
     }, [unfilteredAlertsData, unfilteredDecisionsData, unfilteredSimulatedAlertsData, unfilteredSimulatedDecisionsData]);
+
+    // A single SVG path keeps the range overview cheap even for hourly histories.
+    const overview = useMemo(() => {
+        const counts = sliderData.map(bucket => bucket.alerts + bucket.simulatedAlerts);
+        const peak = counts.reduce((max, count) => Math.max(max, count), 1);
+        return counts.map((count, i) => `M${i + 0.5} 1V${1 - count / peak}`).join('');
+    }, [sliderData]);
 
     // Slider Brush Logic
     const [localBrushState, setLocalBrushState] = useState<BrushWindow>({ startIndex: 0, endIndex: 0 });
@@ -623,9 +631,8 @@ export function ActivityBarChart({
     return (
         <Card className="h-full outline-none flex flex-col">
             <CardHeader className="flex-none">
-                <div className="flex w-full flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex w-full flex-wrap items-center justify-between gap-2">
                     <CardTitle>
-                        <BarChart3 className="w-5 h-5 text-primary-600 dark:text-primary-400" />
                         {t('components.dashboardCharts.activityHistory')}
                         {showSelectionSummary && (
                             <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">
@@ -641,36 +648,32 @@ export function ActivityBarChart({
                             </span>
                         )}
                     </CardTitle>
-                    <div className="flex w-full flex-nowrap items-center gap-2 sm:w-auto sm:gap-3">
-                        <div className="flex p-1 bg-gray-100 dark:bg-gray-800 rounded-lg" role="group" aria-label={t('components.dashboardCharts.scaleAria')}>
+                    <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto">
+                        <div className="flex divide-x divide-gray-200 rounded-md border border-gray-200 dark:border-gray-600 dark:divide-gray-600" role="group" aria-label={t('components.dashboardCharts.scaleAria')}>
                             {scaleModes.map((mode) => (
                                 <button
                                     key={mode}
+                                    aria-pressed={resolvedScaleMode === mode}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         handleScaleModeChange(mode);
                                     }}
-                                    className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${resolvedScaleMode === mode
-                                        ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm'
-                                        : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
-                                        }`}
+                                    className="px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors first:rounded-l-md last:rounded-r-md hover:bg-gray-50 aria-pressed:bg-primary-50 aria-pressed:text-primary-700 dark:text-gray-300 dark:hover:bg-gray-700 dark:aria-pressed:bg-primary-900/40 dark:aria-pressed:text-primary-300"
                                 >
                                     {t(mode === 'linear' ? 'components.dashboardCharts.linear' : 'components.dashboardCharts.symlog')}
                                 </button>
                             ))}
                         </div>
-                        <div className="flex p-1 bg-gray-100 dark:bg-gray-800 rounded-lg" role="group" aria-label={t('components.dashboardCharts.granularityAria')}>
+                        <div className="flex divide-x divide-gray-200 rounded-md border border-gray-200 dark:border-gray-600 dark:divide-gray-600" role="group" aria-label={t('components.dashboardCharts.granularityAria')}>
                             {granularities.map((g) => (
                                 <button
                                     key={g}
+                                    aria-pressed={granularity === g}
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         setGranularity(g);
                                     }}
-                                    className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${granularity === g
-                                        ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm'
-                                        : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-300'
-                                        }`}
+                                    className="px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors first:rounded-l-md last:rounded-r-md hover:bg-gray-50 aria-pressed:bg-primary-50 aria-pressed:text-primary-700 dark:text-gray-300 dark:hover:bg-gray-700 dark:aria-pressed:bg-primary-900/40 dark:aria-pressed:text-primary-300"
                                 >
                                     {t(g === 'day' ? 'components.dashboardCharts.day' : 'components.dashboardCharts.hour')}
                                 </button>
@@ -679,37 +682,38 @@ export function ActivityBarChart({
                     </div>
                 </div>
             </CardHeader>
-            <CardContent className="flex-1 min-h-0 flex flex-col gap-0">
+            <CardContent className="flex-1 min-h-0 flex flex-col gap-2 px-4 pt-3 pb-1 lg:[@media(max-height:900px)]:gap-1 lg:[@media(max-height:900px)]:pt-1">
+                {children}
                 {/* Main Chart Section */}
                 <div className="flex-1 min-h-0 outline-none relative">
                     <ResponsiveContainer width="100%" height="100%">
                         <BarChart
                             data={filteredData}
-                            margin={{ top: 20, right: 30, left: 20, bottom: 0 }}
+                            margin={{ top: 12, right: 8, left: 0, bottom: 0 }}
                             barGap={2}
                         >
-                            <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                            <XAxis dataKey="label" stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
+                            <CartesianGrid vertical={false} stroke="currentColor" opacity={0.1} />
+                            <XAxis dataKey="label" className="text-gray-500 dark:text-gray-400" stroke="currentColor" fontSize={11} tickLine={false} axisLine={false} />
                             <YAxis
-                                stroke="#888888"
-                                fontSize={12}
+                                className="text-gray-500 dark:text-gray-400" stroke="currentColor"
+                                fontSize={11}
                                 tickLine={false}
                                 axisLine={false}
-                                width={56}
+                                width={42}
+                                allowDecimals={false}
                                 scale={resolvedScaleMode}
                                 domain={[0, yAxisMax]}
                                 ticks={isSymlogScale ? symlogTicks : undefined}
                                 tickFormatter={formatCount}
                             />
                             <Tooltip content={<CustomTooltip />} cursor={false} />
-                            <Legend verticalAlign="top" height={36} />
                             <Bar
                                 isAnimationActive={false}
                                 dataKey="alerts"
                                 name={t('components.dashboardCharts.alerts')}
                                 fill={DASHBOARD_COLORS.liveAlerts}
                                 stroke="none"
-                                radius={[4, 4, 0, 0]}
+                                radius={[2, 2, 0, 0]}
                                 maxBarSize={40}
                                 stackId="alerts"
                                 minPointSize={getMinBarPointSize}
@@ -721,7 +725,7 @@ export function ActivityBarChart({
                                     name={t('components.dashboardCharts.simulationAlerts')}
                                     fill={DASHBOARD_COLORS.simulatedAlerts}
                                     stroke="none"
-                                    radius={[4, 4, 0, 0]}
+                                    radius={[2, 2, 0, 0]}
                                     maxBarSize={40}
                                     stackId="alerts"
                                     minPointSize={getMinBarPointSize}
@@ -733,7 +737,7 @@ export function ActivityBarChart({
                                 name={t('components.dashboardCharts.decisions')}
                                 fill={DASHBOARD_COLORS.liveDecisions}
                                 stroke="none"
-                                radius={[4, 4, 0, 0]}
+                                radius={[2, 2, 0, 0]}
                                 maxBarSize={40}
                                 stackId="decisions"
                                 minPointSize={getMinBarPointSize}
@@ -745,7 +749,7 @@ export function ActivityBarChart({
                                     name={t('components.dashboardCharts.simulationDecisions')}
                                     fill={DASHBOARD_COLORS.simulatedDecisions}
                                     stroke="none"
-                                    radius={[4, 4, 0, 0]}
+                                    radius={[2, 2, 0, 0]}
                                     maxBarSize={40}
                                     stackId="decisions"
                                     minPointSize={getMinBarPointSize}
@@ -756,13 +760,13 @@ export function ActivityBarChart({
                 </div>
 
                 {/* Slider Section */}
-                <div className="mt-4 h-[60px] outline-none relative px-[60px] pr-[30px]">
+                <div className="h-[54px] lg:[@media(max-height:900px)]:h-11 outline-none relative pl-[42px] pr-2">
                     <div
                         ref={sliderTrackRef}
                         data-testid="activity-slider-track"
                         data-label-layout={showSliderLabels ? 'below' : 'hidden'}
                         data-label-offset-active={showSliderLabels && (sliderLabelOffsets.start !== 0 || sliderLabelOffsets.end !== 0) ? 'true' : 'false'}
-                        className="relative h-10 rounded-md border border-slate-300/80 bg-slate-100/70 shadow-inner dark:border-gray-600/40 dark:bg-gray-700/25 select-none touch-none overflow-visible"
+                        className="relative h-7 rounded-sm border border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-900 select-none touch-none overflow-visible"
                         onPointerEnter={() => setIsSliderHovered(true)}
                         onPointerLeave={() => {
                             if (!isDraggingState) {
@@ -773,6 +777,11 @@ export function ActivityBarChart({
                         onPointerUp={handleSliderPointerEnd}
                         onPointerCancel={handleSliderPointerEnd}
                     >
+                        {overview && (
+                            <svg aria-hidden="true" viewBox={`0 0 ${sliderBucketCount} 1`} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full text-primary-400/50">
+                                <path d={overview} stroke="currentColor" strokeWidth={0.8} />
+                            </svg>
+                        )}
                         {showSliderLabels && (
                             <>
                                 <span
@@ -812,7 +821,7 @@ export function ActivityBarChart({
                             data-testid="activity-range-selection"
                             data-start-index={startIndex}
                             data-end-index={endIndex}
-                            className="pointer-events-none absolute top-0 bottom-0 z-0 border border-slate-500/90 bg-slate-500/20 dark:border-gray-300/80 dark:bg-gray-300/25"
+                            className="pointer-events-none absolute top-0 bottom-0 z-0 border-y border-gray-400 bg-primary-500/10"
                             style={{
                                 left: `${sliderSelectionLeftPercent}%`,
                                 width: `${sliderSelectionWidthPercent}%`,
@@ -826,7 +835,7 @@ export function ActivityBarChart({
                             aria-label={t('components.dashboardCharts.adjustRangeStart')}
                         >
                             <div
-                                className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-[6px] -translate-x-1/2 -translate-y-1/2 bg-slate-500 dark:bg-gray-200/90"
+                                className="pointer-events-none absolute left-1/2 top-1/2 h-7 w-2 rounded-xs -translate-x-1/2 -translate-y-1/2 bg-gray-500 dark:bg-gray-400"
                             >
                                 <span className="absolute left-1/2 top-1/2 h-4 w-px -translate-x-1/2 -translate-y-1/2 bg-slate-100/90 dark:bg-gray-600/80 pointer-events-none" />
                             </div>
@@ -839,7 +848,7 @@ export function ActivityBarChart({
                             aria-label={t('components.dashboardCharts.adjustRangeEnd')}
                         >
                             <div
-                                className="pointer-events-none absolute left-1/2 top-1/2 h-10 w-[6px] -translate-x-1/2 -translate-y-1/2 bg-slate-500 dark:bg-gray-200/90"
+                                className="pointer-events-none absolute left-1/2 top-1/2 h-7 w-2 rounded-xs -translate-x-1/2 -translate-y-1/2 bg-gray-500 dark:bg-gray-400"
                             >
                                 <span className="absolute left-1/2 top-1/2 h-4 w-px -translate-x-1/2 -translate-y-1/2 bg-slate-100/90 dark:bg-gray-600/80 pointer-events-none" />
                             </div>

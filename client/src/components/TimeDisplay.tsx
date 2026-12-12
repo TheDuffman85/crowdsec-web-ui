@@ -31,7 +31,7 @@ export function TimeDisplay({ timestamp, className = "" }: TimeDisplayProps) {
 
     return (
         <div className={`flex flex-col items-start ${className}`}>
-            <span className="text-xs text-gray-500 font-normal">{dateStr}</span>
+            <span className="text-xs text-gray-500 font-normal dark:text-gray-400">{dateStr}</span>
             <span className="font-medium text-gray-900 dark:text-gray-200">{timeStr}</span>
         </div>
     );

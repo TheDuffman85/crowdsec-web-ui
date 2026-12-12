@@ -9,6 +9,23 @@ import { I18nContext } from '../../../lib/i18n';
 import { type SlimAlert } from '../../../types';
 
 describe('Alerts page presentation and columns', () => {
+  test('keeps selection and access to the full table in the compact phone view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    render(<MemoryRouter initialEntries={['/alerts']}><Alerts /></MemoryRouter>);
+
+    const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+    expect(within(row).getByText('ssh-bf')).toBeVisible();
+    expect(within(row).queryByText('Hetzner')).toBeNull();
+    await userEvent.click(within(row).getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Compact view' }));
+    expect(screen.getByText('Hetzner')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Delete selected' })).toBeEnabled();
+  });
+
   test('hides enforcement actions in read-only mode', async () => {
     vi.mocked(api.fetchConfig).mockResolvedValue({
       lookback_period: '1h',
@@ -74,7 +91,8 @@ describe('Alerts page presentation and columns', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Active: 1')).toBeInTheDocument());
-    expect(screen.getByText('Simulation')).toBeInTheDocument();
+    expect(within(screen.getByRole('table')).getByText('Simulation')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear Simulation' })).toBeVisible();
     expect(screen.queryByText('Simulation Mode')).not.toBeInTheDocument();
   });
 

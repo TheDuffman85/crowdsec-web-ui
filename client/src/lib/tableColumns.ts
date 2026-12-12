@@ -3,6 +3,8 @@ import type { TableColumnId, TableColumnPreferenceTable, TableColumnPreferences 
 
 const TABLE_COLUMN_PREFERENCES_STORAGE_KEY = 'crowdsec-web-ui:table-column-preferences';
 
+export const RESULT_TABLE_CLASS_NAME = 'min-w-full divide-y divide-gray-200 dark:divide-gray-700 [&_th]:px-2 [&_td]:px-2 [&_th:first-child]:pl-3 [&_td:first-child]:pl-3 [&_td]:py-2.5 [&_th]:normal-case [&_th]:tracking-normal [&_th]:font-semibold';
+
 // Keeps the row actions reachable when the columns are wider than the page. The backgrounds
 // are opaque versions of the row and header colors, so scrolled cells do not show through.
 // The row needs the `group` class for the hover color, and `aria-selected` for the selected color.

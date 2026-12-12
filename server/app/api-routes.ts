@@ -1180,6 +1180,17 @@ app.put(`${config.basePath}/api/config/font`, ensureAuth, async (context) => {
   return context.json({ success: true, font });
 });
 
+app.put(`${config.basePath}/api/config/theme`, ensureAuth, async (context) => {
+  const body = await context.req.json<{ theme?: unknown }>().catch(() => null);
+  const theme = body?.theme;
+  if (theme !== 'light' && theme !== 'dark' && theme !== 'system') {
+    return context.json({ error: 'Invalid theme preference' }, 400);
+  }
+  const userId = preferenceUserId(context);
+  if (userId) await syncWorker.runExclusive(() => database.setUserPreference(userId, 'theme', theme));
+  return context.json({ success: true, theme });
+});
+
 app.get(`${config.basePath}/api/notifications`, ensureAuth, (context) => {
   const pageRequest = getPageRequest(context) || { page: 1, pageSize: 50 };
   return context.json(notificationService.listNotifications(pageRequest.page, pageRequest.pageSize));

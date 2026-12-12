@@ -26,7 +26,7 @@ export interface AuthStatus {
   /** The password an administrator set must be replaced before anything else can be used. */
   passwordChangeRequired?: boolean;
   /** Display preferences the signed-in user saved; unset ones keep this browser's choice. */
-  preferences?: { language?: string; font?: string } | null;
+  preferences?: { language?: string; font?: string; theme?: string } | null;
 }
 
 interface AuthContextValue extends AuthStatus {

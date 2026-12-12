@@ -1,9 +1,11 @@
+import { FilterChip } from '../components/FilterBar';
+import { SummaryGrid, SummaryItem } from '../components/ui/SummaryGrid';
 import { useCallback, useEffect, useEffectEvent, useId, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
   AlertCircle, BotOff, Clock3, Crosshair, Database, Gavel, Globe, Info, ListChecks, Network,
-  RefreshCw, Repeat, RotateCcw, Server, ShieldAlert, ShieldCheck, Target, TrendingUp, TriangleAlert, Users, X,
+  RefreshCw, Repeat, RotateCcw, Server, ShieldAlert, ShieldCheck, Target, TrendingUp, TriangleAlert, Users,
 } from 'lucide-react';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Card, CardContent, CardSectionHeader } from '../components/ui/Card';
@@ -143,7 +145,7 @@ const isRemediatedElsewhere = (label: string) => isInBandScenario(label) || labe
 const PROFILE_DOCS = 'https://docs.crowdsec.net/docs/local_api/profiles/format';
 
 // Shared with the Settings page so form controls look the same everywhere.
-const labelClass = 'block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400';
+const labelClass = 'block text-xs font-medium text-gray-600 dark:text-gray-300';
 const inputClass = 'w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:[color-scheme:dark]';
 const actionButtonClass = 'inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-100 px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-primary-500 dark:border-gray-700 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600';
 const linkClass = 'cursor-pointer font-medium text-primary-600 hover:text-primary-700 hover:underline focus-visible:outline-2 focus-visible:outline-primary-500 dark:text-primary-400 dark:hover:text-primary-300';
@@ -151,10 +153,10 @@ const linkClass = 'cursor-pointer font-medium text-primary-600 hover:text-primar
 const axisProps = { stroke: '#888888', fontSize: 12, tickLine: false, axisLine: false } as const;
 
 type Tone = 'primary' | 'alert' | 'decision';
-const toneClasses: Record<Tone, string> = {
-  primary: 'bg-primary-50 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400',
-  alert: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400',
-  decision: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400',
+const toneColors: Record<Tone, string | undefined> = {
+  primary: undefined,
+  alert: DASHBOARD_COLORS.liveAlerts,
+  decision: DASHBOARD_COLORS.liveDecisions,
 };
 
 /** Change against the preceding period; `better` says which direction is an improvement. */
@@ -176,19 +178,10 @@ function SummaryTile({ icon: Icon, title, value, tone = 'primary', hint, delta, 
   icon: LucideIcon; title: string; value: number | string; tone?: Tone; hint?: string; delta?: TileDelta | null; deltaLabel: string;
 }) {
   return (
-    <Card>
-      <CardContent className="flex items-center gap-4 p-4 sm:p-5">
-        <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${toneClasses[tone]}`}>
-          <Icon className="h-5 w-5" aria-hidden="true" />
-        </div>
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-gray-500 dark:text-gray-400">{title}</p>
-          <p className="mt-1 truncate text-2xl font-bold tabular-nums text-gray-900 dark:text-white">{typeof value === 'number' ? formatNumber(value) : value}</p>
-          {hint && <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">{hint}</p>}
-          {delta && <DeltaLabel delta={delta} label={deltaLabel} />}
-        </div>
-      </CardContent>
-    </Card>
+    <SummaryItem icon={<Icon className="text-gray-500 dark:text-gray-400" style={{ color: toneColors[tone] }} />} label={title}
+      value={typeof value === 'number' ? formatNumber(value) : value} detail={hint}>
+      {delta && <DeltaLabel delta={delta} label={deltaLabel} />}
+    </SummaryItem>
   );
 }
 
@@ -198,7 +191,7 @@ function BotDetectionStat({ title, value, hint, delta, deltaLabel, selected, onS
 }) {
   const content = <>
     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">{title}</p>
-    <p className="mt-1 text-2xl font-bold tabular-nums text-gray-900 dark:text-white">{formatNumber(value)}</p>
+    <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums text-gray-900 dark:text-white">{formatNumber(value)}</p>
     <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">{hint}</p>
     {delta && <DeltaLabel delta={delta} label={deltaLabel} />}
   </>;
@@ -280,7 +273,7 @@ function ChartTooltip({ active, label, payload, formatLabel }: ChartTooltipProps
 
 function SegmentedControl({ label, options }: { label: string; options: Array<{ key: string; label: string; selected: boolean; onSelect: () => void }> }) {
   return (
-    <div className="flex w-fit max-w-full overflow-x-auto rounded-lg bg-gray-100 p-1 [scrollbar-width:none] dark:bg-gray-900/60 [&::-webkit-scrollbar]:hidden" role="group" aria-label={label}>
+    <div className="flex w-fit max-w-full flex-wrap gap-y-1 rounded-lg bg-gray-100 p-1 dark:bg-gray-900/60" role="group" aria-label={label}>
       {options.map((option) => (
         <button
           key={option.key}
@@ -295,17 +288,6 @@ function SegmentedControl({ label, options }: { label: string; options: Array<{ 
         </button>
       ))}
     </div>
-  );
-}
-
-function FilterChip({ label, clearLabel, onClear }: { label: string; clearLabel: string; onClear: () => void }) {
-  return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary-200 bg-primary-50 py-1 pl-3 pr-1 text-sm font-medium text-primary-800 dark:border-primary-800 dark:bg-primary-900/40 dark:text-primary-100">
-      <span className="truncate">{label}</span>
-      <button type="button" aria-label={clearLabel} onClick={onClear} className="cursor-pointer rounded-full p-0.5 hover:bg-primary-100 focus-visible:outline-2 focus-visible:outline-primary-500 dark:hover:bg-primary-800/60">
-        <X className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-    </span>
   );
 }
 
@@ -854,41 +836,43 @@ export function Statistics() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <Card>
-        <CardContent className="space-y-5 p-4 sm:p-6">
-          <SegmentedControl
-            label={t('pages.statistics.range')}
-            // Longer presets than the retention would only show an uncovered range.
-            options={PRESETS.filter((key) => key === preset || !/^\d+$/.test(key) || !configuration || Number(key) <= configuration.settings.retentionDays).map((key) => ({
-              key,
-              label: presetLabel(key),
-              selected: preset === key,
-              onSelect: () => selectRange({ range: key }),
-            }))}
-          />
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="space-y-1.5">
-              <label htmlFor="statistics-from" className={labelClass}>{t('pages.statistics.from')}</label>
-              <input id="statistics-from" type="date" max={to} value={from} className={inputClass} onChange={(e) => { if (e.target.value) selectRange({ from: e.target.value, to }); }} />
-            </div>
-            <div className="space-y-1.5">
-              <label htmlFor="statistics-to" className={labelClass}>{t('pages.statistics.to')}</label>
-              <input id="statistics-to" type="date" min={from} max={today} value={to} className={inputClass} onChange={(e) => { if (e.target.value) selectRange({ from, to: e.target.value }); }} />
-            </div>
-            {simulationsEnabled && <div className="space-y-1.5">
-              <label htmlFor="statistics-mode" className={labelClass}>{t('pages.dashboard.mode')}</label>
-              <select id="statistics-mode" value={simulation} className={inputClass} onChange={(e) => update({ simulation: e.target.value })}>
-                <option value="live">{t('common.live')}</option>
-                <option value="simulated">{t('pages.dashboard.simulation')}</option>
-                <option value="all">{t('common.all')}</option>
-              </select>
-            </div>}
-            <div className="space-y-1.5">
-              <label htmlFor="statistics-limit" className={labelClass}>{t('pages.statistics.rankings')}</label>
-              <select id="statistics-limit" value={limit} className={inputClass} onChange={(e) => update({ limit: e.target.value })}>
-                {[10, 20, 50].map((n) => <option key={n} value={n}>{t('pages.statistics.top', { count: n })}</option>)}
-              </select>
+        <CardContent className="space-y-3 px-4 py-3">
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+            <SegmentedControl
+              label={t('pages.statistics.range')}
+              // Longer presets than the retention would only show an uncovered range.
+              options={PRESETS.filter((key) => key === preset || !/^\d+$/.test(key) || !configuration || Number(key) <= configuration.settings.retentionDays).map((key) => ({
+                key,
+                label: presetLabel(key),
+                selected: preset === key,
+                onSelect: () => selectRange({ range: key }),
+              }))}
+            />
+            <div className="grid min-w-0 flex-1 basis-[36rem] grid-cols-2 gap-3 md:grid-cols-4">
+              <div className="space-y-1.5">
+                <label htmlFor="statistics-from" className={labelClass}>{t('pages.statistics.from')}</label>
+                <input id="statistics-from" type="date" max={to} value={from} className={inputClass} onChange={(e) => { if (e.target.value) selectRange({ from: e.target.value, to }); }} />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="statistics-to" className={labelClass}>{t('pages.statistics.to')}</label>
+                <input id="statistics-to" type="date" min={from} max={today} value={to} className={inputClass} onChange={(e) => { if (e.target.value) selectRange({ from, to: e.target.value }); }} />
+              </div>
+              {simulationsEnabled && <div className="space-y-1.5">
+                <label htmlFor="statistics-mode" className={labelClass}>{t('pages.dashboard.mode')}</label>
+                <select id="statistics-mode" value={simulation} className={inputClass} onChange={(e) => update({ simulation: e.target.value })}>
+                  <option value="live">{t('common.live')}</option>
+                  <option value="simulated">{t('pages.dashboard.simulation')}</option>
+                  <option value="all">{t('common.all')}</option>
+                </select>
+              </div>}
+              <div className="space-y-1.5">
+                <label htmlFor="statistics-limit" className={labelClass}>{t('pages.statistics.rankings')}</label>
+                <select id="statistics-limit" value={limit} className={inputClass} onChange={(e) => update({ limit: e.target.value })}>
+                  {[10, 20, 50].map((n) => <option key={n} value={n}>{t('pages.statistics.top', { count: n })}</option>)}
+                </select>
+              </div>
             </div>
           </div>
           <p className="flex items-start gap-1.5 text-xs leading-5 text-gray-500 dark:text-gray-400">
@@ -920,7 +904,7 @@ export function Statistics() {
           )}
         </CardContent>
         {configuration && (
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-gray-100 bg-gray-50 px-4 py-3 text-xs text-gray-500 sm:px-6 dark:border-gray-700/50 dark:bg-gray-900/40 dark:text-gray-400">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-gray-100 bg-gray-50 px-4 py-2 text-xs text-gray-500 dark:border-gray-700/50 dark:bg-gray-900/40 dark:text-gray-400">
             <span className="inline-flex items-center gap-1.5"><Database className="h-3.5 w-3.5" aria-hidden="true" />{t('pages.statistics.retainedDays', { count: configuration.settings.retentionDays })}</span>
             <span className="inline-flex items-center gap-1.5"><Clock3 className="h-3.5 w-3.5" aria-hidden="true" />{t('pages.statistics.lastUpdate')}: {formatTimestamp(configuration.status.lastSuccess)}</span>
             <span>{t('pages.statistics.backlog')}: <span className="tabular-nums">{formatNumber(configuration.status.backlog)}</span></span>
@@ -944,10 +928,6 @@ export function Statistics() {
         </Notice>
       )}
 
-      {data && <StatisticsFindings findings={findings} context={{
-        ...findingContext, archiveKey: `${data.revision}:${data.configuration.settings.retentionDays}`,
-      }} />}
-
       {configuration && !configuration.settings.enabled && (
         <Notice tone="info">
           <p>{t('pages.statistics.disabledHelp')}</p>
@@ -966,7 +946,7 @@ export function Statistics() {
       {loading && !data && <p role="status" className="p-8 text-center text-gray-500 dark:text-gray-400">{t('app.loading')}</p>}
 
       {data && <>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 min-[1800px]:grid-cols-6">
+        <SummaryGrid>
           <SummaryTile icon={ShieldAlert} tone="alert" title={t('pages.statistics.alerts')} value={data.totals.alerts} deltaLabel={t('pages.statistics.vsPrevious')}
             delta={delta(data.totals.alerts, compared?.alerts, 'down')} />
           <SummaryTile icon={Users} title={t('pages.statistics.uniqueIPs')} value={data.totals.uniqueIPs} deltaLabel={t('pages.statistics.vsPrevious')}
@@ -982,7 +962,11 @@ export function Statistics() {
             hint={t('pages.statistics.repeatAttackersHelp')} delta={delta(data.totals.repeatAttackers, compared?.repeatAttackers, 'down')} />
           <SummaryTile icon={RotateCcw} tone="alert" title={t('pages.statistics.returnedAfterRemediation')} value={data.totals.returnedAfterRemediation} deltaLabel={t('pages.statistics.vsPrevious')}
             hint={t('pages.statistics.returnedAfterRemediationHelp')} />
-        </div>
+        </SummaryGrid>
+
+        <StatisticsFindings findings={findings} context={{
+          ...findingContext, archiveKey: `${data.revision}:${data.configuration.settings.retentionDays}`,
+        }} />
 
         <Card>
           <CardSectionHeader icon={TrendingUp} title={t('components.dashboardCharts.activityHistory')} description={t('pages.statistics.activityHistoryHelp')} />
@@ -994,7 +978,7 @@ export function Statistics() {
                   <XAxis dataKey="date" {...axisProps} tickFormatter={(value: string) => (hourly ? formatHour(value, from !== to) : formatDay(value, true))} minTickGap={hourly && from !== to ? 48 : 32} />
                   <YAxis {...axisProps} allowDecimals={false} width={48} tickFormatter={formatNumber} />
                   <Tooltip content={<ChartTooltip formatLabel={(value) => (hourly ? formatTimestamp(String(value)) : formatDay(String(value)))} />} />
-                  <Legend verticalAlign="top" height={36} iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 13 }} />
+                  <Legend verticalAlign="top" height={36} iconType="circle" iconSize={8} formatter={(label) => <span className="text-gray-700 dark:text-gray-200">{label}</span>} wrapperStyle={{ fontSize: 13 }} />
                   <Line type="monotone" dataKey="alerts" name={t('pages.statistics.alerts')} stroke={DASHBOARD_COLORS.liveAlerts} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} connectNulls={false} strokeWidth={2} />
                   <Line type="monotone" dataKey="decisions" name={t('pages.statistics.decisions')} stroke={DASHBOARD_COLORS.liveDecisions} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} connectNulls={false} strokeWidth={2} />
                 </LineChart>
@@ -1008,8 +992,8 @@ export function Statistics() {
         {data.botDetection && botDetectionCard(data.botDetection)}
         {hasMultipleMachines && rankings('machines')}
 
-        <div className="space-y-6">
-          <div className="grid min-w-0 items-start gap-6 md:grid-cols-2 xl:grid-cols-3">
+        <div className="space-y-4">
+          <div className="grid min-w-0 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
             {breakdown(t('pages.dashboard.topTargets'), Target, data.targets, data.totals.alerts, 'target')}
             {breakdown(t('pages.dashboard.topCountries'), Globe, data.countries, data.totals.alerts, 'country')}
             {breakdown(t('pages.dashboard.topAs'), Network, data.networks, data.totals.alerts, 'network')}
@@ -1022,7 +1006,7 @@ export function Statistics() {
                   <div className={`grid gap-6 ${machineChanges.length === 3 ? 'lg:grid-cols-3' : ''} ${machineChanges.length > 1 ? 'md:grid-cols-2' : ''}`}>
                     {machineChanges.map((group) => (
                       <section key={group.key} aria-label={group.title}>
-                        <h3 className="mb-1 px-2 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">{group.title}</h3>
+                        <h3 className="mb-1 px-2 text-xs font-medium text-gray-600 dark:text-gray-300">{group.title}</h3>
                         <div className="space-y-1">
                           {group.rows.map((row) => {
                             const quiet = row.current === 0;

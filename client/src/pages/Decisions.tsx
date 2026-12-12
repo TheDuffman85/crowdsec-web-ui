@@ -1,3 +1,4 @@
+import { PageActions } from "../components/PageActions";
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { deleteDecision, bulkDeleteDecisions, cleanupByIp, fetchConfig, fetchDecisionsPaginated } from "../lib/api";
@@ -7,6 +8,9 @@ import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
 import { AddDecisionModal } from "../components/AddDecisionModal";
 import { HighlightedSearchInput } from "../components/HighlightedSearchInput";
+import { CompactTableToggle } from "../components/CompactTableToggle";
+import { useCompactTable } from "../lib/useCompactTable";
+import { FilterContextAction } from "../components/FilterBar";
 import { CollapsibleSearchControls } from "../components/CollapsibleSearchControls";
 import { SavedFiltersMenu } from "../components/SavedFiltersMenu";
 import { useRecentFilter } from "../lib/savedFilters";
@@ -27,6 +31,7 @@ import {
     loadStoredTableColumnOrders,
     loadStoredTableColumnPreferences,
     saveStoredTableColumnPreferences,
+    RESULT_TABLE_CLASS_NAME,
     STICKY_ACTIONS_CELL_CLASS_NAME,
     STICKY_ACTIONS_EXPIRED_CELL_CLASS_NAME,
     STICKY_ACTIONS_HEADER_CLASS_NAME,
@@ -51,6 +56,7 @@ import {
     compileDecisionSearch,
     getSearchDateRange,
     getSearchHelpDefinition,
+    getSearchFacetSelection,
     replaceSearchDateRange,
     replaceSearchFacetSelection,
     serializeSearchNode,
@@ -58,7 +64,7 @@ import {
     type SearchDateRange,
     type SearchParseError,
 } from "../../../shared/search";
-import { Trash2, Gavel, X, ExternalLink, Shield, ShieldBan, AlertCircle, Columns3, Loader2 } from "lucide-react";
+import { Trash2, Gavel, X, ExternalLink, Shield, ShieldBan, AlertCircle, Columns3, Copy, History, Loader2 } from "lucide-react";
 import type { ApiPermissionError, BulkDeleteResult, DecisionListItem, FacetField, InstanceEntityRef, InstanceOperationResult, InstanceSummary, TableColumnId, TableColumnPreferences } from '../types';
 import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
@@ -199,6 +205,7 @@ export function Decisions() {
     const [instanceNames, setInstanceNames] = useState<Record<string, string>>({});
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
     const [tableColumnPreferences, setTableColumnPreferences] = useState<TableColumnPreferences>(() => loadStoredTableColumnPreferences());
+    const { phone, compact, setCompact } = useCompactTable();
     const [showColumnsModal, setShowColumnsModal] = useState(false);
     const [searchDraft, setSearchDraft] = useState(initialQueryParam);
     const [debouncedSearchDraft, setDebouncedSearchDraft] = useState(initialQueryParam);
@@ -324,12 +331,12 @@ export function Decisions() {
         [],
     );
     const visibleDecisionColumnCount = visibleDecisionColumns.length;
-    const decisionTableColSpan = visibleDecisionColumnCount + (canManageEnforcement ? 2 : 0);
+    const decisionTableColSpan = compact ? 1 + Number(canManageEnforcement) : visibleDecisionColumnCount + (canManageEnforcement ? 2 : 0);
     const decisionTableRef = useRef<HTMLTableElement>(null);
     const decisionColumnWidths = useTableColumnWidths('decisions', decisionTableRef, [
-        ...(canManageEnforcement ? [{ id: 'select', fixedWidth: 64 }] : []),
+        ...(canManageEnforcement ? [{ id: 'select', fixedWidth: 40 }] : []),
         ...visibleDecisionColumns.map((id): TableLayoutColumn => ({ id })),
-        ...(canManageEnforcement ? [{ id: 'actions', fixedWidth: 128 }] : []),
+        ...(canManageEnforcement ? [{ id: 'actions', fixedWidth: 104 }] : []),
     ]);
     const cancelSearchDebounce = useCallback(() => {
         if (searchDebounceTimeoutRef.current !== null) {
@@ -1081,7 +1088,8 @@ export function Decisions() {
         skipSearchParamSyncRef.current = currentQuery === query ? null : query;
         if (currentQuery !== query) {
             const nextParams = new URLSearchParams(searchParams);
-            nextParams.set('q', query);
+            if (query) nextParams.set('q', query);
+            else nextParams.delete('q');
             setSearchParams(nextParams);
         }
     }, [cancelSearchDebounce, searchParams, setSearchParams]);
@@ -1129,17 +1137,31 @@ export function Decisions() {
     }
 
     const toggleExpired = () => {
-        const newValue = !includeExpiredParam;
-
-        // Update URL params
-        const newParams = new URLSearchParams(searchParams);
-        if (newValue) {
-            newParams.set('include_expired', 'true');
-        } else {
-            newParams.delete('include_expired');
+        // An explicit expiration facet would otherwise override the toolbar toggle.
+        if (compiledSearch.ok && quickFilterCompatibility.compatible) {
+            const status = getSearchFacetSelection(compiledSearch.ast, 'status');
+            if (status.included.length || status.excluded.length) {
+                applyFacetSelection('status', {
+                    included: includeExpiredParam ? [] : ['active', 'expired'],
+                    excluded: [],
+                });
+                return;
+            }
         }
-        setSearchParams(newParams);
+        const next = new URLSearchParams(searchParams);
+        if (includeExpiredParam) next.delete('include_expired');
+        else next.set('include_expired', 'true');
+        setSearchParams(next);
     };
+
+    const toggleDuplicates = () => {
+        const next = new URLSearchParams(searchParams);
+        if (showDuplicates) next.delete('hide_duplicates');
+        else next.set('hide_duplicates', 'false');
+        setSearchParams(next);
+    };
+
+    const visibilityButtonClass = 'inline-flex h-[42px] items-center justify-center gap-2 bg-white px-2 min-[380px]:px-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-50 focus-visible:-outline-offset-2 aria-pressed:bg-primary-50 aria-pressed:text-primary-700 sm:px-3 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 dark:aria-pressed:bg-primary-900/40 dark:aria-pressed:text-primary-300';
 
     const filteredDecisions = decisions;
     const visibleExpiredDecisionIds = new Set(
@@ -1200,6 +1222,7 @@ export function Decisions() {
         dateRange: quickFilterDateRange,
         onDateRangeChange: applyDateRange,
         onClearAll: clearQuickFilters,
+        onResetQuery: appliedQuery ? clearFilter : undefined,
         lookbackHours,
         simulation: simulationsEnabled
             ? { value: quickFilterSimulation, onChange: applySimulationSelection }
@@ -1213,23 +1236,9 @@ export function Decisions() {
     };
 
     return (
-        <div className="space-y-6">
-            <div
-                data-testid="decisions-summary"
-                className="flex min-h-[1.5rem] items-center justify-between gap-3 text-sm text-gray-500"
-            >
-                <span>{summaryText}</span>
-                <span
-                    className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0'}`}
-                    aria-live="polite"
-                >
-                    <span className="h-2 w-2 rounded-full bg-primary-500 animate-pulse" aria-hidden="true" />
-                    {t('common.refreshing')}
-                </span>
-            </div>
-            
+        <div className="space-y-4">
             {canManageEnforcement && (
-                <div className="flex items-center gap-3">
+                <PageActions>
                     <button
                         onClick={openAddDecision}
                         className="bg-primary-600 hover:bg-primary-700 text-white font-medium py-2 px-4 rounded-md transition-colors flex items-center gap-2 text-sm"
@@ -1237,182 +1246,147 @@ export function Decisions() {
                         <Gavel size={16} />
                         {t('pages.decisions.addDecision')}
                     </button>
-                    <button
-                        onClick={() => {
-                            setPendingDeleteErrorInfo(null);
-                            setPendingDeleteAction({ kind: "selected", refs: selectedFilteredDecisionRefs });
-                        }}
-                        disabled={selectedDecisionCount === 0}
-                        className="rounded-md bg-red-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        {t('pages.decisions.deleteSelected')}
-                    </button>
-                </div>
+                </PageActions>
             )}
-
             {/* Error Message */}
             {errorInfo && (
                 <ErrorBanner errorInfo={errorInfo} onDismiss={() => setErrorInfo(null)} />
             )}
 
-            {/* Show active filters */}
-            {(includeExpiredParam || !includeExpiredParam || appliedQuery || alertIdFilter || (simulationsEnabled && simulationFilter !== 'all')) && (
-                <div className="flex flex-wrap gap-2">
-                    {appliedQuery && (
-                        <Badge variant="secondary" className="flex items-center gap-1 max-w-full">
-                            <span className="font-semibold">{t('common.search')}:</span>
-                            <span className="font-mono text-xs truncate max-w-[320px]">{appliedQuery}</span>
-                            <button
-                                onClick={() => {
-                                    const nextParams = new URLSearchParams(searchParams);
-                                    nextParams.delete("q");
-                                    cancelSearchDebounce();
-                                    setSearchDraft("");
-                                    setDebouncedSearchDraft("");
-                                    setSearchParams(nextParams);
-                                }}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-                    {!includeExpiredParam && (
-                        <Badge variant="secondary" className="flex items-center gap-1">
-                            <span className="font-semibold">{t('common.hide')}:</span> {t('common.inactive')}
-                            <button
-                                onClick={toggleExpired}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-                    {!showDuplicates && (
-                        <Badge variant="secondary" className="flex items-center gap-1">
-                            <span className="font-semibold">{t('common.hide')}:</span> {t('pages.decisions.duplicates')}
-                            <button
-                                onClick={() => {
-                                    const newParams = new URLSearchParams(searchParams);
-                                    newParams.set('hide_duplicates', 'false');
-                                    setSearchParams(newParams);
-                                }}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-                    {alertIdFilter && (
-                        <Badge variant="secondary" className="flex items-center gap-1 max-w-full">
-                            <span className="font-semibold">{t('tableColumns.alert')}:</span>
-                            <span className="truncate max-w-[320px]" title={alertIdFilter}>#{alertIdFilter.split(',').join(', #')}</span>
-                            <button
-                                onClick={() => removeParam("alert_id")}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-                    {simulationsEnabled && simulationFilter !== 'all' && (
-                        <Badge variant="secondary" className="flex items-center gap-1">
-                            <span className="font-semibold">{t('pages.dashboard.simulation')}:</span> {simulationFilter}
-                            <button
-                                onClick={() => removeParam("simulation")}
-                                className="ml-1 hover:text-red-500"
-                            >
-                                &times;
-                            </button>
-                        </Badge>
-                    )}
-
-                    {/* Show Reset button if we have any active filters OR if we are showing expired/duplicates (non-default state) */}
-                    {(appliedQuery || alertIdFilter || includeExpiredParam || showDuplicates || (simulationsEnabled && simulationFilter !== 'all')) && (
+            <div className="flex flex-wrap items-start gap-x-1.5 gap-y-2 min-[380px]:gap-x-2 sm:flex-nowrap max-[380px]:[&_button.min-h-11]:min-w-9 max-[380px]:[&_button.min-h-11]:px-2">
+                <button
+                    type="button"
+                    onClick={() => {
+                        if (compact) setCompact(false);
+                        setShowColumnsModal(true);
+                    }}
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700"
+                    aria-label={t('components.tableColumns.chooseDecisionColumns')}
+                    title={t('components.tableColumns.chooseColumns')}
+                >
+                    <Columns3 size={18} />
+                </button>
+                <div className="mr-auto inline-flex shrink-0 divide-x divide-gray-300 overflow-hidden rounded-md border border-gray-300 dark:divide-gray-700 dark:border-gray-700">
+                    <button
+                        type="button"
+                        className={visibilityButtonClass}
+                        aria-label={t('pages.decisions.showInactive')}
+                        title={t('pages.decisions.showInactive')}
+                        aria-pressed={includeExpiredParam}
+                        onClick={toggleExpired}
+                    >
+                        <History size={18} aria-hidden="true" />
+                        <span className="hidden lg:inline">{t('common.inactive')}</span>
+                    </button>
+                    {!alertIdFilter && (
                         <button
-                            onClick={clearFilter}
-                            className="text-xs text-gray-500 hover:text-gray-900 dark:hover:text-gray-300 underline"
+                            type="button"
+                            className={visibilityButtonClass}
+                            aria-label={t('pages.decisions.showDuplicates')}
+                            title={t('pages.decisions.showDuplicates')}
+                            aria-pressed={showDuplicates}
+                            onClick={toggleDuplicates}
                         >
-                            {t('common.resetAllFilters')}
+                            <Copy size={18} aria-hidden="true" />
+                            <span className="hidden lg:inline">{t('pages.decisions.duplicates')}</span>
                         </button>
                     )}
                 </div>
-            )}
-
-            <div className="space-y-2">
-                <div className="flex flex-wrap items-start gap-x-1.5 gap-y-2 min-[360px]:gap-x-2 sm:flex-nowrap">
-                    <button
-                        type="button"
-                        onClick={() => setShowColumnsModal(true)}
-                        className="mr-auto inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700"
-                        aria-label={t('components.tableColumns.chooseDecisionColumns')}
-                        title={t('components.tableColumns.chooseColumns')}
+                <div className="contents sm:ml-auto sm:flex sm:min-w-0 sm:flex-1 sm:items-start sm:justify-end sm:gap-2 lg:ml-2">
+                    <CollapsibleSearchControls
+                        inputRef={searchInputRef}
+                        onHelp={() => setShowSearchSyntaxModal(true)}
+                        query={searchDraft}
+                        onClear={() => applySavedFilter('')}
+                        footer={(queryError || quickFilterDisabledReason) ? (
+                            <div className="space-y-1">
+                                {queryError && (
+                                    <p id="decisions-search-error" className="text-xs text-red-600 dark:text-red-400">
+                                        {t('common.searchSyntaxError', { position: queryError.position + 1, message: queryError.message })}
+                                    </p>
+                                )}
+                                {quickFilterDisabledReason && (
+                                    <QuickFilterDisabledNotice reason={quickFilterDisabledReason} />
+                                )}
+                            </div>
+                        ) : undefined}
                     >
-                        <Columns3 size={18} />
-                    </button>
-                    <div className="contents sm:ml-auto sm:flex sm:min-w-0 sm:flex-1 sm:items-start sm:justify-end sm:gap-2">
-                        <CollapsibleSearchControls
-                            inputRef={searchInputRef}
-                            onHelp={() => setShowSearchSyntaxModal(true)}
-                            forceExpanded={Boolean(quickFilterDisabledReason)}
-                            stackInputOnMobile
-                            footer={(queryError || quickFilterDisabledReason) ? (
-                                <div className="space-y-1">
-                                    {queryError && (
-                                        <p id="decisions-search-error" className="text-xs text-red-600 dark:text-red-400">
-                                            {t('common.searchSyntaxError', { position: queryError.position + 1, message: queryError.message })}
-                                        </p>
-                                    )}
-                                    {quickFilterDisabledReason && (
-                                        <QuickFilterDisabledNotice reason={quickFilterDisabledReason} />
-                                    )}
-                                </div>
-                            ) : undefined}
-                        >
-                            <HighlightedSearchInput
-                                ref={searchInputRef}
-                                searchPage="decisions"
-                                showSearchIcon={false}
-                                containerClassName="sm:rounded-r-none"
-                                className="sm:rounded-r-none"
-                                searchFeatures={searchValidationFeatures}
-                                placeholder={t('pages.decisions.filterPlaceholder')}
-                                value={searchDraft}
-                                error={queryError}
-                                onChange={(e) => {
-                                    searchDraftRef.current = e.target.value;
-                                    setSearchDraft(e.target.value);
-                                    updateSearchSelectionFromInput(e.target);
-                                }}
-                                onClick={(e) => updateSearchSelectionFromInput(e.currentTarget)}
-                                onKeyUp={(e) => updateSearchSelectionFromInput(e.currentTarget)}
-                                onSelect={(e) => updateSearchSelectionFromInput(e.currentTarget)}
-                                aria-invalid={queryError ? 'true' : 'false'}
-                                aria-describedby={queryError ? 'decisions-search-error' : undefined}
-                            />
-                        </CollapsibleSearchControls>
-                        <SavedFiltersMenu page="decisions" query={searchDraft} onApply={applySavedFilter} />
-                        <QuickFilters {...quickFilterProps} onOpenChange={setQuickFiltersOpen} />
-                    </div>
+                        <HighlightedSearchInput
+                            ref={searchInputRef}
+                            searchPage="decisions"
+                            showSearchIcon={false}
+                            containerClassName="rounded-r-none"
+                            className="rounded-r-none"
+                            searchFeatures={searchValidationFeatures}
+                            placeholder={t('pages.decisions.filterPlaceholder')}
+                            value={searchDraft}
+                            error={queryError}
+                            onChange={(e) => {
+                                searchDraftRef.current = e.target.value;
+                                setSearchDraft(e.target.value);
+                                updateSearchSelectionFromInput(e.target);
+                            }}
+                            onClick={(e) => updateSearchSelectionFromInput(e.currentTarget)}
+                            onKeyUp={(e) => updateSearchSelectionFromInput(e.currentTarget)}
+                            onSelect={(e) => updateSearchSelectionFromInput(e.currentTarget)}
+                            aria-invalid={queryError ? 'true' : 'false'}
+                            aria-describedby={queryError ? 'decisions-search-error' : undefined}
+                        />
+                    </CollapsibleSearchControls>
+                    <SavedFiltersMenu page="decisions" query={searchDraft} onApply={applySavedFilter} />
+                    <QuickFilters {...quickFilterProps} onOpenChange={setQuickFiltersOpen} />
                 </div>
             </div>
 
-
             <div
-                className="bg-white dark:bg-gray-800 shadow-sm rounded-lg overflow-clip border border-gray-200 dark:border-gray-700"
+                className="bg-white dark:bg-gray-800 rounded-xl overflow-clip border border-gray-200 dark:border-gray-700"
                 aria-busy={tableBusy}
             >
+                <div
+                    data-testid="decisions-summary"
+                    className="flex min-h-[1.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs sm:px-4 sm:py-3 sm:text-sm text-gray-600 dark:text-gray-300"
+                >
+                    <span className="mr-auto">{summaryText}</span>
+                    {alertIdFilter && (
+                        <FilterContextAction label={`${t('tableColumns.alert')} #${alertIdFilter.split(',').join(', #')}`} onClear={() => removeParam('alert_id')} />
+                    )}
+                    {simulationFilter !== 'all' && (
+                        <FilterContextAction label={t(simulationFilter === 'live' ? 'common.live' : 'pages.dashboard.simulation')} onClear={() => removeParam('simulation')} />
+                    )}
+                    {phone && <CompactTableToggle compact={compact} onChange={setCompact} />}
+                    <span
+                        className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0 max-sm:hidden'}`}
+                        aria-live="polite"
+                    >
+                        <span className="h-2 w-2 rounded-full bg-primary-500 animate-pulse" aria-hidden="true" />
+                        {t('common.refreshing')}
+                    </span>
+                    {canManageEnforcement && (
+                        <button
+                            onClick={() => {
+                                setPendingDeleteErrorInfo(null);
+                                setPendingDeleteAction({ kind: "selected", refs: selectedFilteredDecisionRefs });
+                            }}
+                            aria-label={t('pages.decisions.deleteSelected')}
+                            disabled={selectedDecisionCount === 0}
+                            className="inline-flex shrink-0 items-center gap-2 rounded-md border border-red-300 px-2 py-2 sm:px-3 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30 dark:disabled:border-gray-700 dark:disabled:text-gray-400"
+                        >
+                            <Trash2 size={15} aria-hidden="true" />
+                            <span className="max-sm:sr-only">{t('pages.decisions.deleteSelected')}</span>
+                        </button>
+                    )}
+                </div>
                 <HorizontalScrollArea>
                     <table
                         ref={decisionTableRef}
-                        {...decisionColumnWidths.tableProps}
-                        className="min-w-full divide-y divide-gray-200 dark:divide-gray-700"
+                        {...(compact ? {} : decisionColumnWidths.tableProps)}
+                        className={`${compact ? 'w-full table-fixed' : ''} ${RESULT_TABLE_CLASS_NAME}`}
                     >
-                        <TableColumnGroup columnWidths={decisionColumnWidths} />
+                        {!compact && <TableColumnGroup columnWidths={decisionColumnWidths} />}
                         <thead className="bg-gray-50 dark:bg-gray-900/50">
                             <tr>
                                 {canManageEnforcement && (
-                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                    <th className="w-10 py-3 text-left">
                                         <input
                                             ref={selectAllDecisionsRef}
                                             type="checkbox"
@@ -1424,7 +1398,14 @@ export function Decisions() {
                                         />
                                     </th>
                                 )}
-                                {visibleDecisionColumns.map((columnId) => {
+                                {compact ? (
+                                    <th className="py-2 text-left text-xs text-gray-600 dark:text-gray-300">
+                                        <div className="flex justify-between">
+                                            <span>{t('tableColumns.source')}</span>
+                                            <span>{t('tableColumns.expiration')}</span>
+                                        </div>
+                                    </th>
+                                ) : visibleDecisionColumns.map((columnId) => {
                                     const column = decisionColumnDefinitionById.get(columnId);
                                     if (!column) {
                                         return null;
@@ -1440,7 +1421,7 @@ export function Decisions() {
                                         />
                                     );
                                 })}
-                                {canManageEnforcement && (
+                                {canManageEnforcement && !compact && (
                                     <th className={`px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${STICKY_ACTIONS_HEADER_CLASS_NAME}`}>{t('tableColumns.actions')}</th>
                                 )}
                             </tr>
@@ -1466,7 +1447,8 @@ export function Decisions() {
                                     return (
                                         <tr
                                             key={`${rowKey}-${decision.detail.duration}`}
-                                            className={rowClasses}
+                                            aria-selected={isSelected}
+                                            className={`${rowClasses} aria-selected:bg-primary-50 dark:aria-selected:bg-primary-900/40`}
                                             ref={isLastElement ? lastDecisionElementRef : null}
                                         >
                                             {canManageEnforcement && (
@@ -1481,7 +1463,21 @@ export function Decisions() {
                                                     />
                                                 </td>
                                             )}
-                                            {visibleDecisionColumns.map((columnId) => {
+                                            {compact ? (
+                                                <td>
+                                                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-xs">
+                                                        <span className="flex min-w-0 items-center gap-1.5">
+                                                            {decision.detail.country && <CountryFlag code={decision.detail.country} />}
+                                                            <span className="wrap-anywhere font-mono font-semibold">{decision.value}</span>
+                                                        </span>
+                                                        <span className="text-right">{isExpired ? t('pages.decisions.expired') : decisionDuration}</span>
+                                                        <span className="truncate" title={decision.detail.reason}>{decision.detail.reason?.split('/').pop() || '—'}</span>
+                                                        <Badge className="justify-self-end" variant="danger">{decision.detail.action || 'ban'}</Badge>
+                                                        {combinedScope && <span className="truncate text-gray-500 dark:text-gray-400">{decision.instance_name || decision.instance_id}</span>}
+                                                        {simulationsEnabled && isSimulatedDecision(decision) && <Badge className="w-fit" variant="warning">{t('pages.dashboard.simulation')}</Badge>}
+                                                    </div>
+                                                </td>
+                                            ) : visibleDecisionColumns.map((columnId) => {
                                                 switch (columnId) {
                                                     case 'instance':
                                                         return (
@@ -1605,7 +1601,7 @@ export function Decisions() {
                                                                             id: String(decision.detail.alert_id),
                                                                             instance: decision.instance_id || 'default',
                                                                         }).toString()}`}
-                                                                        className="inline-flex items-center gap-2 px-2 py-1 rounded-full bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
+                                                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
                                                                         title={t('pages.decisions.viewAlert', { id: decision.detail.alert_id })}
                                                                     >
                                                                         <Shield size={14} className="fill-current" />
@@ -1621,7 +1617,7 @@ export function Decisions() {
                                                         return null;
                                                 }
                                             })}
-                                            {canManageEnforcement && (
+                                            {canManageEnforcement && !compact && (
                                                 <td className={`px-6 py-4 whitespace-nowrap text-right text-sm font-medium ${isExpired ? STICKY_ACTIONS_EXPIRED_CELL_CLASS_NAME : STICKY_ACTIONS_CELL_CLASS_NAME}`}>
                                                     <div className="flex items-center justify-end gap-2">
                                                         {decision.value && (
@@ -1630,7 +1626,7 @@ export function Decisions() {
                                                                     setPendingDeleteErrorInfo(null);
                                                                     setPendingDeleteAction({ kind: "ip", ip: decision.value || "" });
                                                                 }}
-                                                                className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-full relative z-10 cursor-pointer"
+                                                                className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-md relative z-10 cursor-pointer"
                                                                 title={t('common.deleteAllForIp', { value: decision.value })}
                                                                 aria-label={t('common.deleteAllForIp', { value: decision.value })}
                                                             >
@@ -1643,7 +1639,7 @@ export function Decisions() {
                                                                 requestDelete(decision);
                                                             }}
                                                             disabled={isExpired}
-                                                            className={`transition-colors p-2 rounded-full relative z-10 cursor-pointer ${isExpired ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed bg-gray-100 dark:bg-gray-800' : 'text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20'}`}
+                                                            className={`transition-colors p-2 rounded-md relative z-10 cursor-pointer ${isExpired ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed bg-gray-100 dark:bg-gray-800' : 'text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20'}`}
                                                             title={isExpired ? t('pages.decisions.alreadyExpired') : t('pages.decisions.deleteDecision')}
                                                             aria-label={isExpired ? t('pages.decisions.alreadyExpired') : t('pages.decisions.deleteDecision')}
                                                         >

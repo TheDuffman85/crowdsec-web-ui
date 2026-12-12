@@ -79,9 +79,9 @@ export function Modal({ isOpen, onClose, title, children, maxWidth = "max-w-md",
             >
                 {/* Header */}
                 {(title || showCloseButton) && (
-                    <div className="flex justify-between items-center p-6 border-b border-gray-100 dark:border-gray-700 shrink-0">
+                    <div className="flex justify-between items-center px-5 py-4 border-b border-gray-200 dark:border-gray-700 shrink-0">
                         {title && (
-                            <h3 className="text-xl font-bold text-gray-900 dark:text-white">
+                            <h3 className="text-lg font-semibold tracking-tight text-gray-900 dark:text-white">
                                 {title}
                             </h3>
                         )}
