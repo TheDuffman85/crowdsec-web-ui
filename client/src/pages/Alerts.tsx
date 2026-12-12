@@ -9,6 +9,7 @@ import { Modal } from "../components/ui/Modal";
 import { AddDecisionModal } from "../components/AddDecisionModal";
 import { HighlightedSearchInput } from "../components/HighlightedSearchInput";
 import { CompactTableToggle } from "../components/CompactTableToggle";
+import { CompactRow, type CompactRowDetail } from "../components/CompactRow";
 import { useCompactTable } from "../lib/useCompactTable";
 import { FilterContextAction } from "../components/FilterBar";
 import { CollapsibleSearchControls } from "../components/CollapsibleSearchControls";
@@ -356,7 +357,7 @@ export function Alerts() {
     const [instanceNames, setInstanceNames] = useState<Record<string, string>>({});
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
     const [tableColumnPreferences, setTableColumnPreferences] = useState<TableColumnPreferences>(() => loadStoredTableColumnPreferences());
-    const { phone, compact, setCompact } = useCompactTable();
+    const { phone, compact, setCompact } = useCompactTable('alerts');
     const [showColumnsModal, setShowColumnsModal] = useState(false);
     const [searchDraft, setSearchDraft] = useState(initialQueryParam);
     const [debouncedSearchDraft, setDebouncedSearchDraft] = useState(initialQueryParam);
@@ -531,9 +532,8 @@ export function Alerts() {
         ),
         [],
     );
-    const compactRows = compact && !groupedView;
     const visibleAlertColumnCount = visibleAlertColumns.length;
-    const alertTableColSpan = compactRows ? 1 + Number(canManageEnforcement) : visibleAlertColumnCount + (canManageEnforcement ? 2 : 0) + (groupedView ? 1 : 0);
+    const alertTableColSpan = compact ? 1 + Number(canManageEnforcement) : visibleAlertColumnCount + (canManageEnforcement ? 2 : 0) + (groupedView ? 1 : 0);
     const alertTableRef = useRef<HTMLTableElement>(null);
     // Include horizontal cell padding in the select and actions widths.
     const alertColumnWidths = useTableColumnWidths('alerts', alertTableRef, [
@@ -1893,6 +1893,61 @@ export function Alerts() {
         disabledReason: quickFilterDisabledReason,
     };
 
+    const renderDecisionLinks = (
+        counts: { active: number; expired: number },
+        activeHref: string,
+        expiredHref: string,
+        partialSuffix = '',
+    ) => {
+        if (counts.active === 0 && counts.expired === 0) return null;
+        return (
+            <div className="flex flex-wrap gap-2">
+                {counts.active > 0 && (
+                    <Link
+                        to={activeHref}
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
+                        title={t('pages.alerts.viewActiveDecisions', { count: counts.active })}
+                    >
+                        <Shield size={14} className="fill-current" />
+                        <span className="text-xs font-semibold">{t('common.active')}: {counts.active}{partialSuffix}</span>
+                        <ExternalLink size={12} className="ml-0.5" />
+                    </Link>
+                )}
+                {counts.expired > 0 && (
+                    <Link
+                        to={expiredHref}
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+                        title={t('pages.alerts.viewExpiredDecisions', { count: counts.expired })}
+                    >
+                        <Shield size={14} className="opacity-50" />
+                        <span className="text-xs font-medium">{t('common.inactive')}: {counts.expired}{partialSuffix}</span>
+                    </Link>
+                )}
+            </div>
+        );
+    };
+
+    const getDecisionLinkFilter = () => (simulationsEnabled && currentSimulationFilter !== 'all' ? currentSimulationFilter : undefined);
+
+    const renderAlertDecisionLinks = (alert: AlertListItem) => {
+        const simulation = getDecisionLinkFilter();
+        return renderDecisionLinks(
+            getAlertDecisionCounts(alert, simulationsEnabled, currentSimulationFilter),
+            buildDecisionListHref(alert.id, { simulation, instanceId: alert.instance_id }),
+            buildDecisionListHref(alert.id, { includeExpired: true, simulation, instanceId: alert.instance_id }),
+        );
+    };
+
+    const renderSessionDecisionLinks = (session: AlertSession) => {
+        const simulation = getDecisionLinkFilter();
+        return renderDecisionLinks(
+            getAlertDecisionCounts(session.latest, simulationsEnabled, currentSimulationFilter),
+            buildDecisionListHref(session.decision_alert_ids, { simulation, instanceId: session.latest.instance_id }),
+            buildDecisionListHref(session.decision_alert_ids, { includeExpired: true, simulation, instanceId: session.latest.instance_id }),
+            session.decision_summary_partial ? '+' : '',
+        );
+    };
+
     const renderAlertCell = (alert: AlertListItem, columnId: TableColumnId) => {
         const sourceValue = getAlertSourceValue(alert.source);
         const alertOrigins = getAlertOrigins(alert);
@@ -2010,48 +2065,7 @@ export function Alerts() {
             case 'decisions':
                 return (
                     <td key={columnId} className="px-6 py-4 whitespace-nowrap text-sm" onClick={(e) => e.stopPropagation()}>
-                        {(() => {
-                            const decisionCounts = getAlertDecisionCounts(
-                                alert,
-                                simulationsEnabled,
-                                currentSimulationFilter,
-                            );
-                            const activeDecisionCount = decisionCounts.active;
-                            const expiredDecisionCount = decisionCounts.expired;
-                            const decisionFilter = simulationsEnabled && currentSimulationFilter !== 'all'
-                                ? currentSimulationFilter
-                                : undefined;
-
-                            if (activeDecisionCount > 0 || expiredDecisionCount > 0) {
-                                return (
-                                    <div className="flex flex-wrap gap-2">
-                                        {activeDecisionCount > 0 && (
-                                            <Link
-                                                to={buildDecisionListHref(alert.id, { simulation: decisionFilter, instanceId: alert.instance_id })}
-                                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
-                                                title={t('pages.alerts.viewActiveDecisions', { count: activeDecisionCount })}
-                                            >
-                                                <Shield size={14} className="fill-current" />
-                                                <span className="text-xs font-semibold">{t('common.active')}: {activeDecisionCount}</span>
-                                                <ExternalLink size={12} className="ml-0.5" />
-                                            </Link>
-                                        )}
-                                        {expiredDecisionCount > 0 && (
-                                            <Link
-                                                to={buildDecisionListHref(alert.id, { includeExpired: true, simulation: decisionFilter, instanceId: alert.instance_id })}
-                                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
-                                                title={t('pages.alerts.viewExpiredDecisions', { count: expiredDecisionCount })}
-                                            >
-                                                <Shield size={14} className="opacity-50" />
-                                                <span className="text-xs font-medium">{t('common.inactive')}: {expiredDecisionCount}</span>
-                                            </Link>
-                                        )}
-                                    </div>
-                                );
-                            }
-
-                            return <span className="text-gray-400">-</span>;
-                        })()}
+                        {renderAlertDecisionLinks(alert) ?? <span className="text-gray-400">-</span>}
                     </td>
                 );
             default:
@@ -2146,47 +2160,177 @@ export function Alerts() {
                         <TargetDisplay target={session.targets[0]?.value} targetCount={session.target_count} />
                     </td>
                 );
-            case 'decisions': {
-                const decisionCounts = getAlertDecisionCounts(session.latest, simulationsEnabled, currentSimulationFilter);
-                const partialSuffix = session.decision_summary_partial ? '+' : '';
-                const decisionFilter = simulationsEnabled && currentSimulationFilter !== 'all'
-                    ? currentSimulationFilter
-                    : undefined;
+            case 'decisions':
                 return (
                     <td key={columnId} className="px-6 py-4 whitespace-nowrap text-sm" onClick={(e) => e.stopPropagation()}>
-                        {decisionCounts.active > 0 || decisionCounts.expired > 0 ? (
-                            <div className="flex flex-wrap gap-2">
-                                {decisionCounts.active > 0 && (
-                                    <Link
-                                        to={buildDecisionListHref(session.decision_alert_ids, { simulation: decisionFilter, instanceId: session.latest.instance_id })}
-                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
-                                        title={t('pages.alerts.viewActiveDecisions', { count: decisionCounts.active })}
-                                    >
-                                        <Shield size={14} className="fill-current" />
-                                        <span className="text-xs font-semibold">{t('common.active')}: {decisionCounts.active}{partialSuffix}</span>
-                                        <ExternalLink size={12} className="ml-0.5" />
-                                    </Link>
-                                )}
-                                {decisionCounts.expired > 0 && (
-                                    <Link
-                                        to={buildDecisionListHref(session.decision_alert_ids, { includeExpired: true, simulation: decisionFilter, instanceId: session.latest.instance_id })}
-                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
-                                        title={t('pages.alerts.viewExpiredDecisions', { count: decisionCounts.expired })}
-                                    >
-                                        <Shield size={14} className="opacity-50" />
-                                        <span className="text-xs font-medium">{t('common.inactive')}: {decisionCounts.expired}{partialSuffix}</span>
-                                    </Link>
-                                )}
-                            </div>
-                        ) : (
-                            <span className="text-gray-400">-</span>
-                        )}
+                        {renderSessionDecisionLinks(session) ?? <span className="text-gray-400">-</span>}
                     </td>
                 );
-            }
             default:
                 return renderAlertCell(session.latest, columnId);
         }
+    };
+
+    // The compact view fills its two lines from the selected columns and lists the rest below them.
+    const compactAlertSlots = {
+        start: (['scenario', 'source'] as TableColumnId[]).filter((columnId) => visibleAlertColumns.includes(columnId)),
+        end: (['time'] as TableColumnId[]).filter((columnId) => visibleAlertColumns.includes(columnId)),
+    };
+    const compactAlertHeader = [compactAlertSlots.start[0], compactAlertSlots.end[0]]
+        .map((columnId) => (columnId ? t(`tableColumns.${columnId}`) : ''));
+
+    /** Renders an alert, or a session of several alerts when `session` is given, in one cell. */
+    const renderCompactAlert = (alert: AlertListItem, session?: AlertSession) => {
+        const groupedSession = session && session.alert_count > 1 ? session : undefined;
+        const country = alert.source?.cn && alert.source.cn !== 'Unknown' ? alert.source.cn : undefined;
+        const showSource = compactAlertSlots.start.includes('source');
+        const sourceValue = getAlertSourceValue(alert.source);
+        const renderSlot = (columnId: TableColumnId | undefined) => {
+            switch (columnId) {
+                case 'scenario': {
+                    const scenarios = groupedSession
+                        ? groupedSession.scenario_groups.flatMap((group) => group.scenarios.map((entry) => entry.scenario))
+                        : [alert.scenario ?? ''];
+                    const names = scenarios.map((scenario) => scenario.split('/').pop()).filter(Boolean).join(', ');
+                    return (
+                        <span className="truncate text-sm font-semibold" title={scenarios.join(', ')}>
+                            {names || alert.reason || `#${alert.id}`}
+                        </span>
+                    );
+                }
+                case 'source': {
+                    const aggregateCount = sourceValue ? null : getAggregateSourceCount(alert);
+                    return (
+                        <>
+                            {country && visibleAlertColumns.includes('country') && (
+                                <span title={getCountryName(country, language) || country}><CountryFlag code={country} /></span>
+                            )}
+                            <span className="truncate font-mono">
+                                {sourceValue || (aggregateCount !== null ? t('pages.alerts.aggregateSource', { count: aggregateCount }) : '—')}
+                            </span>
+                        </>
+                    );
+                }
+                case 'time':
+                    return <TimeDisplay timestamp={groupedSession ? groupedSession.last_seen : alert.created_at} className="!items-end" />;
+                default:
+                    return undefined;
+            }
+        };
+
+        const details: CompactRowDetail[] = [];
+        if (groupedSession) {
+            const expanded = expandedAlertSessions.has(groupedSession.key);
+            const sessionSource = sourceValue ?? alert.id;
+            details.push({
+                id: 'session',
+                content: (
+                    <button
+                        type="button"
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            toggleAlertSession(groupedSession);
+                        }}
+                        aria-expanded={expanded}
+                        aria-label={t(expanded ? 'pages.alerts.collapseSession' : 'pages.alerts.expandSession', { ip: sessionSource })}
+                        className="inline-flex items-center gap-0.5 font-medium text-gray-900 dark:text-gray-100"
+                    >
+                        <ChevronRight size={14} aria-hidden="true" className={`transition-transform ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
+                        {t('pages.alerts.sessionAlertCount', {
+                            count: groupedSession.alert_count,
+                            duration: formatAlertSessionDuration(groupedSession.first_seen, groupedSession.last_seen),
+                        })}
+                    </button>
+                ),
+            });
+        }
+        for (const columnId of visibleAlertColumns) {
+            const label = t(`tableColumns.${columnId}`);
+            switch (columnId) {
+                case 'id':
+                    if (!groupedSession) details.push({ id: columnId, srLabel: label, content: <span className="font-mono">#{alert.id}</span> });
+                    break;
+                case 'instance':
+                    details.push({ id: columnId, srLabel: label, content: <Badge variant="secondary">{alert.instance_name || alert.instance_id || 'default'}</Badge> });
+                    break;
+                case 'message': {
+                    const message = formatAlertMessage(alert.message);
+                    if (message) details.push({ id: columnId, label, content: <span title={message}>{message}</span> });
+                    break;
+                }
+                case 'kind': {
+                    const kind = groupedSession
+                        ? groupedSession.scenario_groups.map((group) => group.kind).filter(Boolean).join(', ')
+                        : alert.kind;
+                    if (kind) details.push({ id: columnId, label, content: kind });
+                    break;
+                }
+                case 'country':
+                    if (country && !showSource) {
+                        details.push({
+                            id: columnId,
+                            srLabel: label,
+                            content: <><CountryFlag code={country} className="me-1 inline-block align-middle" />{getCountryName(country, language)}</>,
+                        });
+                    }
+                    break;
+                case 'region':
+                    if (alert.source?.region) details.push({ id: columnId, label, content: alert.source.region });
+                    break;
+                case 'city':
+                    if (alert.source?.city) details.push({ id: columnId, label, content: alert.source.city });
+                    break;
+                case 'as':
+                    if (alert.source?.as_name) details.push({ id: columnId, label, content: <span title={alert.source.as_name}>{alert.source.as_name}</span> });
+                    break;
+                case 'target': {
+                    const target = groupedSession ? groupedSession.targets[0]?.value : alert.target;
+                    if (target) {
+                        details.push({
+                            id: columnId,
+                            label,
+                            content: <TargetDisplay target={target} targetCount={groupedSession ? groupedSession.target_count : alert.target_count} />,
+                        });
+                    }
+                    break;
+                }
+                case 'machine': {
+                    const machine = resolveMachineName(alert);
+                    if (machine) details.push({ id: columnId, label, content: machine });
+                    break;
+                }
+                case 'origin': {
+                    const origins = getAlertOrigins(alert);
+                    if (origins.length > 0) {
+                        details.push({ id: columnId, label, content: <span title={getOriginTitle(origins)}>{getOriginDisplayValue(origins)}</span> });
+                    }
+                    break;
+                }
+                case 'decisions': {
+                    const links = groupedSession ? renderSessionDecisionLinks(groupedSession) : renderAlertDecisionLinks(alert);
+                    if (links) {
+                        details.push({ id: columnId, srLabel: label, content: <span onClick={(event) => event.stopPropagation()}>{links}</span> });
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        if (simulationsEnabled && isSimulatedAlert(alert)) {
+            details.push({ id: 'simulation', content: <Badge variant="warning">{t('pages.dashboard.simulation')}</Badge> });
+        }
+
+        return (
+            <CompactRow
+                lead={renderSlot(compactAlertSlots.start[0])}
+                leadEnd={renderSlot(compactAlertSlots.end[0])}
+                sub={renderSlot(compactAlertSlots.start[1])}
+                details={details}
+                onOpen={groupedSession ? undefined : () => void handleAlertClick(alert)}
+                openLabel={t('pages.alerts.alertDetailsId', { id: alert.id })}
+            />
+        );
     };
 
     const renderExpandedAlertRow = (alert: AlertListItem) => (
@@ -2196,9 +2340,17 @@ export function Alerts() {
             className="group bg-gray-50 dark:bg-gray-900/20 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors cursor-pointer"
         >
             {canManageEnforcement && <td className="border-s-2 border-primary-300 dark:border-primary-700" />}
-            <td className={canManageEnforcement ? undefined : "border-s-2 border-primary-300 dark:border-primary-700"} />
-            {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}
-            {canManageEnforcement && renderAlertActionsCell(alert, undefined, STICKY_ACTIONS_NESTED_CELL_CLASS_NAME)}
+            {compact ? (
+                <td className={canManageEnforcement ? undefined : "border-s-2 border-primary-300 dark:border-primary-700"}>
+                    {renderCompactAlert(alert)}
+                </td>
+            ) : (
+                <>
+                    <td className={canManageEnforcement ? undefined : "border-s-2 border-primary-300 dark:border-primary-700"} />
+                    {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}
+                    {canManageEnforcement && renderAlertActionsCell(alert, undefined, STICKY_ACTIONS_NESTED_CELL_CLASS_NAME)}
+                </>
+            )}
         </tr>
     );
 
@@ -2263,40 +2415,46 @@ export function Alerts() {
                             />
                         </td>
                     )}
-                    <td className="w-px px-6 py-4 text-sm text-gray-900 dark:text-gray-100">
-                        {session.alert_count > 1 && (
-                            <div className="flex items-start gap-1">
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        toggleAlertSession(session);
-                                    }}
-                                    aria-expanded={Boolean(expanded)}
-                                    aria-label={t(expanded ? 'pages.alerts.collapseSession' : 'pages.alerts.expandSession', { ip: sessionSource })}
-                                    className="flex-shrink-0 rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100"
-                                >
-                                    <ChevronRight size={16} aria-hidden="true" className={`transition-transform ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
-                                </button>
-                                <div className="min-w-24">
-                                    <div className="font-medium text-balance">
-                                        {t('pages.alerts.sessionAlertCount', {
-                                            count: session.alert_count,
-                                            duration: formatAlertSessionDuration(session.first_seen, session.last_seen),
-                                        })}
-                                    </div>
-                                    {/* Translate around a marker so the time renders like the Time column. */}
-                                    <div className="mt-1 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400">
-                                        {startedBefore}
-                                        <TimeDisplay timestamp={session.first_seen} className="text-sm" />
-                                        {startedAfter}
+                    {compact ? (
+                        <td>{renderCompactAlert(session.latest, session)}</td>
+                    ) : (
+                        <>
+                        <td className="w-px px-6 py-4 text-sm text-gray-900 dark:text-gray-100">
+                            {session.alert_count > 1 && (
+                                <div className="flex items-start gap-1">
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            toggleAlertSession(session);
+                                        }}
+                                        aria-expanded={Boolean(expanded)}
+                                        aria-label={t(expanded ? 'pages.alerts.collapseSession' : 'pages.alerts.expandSession', { ip: sessionSource })}
+                                        className="flex-shrink-0 rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100"
+                                    >
+                                        <ChevronRight size={16} aria-hidden="true" className={`transition-transform ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
+                                    </button>
+                                    <div className="min-w-24">
+                                        <div className="font-medium text-balance">
+                                            {t('pages.alerts.sessionAlertCount', {
+                                                count: session.alert_count,
+                                                duration: formatAlertSessionDuration(session.first_seen, session.last_seen),
+                                            })}
+                                        </div>
+                                        {/* Translate around a marker so the time renders like the Time column. */}
+                                        <div className="mt-1 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400">
+                                            {startedBefore}
+                                            <TimeDisplay timestamp={session.first_seen} className="text-sm" />
+                                            {startedAfter}
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
-                        )}
-                    </td>
-                    {visibleAlertColumns.map((columnId) => renderAlertSessionCell(session, columnId))}
-                    {canManageEnforcement && renderAlertActionsCell(session.latest, session.alert_count > 1 ? session : undefined)}
+                            )}
+                        </td>
+                        {visibleAlertColumns.map((columnId) => renderAlertSessionCell(session, columnId))}
+                        {canManageEnforcement && renderAlertActionsCell(session.latest, session.alert_count > 1 ? session : undefined)}
+                        </>
+                    )}
                 </tr>
                 {expanded?.alerts.map(renderExpandedAlertRow)}
                 {expanded && renderExpandedAlertSessionFooter(session, expanded)}
@@ -2317,7 +2475,6 @@ export function Alerts() {
                 <button
                     type="button"
                     onClick={() => {
-                        if (compactRows) setCompact(false);
                         setShowColumnsModal(true);
                     }}
                     className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 text-gray-600 dark:text-gray-300 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700"
@@ -2401,7 +2558,7 @@ export function Alerts() {
                             setSearchParams(next);
                         }} />
                     )}
-                    {phone && !groupedView && <CompactTableToggle compact={compact} onChange={setCompact} />}
+                    {phone && <CompactTableToggle compact={compact} onChange={setCompact} />}
                     <span
                         className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0 max-sm:hidden'}`}
                         aria-live="polite"
@@ -2432,10 +2589,10 @@ export function Alerts() {
                     {/* Grouped sessions can span several lines. Align their cells to the top. */}
                     <table
                         ref={alertTableRef}
-                        {...(compactRows ? {} : alertColumnWidths.tableProps)}
-                        className={`${compactRows ? 'w-full table-fixed' : ''} ${RESULT_TABLE_CLASS_NAME} transition-opacity duration-200 ${groupedView ? '[&_td]:align-top' : ''}`}
+                        {...(compact ? {} : alertColumnWidths.tableProps)}
+                        className={`${compact ? 'w-full table-fixed' : ''} ${RESULT_TABLE_CLASS_NAME} transition-opacity duration-200 ${groupedView ? '[&_td]:align-top' : ''}`}
                     >
-                        {!compactRows && <TableColumnGroup columnWidths={alertColumnWidths} />}
+                        {!compact && <TableColumnGroup columnWidths={alertColumnWidths} />}
                         <thead className="bg-gray-50 dark:bg-gray-900/50">
                             <tr>
                                 {canManageEnforcement && (
@@ -2451,7 +2608,7 @@ export function Alerts() {
                                         />
                                     </th>
                                 )}
-                                {groupedView && (
+                                {groupedView && !compact && (
                                     <ResizableColumnHeader
                                         columnId="session"
                                         label={t('pages.alerts.session')}
@@ -2459,11 +2616,11 @@ export function Alerts() {
                                         className="w-px whitespace-nowrap px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider"
                                     />
                                 )}
-                                {compactRows ? (
+                                {compact ? (
                                     <th className="py-2 text-left text-xs text-gray-600 dark:text-gray-300">
-                                        <div className="flex justify-between">
-                                            <span>{t('tableColumns.scenario')}</span>
-                                            <span>{t('tableColumns.time')}</span>
+                                        <div className="flex justify-between gap-2">
+                                            <span className="truncate">{compactAlertHeader[0]}</span>
+                                            <span className="truncate">{compactAlertHeader[1]}</span>
                                         </div>
                                     </th>
                                 ) : visibleAlertColumns.map((columnId) => {
@@ -2482,7 +2639,7 @@ export function Alerts() {
                                         />
                                     );
                                 })}
-                                {canManageEnforcement && !compactRows && (
+                                {canManageEnforcement && !compact && (
                                     <th className={`px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${STICKY_ACTIONS_HEADER_CLASS_NAME}`}>{t('tableColumns.actions')}</th>
                                 )}
                             </tr>
@@ -2518,28 +2675,8 @@ export function Alerts() {
                                                     />
                                                 </td>
                                             )}
-                                            {compactRows ? (
-                                                <td>
-                                                    <button
-                                                        type="button"
-                                                        className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-left text-xs"
-                                                        onClick={(event) => {
-                                                            event.stopPropagation();
-                                                            void handleAlertClick(alert);
-                                                        }}
-                                                    >
-                                                        <span className="truncate text-sm font-semibold" title={alert.scenario}>
-                                                            {alert.scenario?.split('/').pop() || alert.reason || `#${alert.id}`}
-                                                        </span>
-                                                        <TimeDisplay timestamp={alert.created_at} className="row-span-2 !items-end" />
-                                                        <span className="flex min-w-0 items-center gap-1.5">
-                                                            {alert.source?.cn && alert.source.cn !== 'Unknown' && <CountryFlag code={alert.source.cn} />}
-                                                            <span className="truncate font-mono">{getAlertSourceValue(alert.source) || '—'}</span>
-                                                        </span>
-                                                        {combinedScope && <span className="truncate text-gray-500 dark:text-gray-400">{alert.instance_name || alert.instance_id}</span>}
-                                                        {simulationsEnabled && isSimulatedAlert(alert) && <Badge variant="warning">{t('pages.dashboard.simulation')}</Badge>}
-                                                    </button>
-                                                </td>
+                                            {compact ? (
+                                                <td>{renderCompactAlert(alert)}</td>
                                             ) : (
                                                 <>
                                                     {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}

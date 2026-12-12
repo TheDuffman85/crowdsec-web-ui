@@ -228,6 +228,30 @@ describe('Alerts page grouped sessions', () => {
     });
   });
 
+  test('shows sessions in the compact phone view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    vi.mocked(api.fetchAlertSessionsPaginated).mockResolvedValue(sessionsResponse([session()]));
+
+    renderAlerts('/alerts?group=ip');
+
+    const toggle = await screen.findByRole('button', { name: 'Expand session 45.138.12.51' });
+    const row = toggle.closest('tr')!;
+    expect(screen.queryByRole('columnheader', { name: 'Session' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Compact view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(row).getByText('38 alert(s) over <1m')).toBeVisible();
+    expect(within(row).getByText('45.138.12.51')).toBeVisible();
+    expect(within(row).getByText('Active: 3')).toBeVisible();
+    expect(within(row).getByText('Tc Datacenter')).toBeVisible();
+
+    await userEvent.click(toggle);
+
+    expect(screen.getByRole('button', { name: 'Collapse session 45.138.12.51' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
   test('marks decision totals that only cover part of a large session', async () => {
     vi.mocked(api.fetchAlertSessionsPaginated).mockResolvedValue(sessionsResponse([
       session({ alert_count: 5000, decision_summary_partial: true }),

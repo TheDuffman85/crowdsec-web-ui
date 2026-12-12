@@ -25,6 +25,47 @@ describe('Decisions page presentation and columns', () => {
     expect(screen.getByRole('button', { name: 'Delete selected' })).toBeEnabled();
   });
 
+  test('shows only the selected columns in the compact phone view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.localStorage.setItem('crowdsec-web-ui:table-column-preferences', JSON.stringify({
+      alerts: ['scenario'],
+      decisions: ['source', 'expiration', 'as'],
+    }));
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+    expect(within(row).getByText('Hetzner')).toBeVisible();
+    expect(within(row).queryByText('ban')).toBeNull();
+    expect(within(row).queryByText('ssh-bf')).toBeNull();
+  });
+
+  test('remembers the compact phone view of the decisions page', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.localStorage.setItem('crowdsec-web-ui:decisions:compact-table', 'false');
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    await screen.findByText('1.2.3.4');
+    expect(screen.getByRole('button', { name: 'Compact view' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeVisible();
+  });
+
+  test('ignores the compact view outside phones', async () => {
+    window.localStorage.setItem('crowdsec-web-ui:decisions:compact-table', 'true');
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    await screen.findByText('1.2.3.4');
+    expect(screen.queryByRole('button', { name: 'Compact view' })).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeVisible();
+  });
+
 
   test('pins the actions column', async () => {
     render(
