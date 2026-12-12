@@ -350,29 +350,6 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
             </nav>
             <div className="flex flex-col gap-4 p-4">
                 <LastRefresh className="flex flex-wrap justify-between gap-1 text-xs text-gray-300 sm:hidden" />
-                {authEnabled && user && (
-                    <div className="flex items-center gap-2.5 border-t border-white/10 pt-4">
-                        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-gray-700 text-sm font-medium uppercase">
-                            {user.username.slice(0, 1)}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold text-white">{user.username}</p>
-                            <p className={`text-xs ${user.role === 'read-only' ? 'text-amber-400' : 'text-gray-400'}`}>
-                                {t(user.role === 'read-only' ? 'pages.settings.userRoleReadOnly' : 'pages.settings.userRoleAdmin')}
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => void logout()}
-                            className="shrink-0 rounded-md p-1.5 text-gray-400 transition-colors hover:bg-gray-800 hover:text-white"
-                            aria-label={t('pages.passwordChange.signOut')}
-                            title={t('pages.passwordChange.signOut')}
-                        >
-                            <LogOut size={18} />
-                        </button>
-                    </div>
-                )}
-
                 {/* Update Notification */}
                 {updateStatus?.update_available && (
                     <div className="flex items-center gap-2 text-xs text-primary-200">
@@ -398,6 +375,29 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                                 )}
                             </p>
                         </div>
+                    </div>
+                )}
+
+                {authEnabled && user && (
+                    <div className="flex items-center gap-2.5 border-t border-white/10 pt-4">
+                        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-gray-700 text-sm font-medium uppercase">
+                            {user.username.slice(0, 1)}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-white">{user.username}</p>
+                            <p className={`text-xs ${user.role === 'read-only' ? 'text-amber-400' : 'text-gray-400'}`}>
+                                {t(user.role === 'read-only' ? 'pages.settings.userRoleReadOnly' : 'pages.settings.userRoleAdmin')}
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => void logout()}
+                            className="shrink-0 rounded-md p-1.5 text-gray-400 transition-colors hover:bg-gray-800 hover:text-white"
+                            aria-label={t('pages.passwordChange.signOut')}
+                            title={t('pages.passwordChange.signOut')}
+                        >
+                            <LogOut size={18} />
+                        </button>
                     </div>
                 )}
 
