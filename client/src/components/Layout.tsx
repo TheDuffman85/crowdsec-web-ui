@@ -1,7 +1,7 @@
 import { Outlet, useLocation } from "react-router-dom";
 import { Menu } from "lucide-react";
 import { LapiStatus } from "./LapiStatus";
-import { RefreshControls } from "./RefreshControls";
+import { LastRefresh, RefreshControls } from "./RefreshControls";
 import { Sidebar } from "./Sidebar";
 import { useState, useEffect, useRef } from "react";
 import { Toast } from "./Toast";
@@ -107,7 +107,7 @@ export function Layout() {
                 className={`flex-1 relative w-full z-0 isolate overflow-auto transition-[padding] duration-300 ease-in-out ${isMenuOpen ? 'lg:pl-60' : 'lg:pl-16'} ${isMenuOpen ? 'lg:overflow-auto overflow-hidden touch-none lg:touch-auto' : ''}`}
             >
                 <div ref={pageTopRef} className="pointer-events-none absolute left-0 top-80 h-px w-px" aria-hidden="true" />
-                <header className="sticky top-0 z-30 flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-200 bg-white px-4 py-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800">
+                <header className={`sticky top-0 z-30 flex min-h-14 items-center gap-x-3 gap-y-2 border-b border-gray-200 bg-white px-4 py-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800 ${isDashboard ? 'max-[380px]:gap-x-1.5 max-[380px]:px-2 md:flex-wrap' : 'flex-wrap'}`}>
                     <button
                         onClick={toggleMenu}
                         className="-ml-2 rounded-lg p-2 hover:bg-gray-100 lg:hidden dark:hover:bg-gray-700"
@@ -116,18 +116,19 @@ export function Layout() {
                     >
                         <Menu size={20} />
                     </button>
-                    <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight sm:text-2xl">
+                    <h1 className={`min-w-0 text-xl font-semibold tracking-tight sm:text-2xl ${isDashboard ? 'leading-tight max-[380px]:text-lg/5' : 'truncate'}`}>
                         {getPageTitle()}
                     </h1>
                     {isDashboard && (
-                        <div className="ml-auto">
-                            <LapiStatus />
+                        <div className="ml-auto flex shrink-0 items-center gap-3 max-[380px]:gap-1.5">
+                            <div className="flex flex-col items-center gap-0.5 md:flex-row md:gap-3">
+                                <LapiStatus />
+                                <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />
+                            </div>
+                            <RefreshControls />
                         </div>
                     )}
-                    <div className={`flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 max-sm:not-has-[button]:hidden ${isDashboard ? 'max-sm:ml-auto' : 'ml-auto'}`}>
-                        {isDashboard && <RefreshControls />}
-                        <div ref={setActions} className="contents" />
-                    </div>
+                    <div ref={setActions} className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 empty:hidden" />
                 </header>
                 <div className="p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3">
                     <Outlet context={actions} />

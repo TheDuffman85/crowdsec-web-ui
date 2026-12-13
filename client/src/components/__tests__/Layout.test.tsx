@@ -12,16 +12,17 @@ vi.mock('../Sidebar', () => ({
 }));
 
 let connections: Record<string, boolean> = {};
+let manualRefreshEnabled = true;
+const lastUpdated = new Date(2026, 0, 1, 15, 4, 5);
 vi.mock('../../contexts/useRefresh', () => ({
-  useRefresh: () => ({ lapiConnections: connections }),
+  useRefresh: () => ({ lapiConnections: connections, manualRefreshEnabled, lastUpdated }),
 }));
-
-vi.mock('../RefreshControls', () => ({ RefreshControls: () => <p>Refresh controls</p> }));
 
 vi.mock('../BackToTop', () => ({ BackToTop: () => null }));
 
 vi.mock('../../contexts/useToast', () => ({
   useToast: () => ({ toasts: [], removeToast: vi.fn() }),
+  useOptionalToast: () => null,
 }));
 
 function LocationState() {
@@ -43,6 +44,7 @@ function renderLayout(initialEntries: Parameters<typeof MemoryRouter>[0]['initia
 describe('Layout sidebar state', () => {
   beforeEach(() => {
     connections = {};
+    manualRefreshEnabled = true;
     localStorage.clear();
   });
 
@@ -101,16 +103,27 @@ describe('Layout sidebar state', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
-    expect(screen.getByText('Refresh controls').closest('header')).toBeInTheDocument();
+    expect(screen.getByText('Last refresh').closest('header')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delta Refresh' }).closest('header')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('link', { name: 'View alerts' }));
     expect(screen.getByText('Alert list')).toBeVisible();
     expect(screen.queryByText('LAPI')).not.toBeInTheDocument();
-    expect(screen.queryByText('Refresh controls')).not.toBeInTheDocument();
+    expect(screen.queryByText('Last refresh')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delta Refresh' })).not.toBeInTheDocument();
   });
 
   describe('on mobile', () => {
     beforeEach(() => {
       vi.stubGlobal('innerWidth', 500);
+    });
+
+    test('keeps the refresh time in the dashboard header without manual refresh', () => {
+      manualRefreshEnabled = false;
+      renderLayout();
+
+      const time = lastUpdated.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      expect(screen.getByText(time).closest('header')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Delta Refresh' })).not.toBeInTheDocument();
     });
 
     test('starts closed when no preference is saved', () => {

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { ChevronDown, Clock, RefreshCw } from "lucide-react";
 import { useRefresh } from "../contexts/useRefresh";
 import { useI18n } from "../lib/i18n";
 import { apiUrl } from "../lib/basePath";
@@ -9,14 +9,15 @@ import { useOptionalToast } from "../contexts/useToast";
 import { Modal } from "./ui/Modal";
 import type { ManualRefreshMode } from "../types";
 
-export function LastRefresh({ className }: { className: string }) {
+export function LastRefresh({ className, compactOnMobile }: { className: string; compactOnMobile?: boolean }) {
     const { lastUpdated } = useRefresh();
     const { t } = useI18n();
     const { formatTime } = useDateTime();
     return (
         <span className={className}>
-            {t('components.sidebar.lastRefresh')}
-            <span className="font-mono">
+            {compactOnMobile && <Clock size={12} className="shrink-0 md:hidden" aria-hidden="true" />}
+            <span className={compactOnMobile ? 'max-md:sr-only' : undefined}>{t('components.sidebar.lastRefresh')}</span>
+            <span className={compactOnMobile ? 'md:font-mono' : 'font-mono'}>
                 {lastUpdated
                     ? formatTime(lastUpdated, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
                     : t('components.sidebar.lastRefreshNever')}
@@ -74,12 +75,13 @@ export function RefreshControls() {
         }
     };
 
+    if (!manualRefreshEnabled) return null;
+
     const refreshBusy = refreshing || isSyncing;
 
     return (
-        <div className={`flex items-center gap-3 ${manualRefreshEnabled ? 'max-sm:order-last' : 'max-sm:hidden'}`}>
-            <LastRefresh className="hidden items-baseline gap-2 text-xs text-gray-600 dark:text-gray-300 sm:flex" />
-            {manualRefreshEnabled && <div ref={refreshMenuRef} className="relative flex items-center rounded-lg border border-gray-300 bg-white dark:border-gray-600 dark:bg-gray-800">
+        <>
+            <div ref={refreshMenuRef} className="relative flex items-center rounded-lg border border-gray-300 bg-white dark:border-gray-600 dark:bg-gray-800">
                 <button
                     type="button"
                     onClick={() => void runRefresh('delta')}
@@ -128,9 +130,9 @@ export function RefreshControls() {
                         </button>
                     </div>
                 )}
-            </div>}
+            </div>
             <Modal
-                isOpen={manualRefreshEnabled && confirmFullRefresh}
+                isOpen={confirmFullRefresh}
                 onClose={() => setConfirmFullRefresh(false)}
                 title={t('components.sidebar.refresh.fullConfirmTitle')}
             >
@@ -157,6 +159,6 @@ export function RefreshControls() {
                     </button>
                 </div>
             </Modal>
-        </div>
+        </>
     );
 }
