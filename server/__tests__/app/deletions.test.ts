@@ -8,6 +8,9 @@ import {
   seedAlert,
 } from './harness';
 
+/** The deletion queue's key for an alert of the single configured instance. */
+const queueKey = (alertId: string) => `default\u0000${alertId}`;
+
 describe('createApp deletion workflows', () => {
   test('single alert delete immediately hides the alert while backend deletion completes', async () => {
     const { controller, database, lapiClient, fetchCalls } = createController();
@@ -63,12 +66,12 @@ describe('createApp deletion workflows', () => {
 
     expect(response.status).toBe(200);
     expect(database.countAlerts()).toBe(0);
-    expect(database.getAlertDeletionTombstone('1')?.completed_at).toBeNull();
+    expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).toBeNull();
     expect(fetchCalls.some((call) => call.url.endsWith('/v1/alerts/1') && call.method === 'DELETE')).toBe(false);
 
     releaseDecisionDelete?.(Response.json({ message: 'Deleted' }));
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('1')?.completed_at).not.toBeNull();
+      expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).not.toBeNull();
     });
 
     controller.stopBackgroundTasks();
@@ -88,7 +91,7 @@ describe('createApp deletion workflows', () => {
       }));
       expect(response.status).toBe(200);
       await vi.waitFor(() => {
-        expect(database.getAlertDeletionTombstone('1')?.completed_at).not.toBeNull();
+        expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).not.toBeNull();
       });
       await vi.waitFor(() => {
         expect(logSpy.mock.calls.some((call) => String(call[0]).includes('[deletion-queue] Queue is empty'))).toBe(true);
@@ -183,7 +186,7 @@ describe('createApp deletion workflows', () => {
     });
     seedAlert(database, sampleAlert());
     const queue = database.transaction(() => {
-      database.queueAlertDeletion('1', ['10'], new Date(Date.now() - 60_000).toISOString());
+      database.queueAlertDeletion(queueKey('1'), ['10'], new Date(Date.now() - 60_000).toISOString());
       database.deleteDecisionsByAlertId('1');
       database.deleteAlert('1');
     });
@@ -196,7 +199,7 @@ describe('createApp deletion workflows', () => {
     const firstHistoricalSyncIndex = fetchCalls.findIndex((call) => call.url.includes('/v1/alerts?') && call.method === 'GET');
     expect(alertDeleteIndex).toBeGreaterThanOrEqual(0);
     expect(firstHistoricalSyncIndex).toBeGreaterThan(alertDeleteIndex);
-    expect(database.getAlertDeletionTombstone('1')?.completed_at).not.toBeNull();
+    expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).not.toBeNull();
     expect(database.countAlerts()).toBe(0);
     expect(database.countDecisions()).toBe(0);
 
@@ -214,7 +217,7 @@ describe('createApp deletion workflows', () => {
     });
     const requestedAt = new Date(Date.now() - 60_000).toISOString();
     database.transaction(() => {
-      for (let id = 1; id <= 250; id += 1) database.queueAlertDeletion(String(id), [], requestedAt);
+      for (let id = 1; id <= 250; id += 1) database.queueAlertDeletion(queueKey(String(id)), [], requestedAt);
     })(undefined);
     const sqlite = database.db as unknown as { inTransaction: boolean };
     const completeAlertDeletion = database.completeAlertDeletion.bind(database);
@@ -258,7 +261,7 @@ describe('createApp deletion workflows', () => {
     await lapiClient.login();
     const requestedAt = new Date(Date.now() - 60_000).toISOString();
     database.transaction(() => {
-      for (let id = 100; id < 130; id += 1) database.queueAlertDeletion(String(id), [String(id + 1000)], requestedAt);
+      for (let id = 100; id < 130; id += 1) database.queueAlertDeletion(queueKey(String(id)), [String(id + 1000)], requestedAt);
     })(undefined);
 
     const response = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts/bulk-delete', {
@@ -283,7 +286,7 @@ describe('createApp deletion workflows', () => {
   test('schedules a queue too large to spread into Math.min', async () => {
     const { controller, database } = createController();
     const row = {
-      alert_id: '1',
+      alert_id: queueKey('1'),
       decision_ids_json: '[]',
       requested_at: new Date().toISOString(),
       decisions_deleted_at: new Date().toISOString(),
@@ -385,9 +388,9 @@ describe('createApp deletion workflows', () => {
 
     expect(response.status).toBe(200);
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('1')?.completed_at).not.toBeNull();
+      expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).not.toBeNull();
     });
-    expect(database.getAlertDeletionTombstone('1')?.last_error).toBeNull();
+    expect(database.getAlertDeletionTombstone(queueKey('1'))?.last_error).toBeNull();
 
     controller.stopBackgroundTasks();
     database.close();
@@ -415,10 +418,10 @@ describe('createApp deletion workflows', () => {
 
     expect(response.status).toBe(200);
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('1')?.completed_at).not.toBeNull();
+      expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).not.toBeNull();
     });
     expect(fetchCalls.some((call) => call.url.endsWith('/v1/alerts/1') && call.method === 'DELETE')).toBe(true);
-    expect(database.getAlertDeletionTombstone('1')?.last_error).toBeNull();
+    expect(database.getAlertDeletionTombstone(queueKey('1'))?.last_error).toBeNull();
 
     controller.stopBackgroundTasks();
     database.close();
@@ -441,7 +444,7 @@ describe('createApp deletion workflows', () => {
     });
     seedAlert(database, sampleAlert());
     const queue = database.transaction(() => {
-      database.queueAlertDeletion('1', ['10'], new Date(Date.now() - 60_000).toISOString());
+      database.queueAlertDeletion(queueKey('1'), ['10'], new Date(Date.now() - 60_000).toISOString());
       database.deleteDecisionsByAlertId('1');
       database.deleteAlert('1');
     });
@@ -450,9 +453,9 @@ describe('createApp deletion workflows', () => {
     controller.startBackgroundTasks();
 
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('1')?.completed_at).not.toBeNull();
+      expect(database.getAlertDeletionTombstone(queueKey('1'))?.completed_at).not.toBeNull();
     });
-    expect(database.getAlertDeletionTombstone('1')?.last_error).toContain('Maximum deletion queue age of 1s exceeded');
+    expect(database.getAlertDeletionTombstone(queueKey('1'))?.last_error).toContain('Maximum deletion queue age of 1s exceeded');
     expect(fetchCalls.some((call) =>
       /\/v1\/(?:alerts|decisions)\/\d+$/.test(call.url) && call.method === 'DELETE',
     )).toBe(false);
@@ -663,7 +666,7 @@ describe('createApp deletion workflows', () => {
       failed: [],
     }));
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('2')?.last_error).toContain('HTTP 500');
+      expect(database.getAlertDeletionTombstone(queueKey('2'))?.last_error).toContain('HTTP 500');
     });
     expect(fetchCalls.some((call) => call.url.endsWith('/v1/alerts/1') && call.method === 'DELETE')).toBe(true);
     expect(fetchCalls.some((call) => call.url.endsWith('/v1/alerts/2') && call.method === 'DELETE')).toBe(false);
@@ -704,7 +707,7 @@ describe('createApp deletion workflows', () => {
       failed: [],
     }));
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('2')?.last_error).toContain('HTTP 500');
+      expect(database.getAlertDeletionTombstone(queueKey('2'))?.last_error).toContain('HTTP 500');
     });
     expect(database.countAlerts()).toBe(0);
     expect(database.getDecisionById('10')).toBeNull();

@@ -3,7 +3,7 @@ import { apiUrl } from '../lib/basePath';
 import { setOidcAutoLoginRetried, setOidcAutoLoginSuppressed } from '../lib/oidcAutoLogin';
 import { AUTH_SESSION_INVALIDATED_EVENT } from '../lib/sessionFetch';
 
-export type AuthRole = 'admin' | 'read-only';
+export type AuthRole = 'admin' | 'operator' | 'read-only';
 
 export interface AuthUser {
   userId: number;
@@ -25,6 +25,8 @@ export interface AuthStatus {
   totpEnabled: boolean;
   /** The password an administrator set must be replaced before anything else can be used. */
   passwordChangeRequired?: boolean;
+  /** The account is limited to CrowdSec instances that are no longer configured. */
+  noInstanceAccess?: boolean;
   /** Display preferences the signed-in user saved; unset ones keep this browser's choice. */
   preferences?: { language?: string; font?: string; theme?: string } | null;
 }

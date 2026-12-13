@@ -117,6 +117,83 @@ describe('Decisions page presentation and columns', () => {
     expect(screen.queryByLabelText('Select all loaded decisions')).not.toBeInTheDocument();
   });
 
+  const operatorConfig = {
+    lookback_period: '1h',
+    lookback_hours: 1,
+    lookback_days: 1,
+    refresh_interval: 30000,
+    current_interval_name: '30s',
+    lapi_status: { isConnected: true, lastCheck: null, lastError: null, offline_since: null },
+    sync_status: { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null },
+    simulations_enabled: true,
+    machine_features_enabled: false,
+    origin_features_enabled: false,
+    permissions: {
+      mode: 'operator' as const,
+      can_manage_enforcement: false,
+      can_delete_decision: true,
+      can_manage_settings: false,
+    },
+  };
+
+  test('lets operators delete single decisions without the other enforcement actions', async () => {
+    vi.mocked(api.fetchConfig).mockResolvedValue(operatorConfig);
+    vi.mocked(api.deleteDecision).mockResolvedValue({ message: 'Deleted' });
+
+    render(
+      <MemoryRouter initialEntries={['/decisions']}>
+        <Decisions />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(screen.getByText('1.2.3.4')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Add Decision' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete selected' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Select all loaded decisions')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Delete all alerts and decisions for/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Delete Decision' })[0]);
+    const deleteDialog = screen.getByRole('dialog', { name: 'Delete Decision?' });
+    await userEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(api.deleteDecision).toHaveBeenCalledTimes(1));
+  });
+
+  test('deletes through the decision instance for operators limited to one of several instances', async () => {
+    // A limited account sees only its own instance, so the page looks like a single-instance setup.
+    vi.mocked(api.fetchConfig).mockResolvedValue({ ...operatorConfig, instances: [{ id: 'edge', name: 'Edge' }] } as never);
+    const listDecisions = vi.mocked(api.fetchDecisionsPaginated).getMockImplementation()!;
+    vi.mocked(api.fetchDecisionsPaginated).mockImplementation(async (...args) => {
+      const result = await listDecisions(...args);
+      return { ...result, data: result.data.map((decision) => ({ ...decision, instance_id: 'edge', instance_name: 'Edge' })) };
+    });
+    vi.mocked(api.deleteDecision).mockResolvedValue({ message: 'Deleted' });
+
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+    await userEvent.click(within(row).getByRole('button', { name: 'Delete Decision' }));
+    const deleteDialog = screen.getByRole('dialog', { name: 'Delete Decision?' });
+    await userEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(api.deleteDecision).toHaveBeenCalledWith('10', 'edge'));
+  });
+
+  test('offers operators the single decision delete in the compact phone view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    vi.mocked(api.fetchConfig).mockResolvedValue(operatorConfig);
+
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+    expect(screen.getByRole('button', { name: 'Compact view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(row).queryByRole('checkbox')).toBeNull();
+    expect(within(row).getByRole('button', { name: 'Delete Decision' })).toBeInTheDocument();
+  });
+
   test('localizes country names in the decisions table', async () => {
     render(
       <I18nContext.Provider value={chineseI18nValue}>

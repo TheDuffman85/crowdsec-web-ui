@@ -104,11 +104,11 @@ describe('statistics API and worker lifecycle', () => {
     const filters = 'country=de&network=Example%20Cloud&target=web.example.com';
     expect((await controller.fetch(request(`statistics?${filters}`))).status).toBe(200);
     // Each instance's manual decision scenarios separate manual alerts from detected ones.
-    expect(query).toHaveBeenCalledWith(expect.objectContaining({ country: 'DE', network: 'Example Cloud', target: 'web.example.com' }), { default: ['manual/web-ui'] });
+    expect(query).toHaveBeenCalledWith(expect.objectContaining({ country: 'DE', network: 'Example Cloud', target: 'web.example.com' }), { default: ['manual/web-ui'] }, undefined);
     expect((await controller.fetch(request(`statistics/details?kind=ips&${filters}`))).status).toBe(200);
-    expect(details).toHaveBeenCalledWith(expect.objectContaining({ country: 'DE', network: 'Example Cloud', target: 'web.example.com' }), expect.anything(), { default: ['manual/web-ui'] });
+    expect(details).toHaveBeenCalledWith(expect.objectContaining({ country: 'DE', network: 'Example Cloud', target: 'web.example.com' }), expect.anything(), { default: ['manual/web-ui'] }, undefined);
     expect((await controller.fetch(request(`statistics/details?kind=ips&detected=1&${filters}`))).status).toBe(200);
-    expect(details).toHaveBeenLastCalledWith(expect.anything(), { kind: 'ips', network: 'Example Cloud', detected: true, size: 25 }, { default: ['manual/web-ui'] });
+    expect(details).toHaveBeenLastCalledWith(expect.anything(), { kind: 'ips', network: 'Example Cloud', detected: true, size: 25 }, { default: ['manual/web-ui'] }, undefined);
     for (const value of ['country=invalid', 'network=%20', `network=${'a'.repeat(257)}`, 'target=%20', `target=${'a'.repeat(257)}`]) {
       expect((await controller.fetch(request(`statistics?${value}`))).status, value).toBe(400);
     }

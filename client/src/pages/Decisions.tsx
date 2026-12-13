@@ -71,7 +71,8 @@ import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
 
 type DecisionDeleteAction =
-    | { kind: "single"; ref: InstanceEntityRef }
+    // ownerInstanceId is the instance the decision reported itself, unset for responses without one.
+    | { kind: "single"; ref: InstanceEntityRef; ownerInstanceId?: string }
     | { kind: "selected"; refs: InstanceEntityRef[] }
     | { kind: "ip"; ip: string };
 
@@ -202,6 +203,8 @@ export function Decisions() {
     const [lookbackHours, setLookbackHours] = useState(168);
     const [simulationsEnabled, setSimulationsEnabled] = useState(false);
     const [canManageEnforcement, setCanManageEnforcement] = useState(false);
+    // Operators may delete single decisions without the rest of the enforcement actions.
+    const [canDeleteDecision, setCanDeleteDecision] = useState(false);
     const [multipleInstances, setMultipleInstances] = useState(false);
     const [instanceNames, setInstanceNames] = useState<Record<string, string>>({});
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
@@ -260,6 +263,7 @@ export function Decisions() {
         lookbackHours: number;
         simulationsEnabled: boolean;
         canManageEnforcement: boolean;
+        canDeleteDecision: boolean;
         multipleInstances: boolean;
         instanceNames: Record<string, string>;
         instances: InstanceSummary[];
@@ -332,7 +336,9 @@ export function Decisions() {
         [],
     );
     const visibleDecisionColumnCount = visibleDecisionColumns.length;
-    const decisionTableColSpan = compact ? 1 + Number(canManageEnforcement) : visibleDecisionColumnCount + (canManageEnforcement ? 2 : 0);
+    const decisionTableColSpan = compact
+        ? 1 + Number(canManageEnforcement)
+        : visibleDecisionColumnCount + Number(canManageEnforcement) + Number(canDeleteDecision);
     // The compact view fills its two lines from the selected columns and lists the rest below them.
     const compactDecisionSlots = useMemo(() => {
         const visible = new Set(visibleDecisionColumns);
@@ -452,7 +458,12 @@ export function Decisions() {
                 sub={renderSlot(compactDecisionSlots.start[1])}
                 subEnd={renderSlot(compactDecisionSlots.end[1])}
                 details={details}
-                actions={alertLink}
+                actions={canDeleteDecision && !canManageEnforcement ? (
+                    <>
+                        {alertLink}
+                        {renderDeleteDecisionButton(decision, isExpired)}
+                    </>
+                ) : alertLink}
             />
         );
     };
@@ -460,7 +471,7 @@ export function Decisions() {
     const decisionColumnWidths = useTableColumnWidths('decisions', decisionTableRef, [
         ...(canManageEnforcement ? [{ id: 'select', fixedWidth: 40 }] : []),
         ...visibleDecisionColumns.map((id): TableLayoutColumn => ({ id })),
-        ...(canManageEnforcement ? [{ id: 'actions', fixedWidth: 104 }] : []),
+        ...(canDeleteDecision ? [{ id: 'actions', fixedWidth: 104 }] : []),
     ]);
     const cancelSearchDebounce = useCallback(() => {
         if (searchDebounceTimeoutRef.current !== null) {
@@ -808,6 +819,7 @@ export function Decisions() {
             lookbackHours: configData.lookback_hours,
             simulationsEnabled: configData.simulations_enabled === true,
             canManageEnforcement: configData.permissions?.can_manage_enforcement !== false,
+            canDeleteDecision: configData.permissions?.can_delete_decision ?? configData.permissions?.can_manage_enforcement !== false,
             multipleInstances: (configData.instances?.length || 0) > 1,
             instanceNames: Object.fromEntries(
                 (configData.instances || []).map((instance) => [instance.id, instance.name]),
@@ -819,6 +831,7 @@ export function Decisions() {
         setLookbackHours(nextConfig.lookbackHours);
         setSimulationsEnabled(nextConfig.simulationsEnabled);
         setCanManageEnforcement(nextConfig.canManageEnforcement);
+        setCanDeleteDecision(nextConfig.canDeleteDecision);
         setMultipleInstances(nextConfig.multipleInstances);
         setInstanceNames(nextConfig.instanceNames);
         setInstances(nextConfig.instances);
@@ -1112,8 +1125,25 @@ export function Decisions() {
     // Trigger modal instead of window.confirm
     const requestDelete = (decision: DecisionListItem) => {
         setPendingDeleteErrorInfo(null);
-        setPendingDeleteAction({ kind: "single", ref: decisionRef(decision) });
+        setPendingDeleteAction({ kind: "single", ref: decisionRef(decision), ownerInstanceId: decision.instance_id || undefined });
     };
+
+    function renderDeleteDecisionButton(decision: DecisionListItem, isExpired: boolean) {
+        return (
+            <button
+                onClick={(e) => {
+                    e.stopPropagation();
+                    requestDelete(decision);
+                }}
+                disabled={isExpired}
+                className={`transition-colors p-2 rounded-md relative z-10 cursor-pointer ${isExpired ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed bg-gray-100 dark:bg-gray-800' : 'text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20'}`}
+                title={isExpired ? t('pages.decisions.alreadyExpired') : t('pages.decisions.deleteDecision')}
+                aria-label={isExpired ? t('pages.decisions.alreadyExpired') : t('pages.decisions.deleteDecision')}
+            >
+                <Trash2 size={16} />
+            </button>
+        );
+    }
 
     const confirmDelete = async () => {
         if (!pendingDeleteAction) return;
@@ -1125,11 +1155,14 @@ export function Decisions() {
 
             if (pendingDeleteAction.kind === "single") {
                 const instanceScope = searchParams.get('instance');
+                // Name the decision's own instance whenever it reports one: an account limited to one
+                // instance sees a single instance here even when the server has several configured.
                 await deleteDecision(
                     pendingDeleteAction.ref.id,
-                    multipleInstances || (instanceScope && instanceScope !== 'all')
-                        ? pendingDeleteAction.ref.instance_id
-                        : undefined,
+                    pendingDeleteAction.ownerInstanceId
+                        ?? (multipleInstances || (instanceScope && instanceScope !== 'all')
+                            ? pendingDeleteAction.ref.instance_id
+                            : undefined),
                 );
                 setSelectedDecisionIds((prev) => prev.filter((id) => id !== `${pendingDeleteAction.ref.instance_id}\u0000${pendingDeleteAction.ref.id}`));
             } else if (pendingDeleteAction.kind === "selected") {
@@ -1544,7 +1577,7 @@ export function Decisions() {
                                         />
                                     );
                                 })}
-                                {canManageEnforcement && !compact && (
+                                {canDeleteDecision && !compact && (
                                     <th className={`px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${STICKY_ACTIONS_HEADER_CLASS_NAME}`}>{t('tableColumns.actions')}</th>
                                 )}
                             </tr>
@@ -1717,10 +1750,10 @@ export function Decisions() {
                                                         return null;
                                                 }
                                             })}
-                                            {canManageEnforcement && !compact && (
+                                            {canDeleteDecision && !compact && (
                                                 <td className={`px-6 py-4 whitespace-nowrap text-right text-sm font-medium ${isExpired ? STICKY_ACTIONS_EXPIRED_CELL_CLASS_NAME : STICKY_ACTIONS_CELL_CLASS_NAME}`}>
                                                     <div className="flex items-center justify-end gap-2">
-                                                        {decision.value && (
+                                                        {canManageEnforcement && decision.value && (
                                                             <button
                                                                 onClick={() => {
                                                                     setPendingDeleteErrorInfo(null);
@@ -1733,18 +1766,7 @@ export function Decisions() {
                                                                 <ShieldBan size={16} aria-hidden="true" />
                                                             </button>
                                                         )}
-                                                        <button
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                requestDelete(decision);
-                                                            }}
-                                                            disabled={isExpired}
-                                                            className={`transition-colors p-2 rounded-md relative z-10 cursor-pointer ${isExpired ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed bg-gray-100 dark:bg-gray-800' : 'text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20'}`}
-                                                            title={isExpired ? t('pages.decisions.alreadyExpired') : t('pages.decisions.deleteDecision')}
-                                                            aria-label={isExpired ? t('pages.decisions.alreadyExpired') : t('pages.decisions.deleteDecision')}
-                                                        >
-                                                            <Trash2 size={16} />
-                                                        </button>
+                                                        {renderDeleteDecisionButton(decision, isExpired)}
                                                     </div>
                                                 </td>
                                             )}

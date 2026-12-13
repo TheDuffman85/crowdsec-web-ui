@@ -245,13 +245,14 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   knownKeys(passwordLogin, ['enabled'], 'auth.passwordLogin');
   setBoolean(env, passwordLogin, 'enabled', 'AUTH_PASSWORD_LOGIN_ENABLED', 'auth.passwordLogin');
   const oidc = auth.oidc === undefined ? {} : record(auth.oidc, 'auth.oidc');
-  knownKeys(oidc, ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername'], 'auth.oidc');
+  knownKeys(oidc, ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername'], 'auth.oidc');
   setString(env, oidc, 'issuerUrl', 'AUTH_OIDC_ISSUER_URL', 'auth.oidc');
   setString(env, oidc, 'clientId', 'AUTH_OIDC_CLIENT_ID', 'auth.oidc');
   applySecretReference(oidc.clientSecret, 'auth.oidc.clientSecret', env, sourceEnv, 'AUTH_OIDC_CLIENT_SECRET');
   setString(env, oidc, 'scope', 'AUTH_OIDC_SCOPE', 'auth.oidc');
   setString(env, oidc, 'groupsClaim', 'AUTH_OIDC_GROUPS_CLAIM', 'auth.oidc');
   setArray(env, oidc, 'adminGroups', 'AUTH_OIDC_ADMIN_GROUPS', 'auth.oidc');
+  setArray(env, oidc, 'operatorGroups', 'AUTH_OIDC_OPERATOR_GROUPS', 'auth.oidc');
   setArray(env, oidc, 'readOnlyGroups', 'AUTH_OIDC_READ_ONLY_GROUPS', 'auth.oidc');
   setString(env, oidc, 'unmatchedRole', 'AUTH_OIDC_UNMATCHED_ROLE', 'auth.oidc');
   setBoolean(env, oidc, 'endSession', 'AUTH_OIDC_END_SESSION', 'auth.oidc');
@@ -384,7 +385,7 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['updates', ['enabled']],
   ['auth', ['enabled', 'sessionSecret', 'totpSecret', 'totpSeed', 'passwordLogin', 'oidc']],
   ['auth.passwordLogin', ['enabled']],
-  ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
+  ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
   ['notifications', ['secretKey', 'allowPrivateAddresses', 'debugPayloads']],
   ['audit', ['enabled', 'logFile']],
   ['crowdsec', ['simulationsEnabled', 'alertFilters', 'manualDecisions', 'sync']],
@@ -607,6 +608,7 @@ export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: Runtim
         scope: config.dashboardAuth.oidcScope,
         groupsClaim: config.dashboardAuth.oidcGroupsClaim,
         adminGroups: config.dashboardAuth.oidcAdminGroups,
+        operatorGroups: config.dashboardAuth.oidcOperatorGroups,
         readOnlyGroups: config.dashboardAuth.oidcReadOnlyGroups,
         unmatchedRole: config.dashboardAuth.oidcUnmatchedRole,
         ...(config.dashboardAuth.oidcEndSession !== null ? { endSession: config.dashboardAuth.oidcEndSession } : {}),
@@ -716,6 +718,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_AUTH_OIDC_SCOPE', ['auth', 'oidc', 'scope']],
   ['CONFIG_AUTH_OIDC_GROUPS_CLAIM', ['auth', 'oidc', 'groupsClaim']],
   ['CONFIG_AUTH_OIDC_ADMIN_GROUPS', ['auth', 'oidc', 'adminGroups']],
+  ['CONFIG_AUTH_OIDC_OPERATOR_GROUPS', ['auth', 'oidc', 'operatorGroups']],
   ['CONFIG_AUTH_OIDC_READ_ONLY_GROUPS', ['auth', 'oidc', 'readOnlyGroups']],
   ['CONFIG_AUTH_OIDC_UNMATCHED_ROLE', ['auth', 'oidc', 'unmatchedRole']],
   ['CONFIG_AUTH_OIDC_END_SESSION', ['auth', 'oidc', 'endSession']],
@@ -770,6 +773,7 @@ const CONFIG_SECRET_ENV = [
 
 const CONFIG_ARRAY_ENV = [
   ['CONFIG_AUTH_OIDC_ADMIN_GROUPS', ['auth', 'oidc', 'adminGroups']],
+  ['CONFIG_AUTH_OIDC_OPERATOR_GROUPS', ['auth', 'oidc', 'operatorGroups']],
   ['CONFIG_AUTH_OIDC_READ_ONLY_GROUPS', ['auth', 'oidc', 'readOnlyGroups']],
   ['CONFIG_CROWDSEC_ALERT_FILTERS_INCLUDE_ORIGINS', ['crowdsec', 'alertFilters', 'includeOrigins']],
   ['CONFIG_CROWDSEC_ALERT_FILTERS_EXCLUDE_ORIGINS', ['crowdsec', 'alertFilters', 'excludeOrigins']],

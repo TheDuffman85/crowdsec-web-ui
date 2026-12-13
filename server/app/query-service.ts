@@ -202,6 +202,57 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
   const queuedDashboardStatsWarmFilters = new Map<string, DashboardStatsFilters>();
   const dashboardStatsWarmRunners = new Map<string, Promise<void>>();
 
+/** IDs of the configured instances a query may read: all of them, or those of a limited user. */
+function scopedInstanceIds(scopeInstanceIds?: string[]): string[] {
+  const ids = config.instances.map((instance) => instance.id);
+  return scopeInstanceIds ? ids.filter((id) => scopeInstanceIds.includes(id)) : ids;
+}
+
+/** Limits a query to the requested instance, or to every instance the user may see. */
+function addInstanceScope(where: SqlWhere, instanceId: string, scopeInstanceIds?: string[], column = 'instance_id'): void {
+  if (instanceId !== 'all') {
+    // Routes reject hidden instances first; this keeps a missed check from reading one. The rows
+    // of an instance removed from the configuration stay in the cache but are never read.
+    if (!scopedInstanceIds(scopeInstanceIds).includes(instanceId)) where.add('0 = 1');
+    else where.add(`${column} = ?`, instanceId);
+    return;
+  }
+  const ids = scopedInstanceIds(scopeInstanceIds);
+  if (ids.length === 0) where.add('0 = 1');
+  else where.add(`${column} IN (${ids.map(() => '?').join(',')})`, ...ids);
+}
+
+/**
+ * Key of the instances a dashboard stats index covers: one instance ID, `all`, or `set:` and the
+ * IDs a limited user may see. Instance IDs contain neither `:` nor `,`.
+ */
+function dashboardIndexScope(filters: Pick<DashboardStatsFilters, 'instanceId' | 'scopeInstanceIds'>): string {
+  if (filters.instanceId !== 'all') return filters.instanceId;
+  return filters.scopeInstanceIds ? `set:${scopedInstanceIds(filters.scopeInstanceIds).join(',')}` : 'all';
+}
+
+function dashboardScopeInstanceIds(scope: string): string[] {
+  if (scope === 'all') return scopedInstanceIds();
+  if (scope.startsWith('set:')) return scopedInstanceIds(scope.slice('set:'.length).split(',').filter(Boolean));
+  return [scope];
+}
+
+function addDashboardScope(where: SqlWhere, scope: string): void {
+  if (scope === 'all' || scope.startsWith('set:')) {
+    const ids = dashboardScopeInstanceIds(scope);
+    if (ids.length === 0) where.add('0 = 1');
+    else where.add(`instance_id IN (${ids.map(() => '?').join(',')})`, ...ids);
+  } else if (!scopedInstanceIds().includes(scope)) {
+    where.add('0 = 1');
+  } else {
+    where.add('instance_id = ?', scope);
+  }
+}
+
+function dashboardScopeIncludes(scope: string, instanceId: string): boolean {
+  return dashboardScopeInstanceIds(scope).includes(instanceId);
+}
+
 function trimMap<K, V>(map: Map<K, V>, maxEntries: number): void {
   while (map.size > maxEntries) {
     const oldest = map.keys().next().value;
@@ -210,12 +261,18 @@ function trimMap<K, V>(map: Map<K, V>, maxEntries: number): void {
   }
 }
 
-function hydrateAlertWithDecisions(alert: AlertRecord): AlertRecord {
+/**
+ * Replaces an alert's decisions with their cached versions. The decision IDs are `instanceId`'s
+ * upstream IDs; looking them up as internal IDs could find another instance's decisions, for
+ * example those of an instance that was removed from the configuration.
+ */
+function hydrateAlertWithDecisions(alert: AlertRecord, instanceId: string): AlertRecord {
   const clone: AlertRecord = { ...alert };
   const decisions = Array.isArray(clone.decisions) ? clone.decisions : [];
 
   clone.decisions = decisions.map((decisionReference) => {
-    const databaseDecision = database.getDecisionById(decisionReference.id);
+    const internalId = database.getDecisionInternalId(instanceId, decisionReference.id);
+    const databaseDecision = internalId === null ? null : database.getDecisionById(internalId);
     return hydrateDecisionForAlert(databaseDecision ? decisionFromRow(databaseDecision) : decisionReference, clone);
   });
 
@@ -243,15 +300,16 @@ function hydrateAlertWithDecisionsBatch(
   return clone;
 }
 
-function hydrateAlertsBatch(rows: Array<{ raw_data: string }>): AlertRecord[] {
-  return hydrateAlertRecordsBatch(rows.map((row) => JSON.parse(row.raw_data) as AlertRecord));
-}
-
-function hydrateAlertRecordsBatch(parsedAlerts: AlertRecord[]): AlertRecord[] {
-  const decisionsByAlertId = database.getDecisionDataByAlertIds(parsedAlerts.map((alert) => alert.id));
-  return parsedAlerts.map((alert) => hydrateAlertWithDecisionsBatch(
-    alert,
-    decisionsByAlertId.get(String(alert.id)) || [],
+/**
+ * Hydrates stored alert rows with their decisions. Decisions are matched by the alert's internal ID:
+ * instances can reuse an upstream alert ID, so that ID alone could attach another instance's decisions.
+ */
+function hydrateAlertsBatch(rows: NormalizedAlertRow[]): AlertRecord[] {
+  const internalIds = rows.flatMap((row) => row.internal_id === undefined || row.internal_id === null ? [] : [row.internal_id]);
+  const decisionsByInternalId = database.getDecisionDataByAlertInternalIds(internalIds);
+  return rows.map((row) => hydrateAlertWithDecisionsBatch(
+    alertFromRow(row),
+    row.internal_id === undefined || row.internal_id === null ? [] : decisionsByInternalId.get(String(row.internal_id)) || [],
   ));
 }
 
@@ -288,11 +346,7 @@ function buildAlertListWhere(
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const baseWhere = createSqlWhere();
   baseWhere.add('created_at >= ?', since);
-  if (filters.instanceId !== 'all') {
-    baseWhere.add('instance_id = ?', filters.instanceId);
-  } else {
-    baseWhere.add(`instance_id IN (${config.instances.map(() => '?').join(',')})`, ...config.instances.map((instance) => instance.id));
-  }
+  addInstanceScope(baseWhere, filters.instanceId, filters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     baseWhere.add('simulated = 0');
   }
@@ -855,7 +909,7 @@ async function queryPaginatedDecisions(
       const latitude = normalizeDashboardCoordinate(row.latitude, -90, 90);
       const longitude = normalizeDashboardCoordinate(row.longitude, -180, 180);
       if (row.alert_id !== undefined && row.alert_id !== null && latitude !== undefined && longitude !== undefined) {
-        alertCoordinates.set(String(row.alert_id), { latitude, longitude });
+        alertCoordinates.set(alertLocationKey(row.instance_id, row.alert_id), { latitude, longitude });
       }
       decision.is_duplicate = row.is_duplicate === 1;
       return toDecisionListItem(decision, includeExpired);
@@ -1046,11 +1100,7 @@ function buildDecisionListQuery(
 } {
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const baseWhere = createSqlWhere();
-  if (filters.instanceId !== 'all') {
-    baseWhere.add('instance_id = ?', filters.instanceId);
-  } else {
-    baseWhere.add(`instance_id IN (${config.instances.map(() => '?').join(',')})`, ...config.instances.map((instance) => instance.id));
-  }
+  addInstanceScope(baseWhere, filters.instanceId, filters.scopeInstanceIds);
   if (includeExpired) {
     baseWhere.add('(created_at >= ? OR stop_at > ?)', since, now);
   } else {
@@ -1242,6 +1292,7 @@ async function queryDashboardFilteredListTotals(
 }> {
   const alertFilters: AlertListFilters = {
     instanceId: filters.instanceId,
+    ...(filters.scopeInstanceIds ? { scopeInstanceIds: filters.scopeInstanceIds } : {}),
     q: filters.q,
     ip: filters.ip,
     country: filters.country,
@@ -1257,6 +1308,7 @@ async function queryDashboardFilteredListTotals(
   };
   const decisionFilters: DecisionListFilters = {
     instanceId: filters.instanceId,
+    ...(filters.scopeInstanceIds ? { scopeInstanceIds: filters.scopeInstanceIds } : {}),
     q: filters.decisionQ,
     alertIds: [],
     country: filters.country,
@@ -1274,11 +1326,7 @@ async function queryDashboardFilteredListTotals(
 
   const alertWhere = createSqlWhere();
   alertWhere.add('created_at >= ?', new Date(Date.now() - config.lookbackMs).toISOString());
-  if (filters.instanceId !== 'all') {
-    alertWhere.add('instance_id = ?', filters.instanceId);
-  } else {
-    alertWhere.add(`instance_id IN (${config.instances.map(() => '?').join(',')})`, ...config.instances.map((instance) => instance.id));
-  }
+  addInstanceScope(alertWhere, filters.instanceId, filters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     alertWhere.add('simulated = 0');
   }
@@ -1344,11 +1392,7 @@ async function queryAlertFacet(
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const baseWhere = createSqlWhere();
   baseWhere.add('created_at >= ?', since);
-  if (effectiveFilters.instanceId !== 'all') {
-    baseWhere.add('instance_id = ?', effectiveFilters.instanceId);
-  } else {
-    baseWhere.add(`instance_id IN (${config.instances.map(() => '?').join(',')})`, ...config.instances.map((instance) => instance.id));
-  }
+  addInstanceScope(baseWhere, effectiveFilters.instanceId, effectiveFilters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     baseWhere.add('simulated = 0');
   }
@@ -1860,6 +1904,12 @@ async function enrichAlertRecordLocations(alerts: AlertRecord[]): Promise<AlertR
   });
 }
 
+/** Keys alert coordinates by instance and upstream alert ID, since instances can reuse alert IDs. */
+function alertLocationKey(instanceId: string | null | undefined, alertId: string | number): string {
+  return `${instanceId || primaryInstance.id}\u0000${String(alertId)}`;
+}
+
+/** Fills missing decision locations from their alerts' coordinates, keyed with {@link alertLocationKey}. */
 async function enrichDecisionLocations(
   decisions: DecisionListItem[],
   alertCoordinates: Map<string, { latitude: number; longitude: number }>,
@@ -1867,7 +1917,9 @@ async function enrichDecisionLocations(
   const coordinates = decisions.flatMap((decision, index) => {
     if (decision.detail.city && decision.detail.region) return [];
     const alertId = decision.detail.alert_id;
-    const coordinate = alertId === undefined ? undefined : alertCoordinates.get(String(alertId));
+    const coordinate = alertId === undefined || alertId === null
+      ? undefined
+      : alertCoordinates.get(alertLocationKey(decision.instance_id, alertId));
     return coordinate ? [{ index, ...coordinate }] : [];
   });
   if (coordinates.length === 0) return decisions;
@@ -1962,7 +2014,7 @@ function addDecisionSqlFilters(
   }
   if (filters.alertIds.length > 0) {
     // Requests use the API's alert IDs. Only the primary instance stores them as the internal ID.
-    const instanceIds = filters.instanceId !== 'all' ? [filters.instanceId] : config.instances.map((instance) => instance.id);
+    const instanceIds = filters.instanceId !== 'all' ? [filters.instanceId] : scopedInstanceIds(filters.scopeInstanceIds);
     where.add(
       `alert_id IN (SELECT id FROM alerts WHERE instance_id IN (${instanceIds.map(() => '?').join(',')}) AND upstream_id IN (${filters.alertIds.map(() => '?').join(',')}))`,
       ...instanceIds,
@@ -2178,11 +2230,7 @@ async function buildDashboardStatsIndex(
 
   const alertWhere = createSqlWhere();
   alertWhere.add('created_at >= ?', since);
-  if (instanceId === 'all') {
-    alertWhere.add(`instance_id IN (${config.instances.map(() => '?').join(',')})`, ...config.instances.map((instance) => instance.id));
-  } else {
-    alertWhere.add('instance_id = ?', instanceId);
-  }
+  addDashboardScope(alertWhere, instanceId);
   if (!config.simulationsEnabled) {
     alertWhere.add('simulated = 0');
   }
@@ -2253,11 +2301,7 @@ async function buildDashboardStatsIndex(
 
   const decisionWhere = createSqlWhere();
   decisionWhere.add('(created_at >= ? OR stop_at > ?)', since, nowIso);
-  if (instanceId === 'all') {
-    decisionWhere.add(`instance_id IN (${config.instances.map(() => '?').join(',')})`, ...config.instances.map((instance) => instance.id));
-  } else {
-    decisionWhere.add('instance_id = ?', instanceId);
-  }
+  addDashboardScope(decisionWhere, instanceId);
   if (!config.simulationsEnabled) {
     decisionWhere.add('simulated = 0');
   }
@@ -2497,8 +2541,7 @@ function dashboardAlertRecordFromRow(
   if (
     !Number.isFinite(timestamp)
     || timestamp < sinceTimestamp
-    || (instanceId !== 'all' && row.instance_id !== instanceId)
-    || (instanceId === 'all' && !config.instances.some((instance) => instance.id === row.instance_id))
+    || !dashboardScopeIncludes(instanceId, row.instance_id)
     || (!config.simulationsEnabled && row.simulated === 1)
   ) return null;
   const simulated = row.simulated === 1;
@@ -2543,8 +2586,7 @@ function dashboardDecisionRecordFromRow(
   if (
     !Number.isFinite(timestamp)
     || (timestamp < sinceTimestamp && normalizedStopTimestamp <= nowTimestamp)
-    || (instanceId !== 'all' && row.instance_id !== instanceId)
-    || (instanceId === 'all' && !config.instances.some((instance) => instance.id === row.instance_id))
+    || !dashboardScopeIncludes(instanceId, row.instance_id)
     || (!config.simulationsEnabled && row.simulated === 1)
     || (primaryOnly && normalizedStopTimestamp > nowTimestamp && row.is_duplicate === 1)
   ) return null;
@@ -2633,8 +2675,9 @@ async function buildDashboardStats(
   // generation or put it back into a current cache entry.
   while (true) {
     const primaryOnly = dashboardFiltersUseStoredActiveDecisionPrimaries(filters);
-    const statsIndex = await getDashboardStatsIndex(filters.instanceId, primaryOnly);
-    if (statsIndex.key !== getDashboardStatsCacheKey(filters.instanceId, primaryOnly)) continue;
+    const indexScope = dashboardIndexScope(filters);
+    const statsIndex = await getDashboardStatsIndex(indexScope, primaryOnly);
+    if (statsIndex.key !== getDashboardStatsCacheKey(indexScope, primaryOnly)) continue;
     if (requestSignal?.aborted || isDashboardStatsResponseSuperseded(filters)) {
       return createEmptyDashboardStatsResponse({ pending: true });
     }
@@ -2643,7 +2686,7 @@ async function buildDashboardStats(
     const cachedResponse = state.dashboardStatsResponseCache.get(responseCacheKey);
     const cachedResponseValidUntil = state.dashboardStatsResponseValidUntil.get(responseCacheKey) || 0;
     if (cachedResponse && cachedResponseValidUntil > Date.now()) {
-      if (statsIndex.key === getDashboardStatsCacheKey(filters.instanceId, primaryOnly)) return cachedResponse;
+      if (statsIndex.key === getDashboardStatsCacheKey(indexScope, primaryOnly)) return cachedResponse;
       continue;
     }
     state.dashboardStatsResponseCache.delete(responseCacheKey);
@@ -2652,7 +2695,7 @@ async function buildDashboardStats(
     const pending = state.dashboardStatsResponsePromises.get(responseCacheKey);
     if (pending) {
       const response = await pending;
-      if (statsIndex.key === getDashboardStatsCacheKey(filters.instanceId, primaryOnly)) return response;
+      if (statsIndex.key === getDashboardStatsCacheKey(indexScope, primaryOnly)) return response;
       continue;
     }
 
@@ -2689,7 +2732,7 @@ async function buildDashboardStats(
     activeDashboardStatsResponses.set(responseScopeKey, activeResponses);
     state.dashboardStatsResponsePromises.set(responseCacheKey, promise);
     const response = await promise;
-    if (statsIndex.key === getDashboardStatsCacheKey(filters.instanceId, primaryOnly)) return response;
+    if (statsIndex.key === getDashboardStatsCacheKey(indexScope, primaryOnly)) return response;
   }
 }
 
@@ -2742,7 +2785,7 @@ function createEmptyDashboardStatsResponse(options: { pending?: boolean } = {}):
 function isDashboardStatsBuildInProgress(filters: DashboardStatsFilters): boolean {
   const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
   const indexKey = getDashboardStatsCacheKey(
-    filters.instanceId,
+    dashboardIndexScope(filters),
     dashboardFiltersUseStoredActiveDecisionPrimaries(filters),
   );
   if (!state.dashboardStatsCaches.has(indexKey)) {
@@ -2772,12 +2815,12 @@ function warmDashboardStatsCache(filters: DashboardStatsFilters): void {
       queuedDashboardStatsWarmFilters.delete(responseScopeKey);
 
       const primaryOnly = dashboardFiltersUseStoredActiveDecisionPrimaries(nextFilters);
-      const warmingKey = getDashboardStatsCacheKey(nextFilters.instanceId, primaryOnly);
+      const warmingKey = getDashboardStatsCacheKey(dashboardIndexScope(nextFilters), primaryOnly);
       try {
         const response = await buildDashboardStats(nextFilters);
         if (response.pending) continue;
         if (
-          warmingKey !== getDashboardStatsCacheKey(nextFilters.instanceId, primaryOnly)
+          warmingKey !== getDashboardStatsCacheKey(dashboardIndexScope(nextFilters), primaryOnly)
           || state.dashboardStatsReadyPublishedKeys.has(warmingKey)
           || !state.cacheRefreshCompletedAt
         ) {
@@ -2788,7 +2831,8 @@ function warmDashboardStatsCache(filters: DashboardStatsFilters): void {
         // with pending=true. Notify clients when the newest queued response is
         // read-visible; intermediate range changes are deliberately skipped.
         state.dashboardStatsReadyPublishedKeys.add(warmingKey);
-        publishCacheUpdate(state.cacheRefreshCompletedAt);
+        // Addressed to the instances the statistics cover, so that users limited to them are told.
+        publishCacheUpdate(state.cacheRefreshCompletedAt, dashboardScopeInstanceIds(dashboardIndexScope(nextFilters)));
       } catch (error: any) {
         console.error('Failed to warm dashboard statistics cache:', error.message);
       }
@@ -2822,7 +2866,7 @@ async function prepareDashboardStatsAfterRefresh(
       return false;
     }
     const indexKey = getDashboardStatsCacheKey(
-      state.lastDashboardStatsFilters.instanceId,
+      dashboardIndexScope(state.lastDashboardStatsFilters),
       dashboardFiltersUseStoredActiveDecisionPrimaries(state.lastDashboardStatsFilters),
     );
     const responseKey = getDashboardStatsResponseCacheKey(indexKey, state.lastDashboardStatsFilters);
@@ -2863,7 +2907,7 @@ async function prepareDashboardStatsAfterRefresh(
   // filter and then scanning the same rows again.
   const indexFilters = { ...state.lastDashboardStatsFilters };
   await getDashboardStatsIndex(
-    indexFilters.instanceId,
+    dashboardIndexScope(indexFilters),
     dashboardFiltersUseStoredActiveDecisionPrimaries(indexFilters),
   );
   const responseFilters = state.lastDashboardStatsFilters;
@@ -3044,14 +3088,7 @@ async function buildDashboardStatsResponse(
     ? (() => {
       const where = createSqlWhere();
       where.add('stop_at > ?', new Date(nowTimestamp).toISOString());
-      if (filters.instanceId === 'all') {
-        where.add(
-          `instance_id IN (${config.instances.map(() => '?').join(',')})`,
-          ...config.instances.map((instance) => instance.id),
-        );
-      } else {
-        where.add('instance_id = ?', filters.instanceId);
-      }
+      addInstanceScope(where, filters.instanceId, filters.scopeInstanceIds);
       if (!config.simulationsEnabled) where.add('simulated = 0');
       return analyticsQueryWorker.all<{ simulated: number; count: number }>(`
         SELECT simulated, COUNT(*) AS count
@@ -3397,7 +3434,7 @@ async function buildDashboardStatsResponse(
   if (
     !signal.aborted
     && !isDashboardStatsResponseSuperseded(filters)
-    && statsIndex.key === getDashboardStatsCacheKey(filters.instanceId, statsIndex.primaryOnly)
+    && statsIndex.key === getDashboardStatsCacheKey(dashboardIndexScope(filters), statsIndex.primaryOnly)
     && responseCacheKey === getDashboardStatsResponseCacheKey(statsIndex.key, filters)
   ) {
     state.dashboardStatsResponseCache.set(responseCacheKey, response);
@@ -3423,12 +3460,15 @@ async function buildDashboardStatsResponse(
 }
 
 function getDashboardStatsCacheKey(instanceId = 'all', primaryOnly = false): string {
-  const scopeVersion = state.dashboardStatsScopeVersions.get(instanceId) || 0;
+  // A limited user's index changes with any of its instances, which each count their changes.
+  const scopeVersion = instanceId.startsWith('set:')
+    ? dashboardScopeInstanceIds(instanceId).map((id) => state.dashboardStatsScopeVersions.get(id) || 0).join('.')
+    : state.dashboardStatsScopeVersions.get(instanceId) || 0;
   return `${state.dashboardStatsCacheVersion}:${scopeVersion}:${config.lookbackMs}:${config.simulationsEnabled ? 'sim' : 'live'}:${instanceId}:${primaryOnly ? 'primary' : 'dynamic'}`;
 }
 
 function getDashboardStatsResponseScopeKey(filters: DashboardStatsFilters): string {
-  return `${filters.instanceId}:${dashboardFiltersUseStoredActiveDecisionPrimaries(filters) ? 'primary' : 'dynamic'}`;
+  return `${dashboardIndexScope(filters)}:${dashboardFiltersUseStoredActiveDecisionPrimaries(filters) ? 'primary' : 'dynamic'}`;
 }
 
 function getDashboardStatsRequestKey(filters: DashboardStatsFilters): string {
@@ -3514,6 +3554,7 @@ function normalizeAlertDetail(input: unknown, alertId: string): AlertRecord | nu
   return {
     hydrateAlertWithDecisions,
     hydrateAlertsBatch,
+    alertLocationKey,
     queryPaginatedAlerts,
     queryAlertSessions,
     queryPaginatedDecisions,

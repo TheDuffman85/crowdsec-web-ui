@@ -30,8 +30,16 @@ const users = [
   { id: 3, username: 'sso-user', role: 'admin', source: 'oidc', disabled: false, passwordChangeRequired: false, totpEnabled: false, passkeyCount: 0, createdAt: '2026-01-03T00:00:00.000Z', lastLoginAt: '2026-01-05T08:30:00.000Z', lastLoginMethod: 'oidc', current: false },
 ];
 
-function mockAdminConfig(canManage = true) {
+function mockAdminConfig(canManage = true, instances?: Array<{ id: string; name: string }>) {
   vi.mocked(fetchConfig).mockResolvedValue({
+    ...(instances ? {
+      instances: instances.map((instance) => ({
+        ...instance,
+        lapi_status: { isConnected: true, lastCheck: null, lastError: null, offline_since: null },
+        sync_status: { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null },
+        prometheus: [],
+      })),
+    } : {}),
     lookback_period: '1h',
     lookback_hours: 1,
     lookback_days: 1,
@@ -50,11 +58,11 @@ function mockAdminConfig(canManage = true) {
   });
 }
 
-function stubUsersFetch() {
+function stubUsersFetch(listed = users) {
   const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method || 'GET';
-    if (url.endsWith('/api/auth/users') && method === 'GET') return Response.json({ users, totpManagedByConfig: false });
+    if (url.endsWith('/api/auth/users') && method === 'GET') return Response.json({ users: listed, totpManagedByConfig: false });
     if (url.endsWith('/api/auth/users') && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as { username: string; role: string };
       return Response.json({
@@ -105,6 +113,8 @@ describe('Settings users', () => {
     const viewer = screen.getByTestId('settings-user-viewer');
     expect(within(viewer).getByText('pages.settings.userPasswordChangePending')).toBeInTheDocument();
     expect(within(viewer).getByRole('combobox')).toBeEnabled();
+    expect(within(within(viewer).getByRole('combobox')).getAllByRole('option').map((option) => option.getAttribute('value')))
+      .toEqual(['admin', 'operator', 'read-only']);
     await user.click(within(viewer).getByRole('button', { name: 'pages.settings.userActionsFor' }));
     let menu = within(viewer).getByRole('menu');
     expect(within(menu).getByRole('menuitem', { name: 'pages.settings.resetUserPassword' })).toBeEnabled();
@@ -195,5 +205,89 @@ describe('Settings users', () => {
     await user.click(within(confirm).getByRole('button', { name: 'common.delete' }));
     await waitFor(() => expect(screen.queryByTestId('settings-user-sso-user')).not.toBeInTheDocument());
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/auth/users/3'), expect.objectContaining({ method: 'DELETE' }));
+  });
+
+  test('limits accounts to some instances when several are configured', async () => {
+    const user = userEvent.setup();
+    useAuthMock.mockReturnValue(adminAuth);
+    mockAdminConfig(true, [{ id: 'alpha', name: 'Customer A' }, { id: 'beta', name: 'Customer B' }]);
+    const fetchMock = stubUsersFetch();
+
+    render(<SettingsRouter tab="users"><Settings /></SettingsRouter>);
+    const viewer = await screen.findByTestId('settings-user-viewer');
+    expect(within(viewer).getByTestId('settings-user-instances-viewer')).toHaveTextContent('pages.settings.userInstancesAll');
+    // Administrators always see every instance.
+    expect(screen.queryByTestId('settings-user-instances-admin')).not.toBeInTheDocument();
+
+    await user.click(within(viewer).getByRole('button', { name: 'pages.settings.userActionsFor' }));
+    await user.click(within(viewer).getByRole('menuitem', { name: 'pages.settings.userInstanceAccess' }));
+    const dialog = await screen.findByRole('dialog', { name: 'pages.settings.userInstanceAccessTitle' });
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    expect(within(dialog).getByLabelText('Customer A')).toBeDisabled();
+
+    await user.click(within(dialog).getByLabelText('pages.settings.userInstancesAll'));
+    await user.click(within(dialog).getByLabelText('Customer A'));
+    await user.click(within(dialog).getByLabelText('Customer B'));
+    // An account needs at least one instance.
+    expect(save).toBeDisabled();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('pages.settings.userInstanceScopeRequired');
+
+    await user.click(within(dialog).getByLabelText('Customer B'));
+    await user.click(save);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/auth/users/2'),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ instanceScope: ['beta'] }) }),
+    ));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'pages.settings.addUser' }));
+    const create = await screen.findByRole('dialog', { name: 'pages.settings.addUser' });
+    await user.type(within(create).getByLabelText('pages.login.username'), 'customer-a');
+    await user.type(within(create).getByLabelText('pages.settings.initialPassword'), 'Initial123');
+    await user.click(within(create).getByLabelText('pages.settings.userInstancesAll'));
+    await user.click(within(create).getByLabelText('Customer B'));
+    await user.click(within(create).getByRole('button', { name: 'pages.settings.createUser' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/auth/users'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ username: 'customer-a', password: 'Initial123', role: 'read-only', requirePasswordChange: true, instanceScope: ['alpha'] }),
+      }),
+    ));
+  });
+
+  test('offers no instance access with a single instance', async () => {
+    const user = userEvent.setup();
+    useAuthMock.mockReturnValue(adminAuth);
+    mockAdminConfig(true, [{ id: 'default', name: 'Default' }]);
+    stubUsersFetch();
+
+    render(<SettingsRouter tab="users"><Settings /></SettingsRouter>);
+    const viewer = await screen.findByTestId('settings-user-viewer');
+    expect(screen.queryByTestId('settings-user-instances-viewer')).not.toBeInTheDocument();
+    await user.click(within(viewer).getByRole('button', { name: 'pages.settings.userActionsFor' }));
+    expect(within(viewer).queryByRole('menuitem', { name: 'pages.settings.userInstanceAccess' })).not.toBeInTheDocument();
+  });
+
+  test('keeps instance access for a limited account when only one instance remains', async () => {
+    const user = userEvent.setup();
+    useAuthMock.mockReturnValue(adminAuth);
+    mockAdminConfig(true, [{ id: 'default', name: 'Default' }]);
+    // Its only instance was removed from the configuration, so it can open nothing.
+    const fetchMock = stubUsersFetch(users.map((account) => account.id === 2 ? { ...account, instanceScope: [] } : account));
+
+    render(<SettingsRouter tab="users"><Settings /></SettingsRouter>);
+    const viewer = await screen.findByTestId('settings-user-viewer');
+    expect(within(viewer).getByTestId('settings-user-instances-viewer')).toHaveTextContent('pages.settings.userInstancesNone');
+
+    await user.click(within(viewer).getByRole('button', { name: 'pages.settings.userActionsFor' }));
+    await user.click(within(viewer).getByRole('menuitem', { name: 'pages.settings.userInstanceAccess' }));
+    const dialog = await screen.findByRole('dialog', { name: 'pages.settings.userInstanceAccessTitle' });
+    await user.click(within(dialog).getByLabelText('Default'));
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/auth/users/2'),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ instanceScope: ['default'] }) }),
+    ));
   });
 });

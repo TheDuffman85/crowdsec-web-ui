@@ -116,6 +116,7 @@ describe('configuration overrides', () => {
       CONFIG_SERVER_PORT: '4200',
       CONFIG_UI_READ_ONLY: 'true',
       CONFIG_AUTH_OIDC_ADMIN_GROUPS: '[crowdsec_admins]',
+      CONFIG_AUTH_OIDC_OPERATOR_GROUPS: '[crowdsec_operators]',
       CONFIG_AUTH_OIDC_READ_ONLY_GROUPS: '[crowdsec_users]',
       CONFIG_AUTH_OIDC_CLIENT_SECRET: '00123456',
     });
@@ -126,6 +127,7 @@ describe('configuration overrides', () => {
       oidcClientId: '123456789012345678901',
       oidcClientSecret: '00123456',
       oidcAdminGroups: ['crowdsec_admins'],
+      oidcOperatorGroups: ['crowdsec_operators'],
       oidcReadOnlyGroups: ['crowdsec_users'],
     });
   });

@@ -245,6 +245,76 @@ describe('createApp notification rules', () => {
     destroyTempDir();
   });
 
+  test('continues an outage that a version without instance keys recorded for the same instance', async () => {
+    const dbPath = path.join(tempDir, 'upgrade.db');
+    const start = (database: CrowdsecDatabase) => createController({
+      database,
+      env: { CROWDSEC_REFRESH_INTERVAL: '0', CROWDSEC_LOOKBACK_PERIOD: '168h' },
+    });
+    const goOffline = (lapiClient: ReturnType<typeof start>['lapiClient'], offlineSince: string) => {
+      lapiClient.updateStatus(false, { message: 'LAPI offline' });
+      (lapiClient as unknown as { lapiStatus: { offline_since: string | null } }).lapiStatus.offline_since = offlineSince;
+      lapiClient.fetchAlerts = async () => {
+        throw new Error('LAPI offline');
+      };
+    };
+    const evaluate = async (controller: ReturnType<typeof start>['controller']) => {
+      expect((await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'))).status).toBe(200);
+      return (await (await controller.fetch(new Request('http://localhost/crowdsec/api/notifications'))).json() as {
+        data: Array<{ title: string }>;
+      }).data.map((notification) => notification.title);
+    };
+    const offlineSince = new Date(Date.now() - 90_000).toISOString();
+
+    // The earlier run reports the outage; its incident is then given the key that versions without
+    // instance keys used.
+    let database = new CrowdsecDatabase({ cachePath: dbPath });
+    let app = start(database);
+    expect((await app.controller.fetch(new Request('http://localhost/crowdsec/api/alerts'))).status).toBe(200);
+    const createRule = await app.controller.fetch(new Request('http://localhost/crowdsec/api/notification-rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'LAPI health',
+        type: 'lapi-availability',
+        enabled: true,
+        severity: 'critical',
+        channel_ids: [],
+        config: { outage_threshold_seconds: 60, notify_on_recovery: true },
+      }),
+    }));
+    expect(createRule.status).toBe(201);
+    goOffline(app.lapiClient, offlineSince);
+    expect(await evaluate(app.controller)).toEqual(['LAPI health: LAPI unavailable']);
+    database.db.prepare(`UPDATE notification_incidents SET incident_key = 'lapi-availability:offline'`).run();
+    app.controller.stopBackgroundTasks();
+    database.close();
+
+    try {
+      database = new CrowdsecDatabase({ cachePath: dbPath });
+      app = start(database);
+      // The restarted client dates the outage from its own first failed check, within the threshold.
+      app.lapiClient.fetchAlerts = async () => {
+        throw new Error('LAPI offline');
+      };
+
+      // Still offline: the outage goes on without a second notification.
+      expect(await evaluate(app.controller)).toEqual(['LAPI health: LAPI unavailable']);
+
+      expect(app.lapiClient.getStatus()).toEqual(expect.objectContaining({ isConnected: false }));
+      expect(app.lapiClient.getStatus().offline_since! > offlineSince).toBe(true);
+
+      // Back online: its recovery is reported.
+      app.lapiClient.updateStatus(true, null);
+      app.lapiClient.fetchAlerts = async () => [];
+      expect(await evaluate(app.controller)).toEqual(['LAPI health: LAPI recovered', 'LAPI health: LAPI unavailable']);
+    } finally {
+      app.controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('marks the dashboard offline after failed refreshes and then creates lapi availability notifications', async () => {
     let failAlerts = false;
     const { controller, database, lapiClient } = createController({

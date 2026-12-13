@@ -26,7 +26,7 @@ import { hasLegacyConnectionEnvironment, loadInstancesConfig, type CrowdsecInsta
 
 export type AlertFilterMode = 'default' | 'new' | 'legacy';
 export type TimeFormat = 'browser' | '12h' | '24h';
-export type OidcUnmatchedRole = 'deny' | 'admin' | 'read-only';
+export type OidcUnmatchedRole = 'deny' | 'admin' | 'operator' | 'read-only';
 export const DEFAULT_OIDC_SCOPE = 'openid profile email';
 
 // OIDC settings editable in Settings, with the environment name the application config translates to
@@ -38,6 +38,7 @@ const OIDC_SETTING_ENV = [
   ['oidcScope', 'AUTH_OIDC_SCOPE', 'auth.oidc.scope'],
   ['oidcGroupsClaim', 'AUTH_OIDC_GROUPS_CLAIM', 'auth.oidc.groupsClaim'],
   ['oidcAdminGroups', 'AUTH_OIDC_ADMIN_GROUPS', 'auth.oidc.adminGroups'],
+  ['oidcOperatorGroups', 'AUTH_OIDC_OPERATOR_GROUPS', 'auth.oidc.operatorGroups'],
   ['oidcReadOnlyGroups', 'AUTH_OIDC_READ_ONLY_GROUPS', 'auth.oidc.readOnlyGroups'],
   ['oidcUnmatchedRole', 'AUTH_OIDC_UNMATCHED_ROLE', 'auth.oidc.unmatchedRole'],
   ['oidcEndSession', 'AUTH_OIDC_END_SESSION', 'auth.oidc.endSession'],
@@ -82,6 +83,7 @@ export interface DashboardAuthConfig {
   oidcScope: string;
   oidcGroupsClaim: string;
   oidcAdminGroups: string[];
+  oidcOperatorGroups: string[];
   oidcReadOnlyGroups: string[];
   oidcUnmatchedRole: OidcUnmatchedRole;
   /** null when unset; the default then depends on the install, see createDashboardAuth. */
@@ -268,8 +270,8 @@ export function parseOptionalBooleanEnv(value: string | undefined): boolean | nu
 export function parseOidcUnmatchedRole(value: string | undefined): OidcUnmatchedRole {
   const normalized = value?.trim().toLowerCase();
   if (!normalized) return 'deny';
-  if (normalized === 'deny' || normalized === 'admin' || normalized === 'read-only') return normalized;
-  throw new Error('Invalid AUTH_OIDC_UNMATCHED_ROLE value. Must be one of: deny, admin, read-only.');
+  if (normalized === 'deny' || normalized === 'admin' || normalized === 'operator' || normalized === 'read-only') return normalized;
+  throw new Error('Invalid AUTH_OIDC_UNMATCHED_ROLE value. Must be one of: deny, admin, operator, read-only.');
 }
 
 export function parseOidcScope(value: string | undefined): string {
@@ -330,6 +332,7 @@ function parseDashboardAuthConfig(env: NodeJS.ProcessEnv): DashboardAuthConfig {
     oidcScope: parseOidcScope(resolveRenamedEnv(env, 'AUTH_OIDC_SCOPE', 'CROWDSEC_AUTH_OIDC_SCOPE')),
     oidcGroupsClaim: resolveRenamedEnv(env, 'AUTH_OIDC_GROUPS_CLAIM', 'CROWDSEC_AUTH_OIDC_GROUPS_CLAIM')?.trim() || 'groups',
     oidcAdminGroups: parseCsvEnv(resolveRenamedEnv(env, 'AUTH_OIDC_ADMIN_GROUPS', 'CROWDSEC_AUTH_OIDC_ADMIN_GROUPS')),
+    oidcOperatorGroups: parseCsvEnv(env.AUTH_OIDC_OPERATOR_GROUPS),
     oidcReadOnlyGroups: parseCsvEnv(resolveRenamedEnv(env, 'AUTH_OIDC_READ_ONLY_GROUPS', 'CROWDSEC_AUTH_OIDC_READ_ONLY_GROUPS')),
     oidcUnmatchedRole: parseOidcUnmatchedRole(resolveRenamedEnv(env, 'AUTH_OIDC_UNMATCHED_ROLE', 'CROWDSEC_AUTH_OIDC_UNMATCHED_ROLE')),
     oidcEndSession: parseOptionalBooleanEnv(env.AUTH_OIDC_END_SESSION),

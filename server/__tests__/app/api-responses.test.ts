@@ -503,6 +503,7 @@ describe('createApp API responses', () => {
         permissions: {
           mode: 'admin',
           can_manage_enforcement: true,
+          can_delete_decision: true,
           can_manage_settings: true,
         },
       }),
@@ -832,6 +833,7 @@ describe('createApp API responses', () => {
         permissions: {
           mode: 'read-only',
           can_manage_enforcement: false,
+          can_delete_decision: false,
           can_manage_settings: false,
         },
       }),

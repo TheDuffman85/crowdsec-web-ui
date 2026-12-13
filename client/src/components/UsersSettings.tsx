@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Eye, KeyRound, LockKeyhole, MoreVertical, ShieldCheck, ShieldOff, Trash2, Unlink, UserCheck, UserPlus, UserX } from "lucide-react";
+import { Eye, KeyRound, LockKeyhole, MoreVertical, Server, ShieldCheck, ShieldHalf, ShieldOff, Trash2, Unlink, UserCheck, UserPlus, UserX } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/Card";
 import { cn } from "../lib/utils";
@@ -7,10 +7,9 @@ import { Modal } from "./ui/Modal";
 import { Badge } from "./ui/Badge";
 import { apiUrl } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
+import { USER_ROLES, userRoleLabelKey, type UserRole } from "../lib/roles";
 import { useI18n } from "../lib/i18n";
 import { useDateTime } from "../lib/dateTime";
-
-type UserRole = 'admin' | 'read-only';
 
 export interface ManagedUser {
     id: number;
@@ -35,6 +34,14 @@ export interface ManagedUser {
     lastLoginAt: string | null;
     lastLoginMethod: 'password' | 'passkey' | 'oidc' | null;
     current: boolean;
+    /** The CrowdSec instances the account may see; null for every instance. Administrators always see all. */
+    instanceScope?: string[] | null;
+}
+
+/** A configured CrowdSec instance that an account can be limited to. */
+export interface ScopableInstance {
+    id: string;
+    name: string;
 }
 
 type ConfirmAction = 'delete' | 'reset-mfa' | 'disable' | 'remove-link';
@@ -50,6 +57,8 @@ interface UserAction {
 
 interface UsersSettingsProps {
     canManage: boolean;
+    /** The configured CrowdSec instances; with more than one, accounts can be limited to some. */
+    instances?: ScopableInstance[];
     inputClass: string;
     labelClass: string;
     showToast: (message: string, type?: 'success' | 'danger' | 'info') => void;
@@ -64,19 +73,30 @@ async function readError(response: Response, fallback: string): Promise<string> 
     return payload.error || fallback;
 }
 
-export function UsersSettings({ canManage, inputClass, labelClass, showToast }: UsersSettingsProps) {
+export function UsersSettings({ canManage, instances = [], inputClass, labelClass, showToast }: UsersSettingsProps) {
     const { t } = useI18n();
     const { formatDate, formatDateTime } = useDateTime();
     const [users, setUsers] = useState<ManagedUser[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [busyUserId, setBusyUserId] = useState<number | null>(null);
     const [createOpen, setCreateOpen] = useState(false);
-    const [createForm, setCreateForm] = useState({ username: '', password: '', role: 'read-only' as UserRole, requirePasswordChange: true });
+    const [createForm, setCreateForm] = useState({ username: '', password: '', role: 'read-only' as UserRole, requirePasswordChange: true, instanceScope: null as string[] | null });
     const [isCreating, setIsCreating] = useState(false);
     const [passwordUser, setPasswordUser] = useState<ManagedUser | null>(null);
     const [passwordForm, setPasswordForm] = useState({ password: '', requirePasswordChange: true });
     const [isResettingPassword, setIsResettingPassword] = useState(false);
     const [confirm, setConfirm] = useState<{ action: ConfirmAction; user: ManagedUser } | null>(null);
+    const [scopeUser, setScopeUser] = useState<ManagedUser | null>(null);
+    const [scopeSelection, setScopeSelection] = useState<string[] | null>(null);
+    const [isSavingScope, setIsSavingScope] = useState(false);
+    // Limiting accounts to instances needs more than one; administrators always see every instance.
+    const scopable = instances.length > 1;
+    // An account already limited keeps its editor with fewer instances, so an administrator can
+    // still widen or repair a limit left behind after instances were removed from the configuration.
+    const hasInstanceEditor = (user: ManagedUser) => scopable || (user.instanceScope ?? null) !== null;
+    const instanceNames = (scope: string[]) => scope
+        .map((id) => instances.find((instance) => instance.id === id)?.name ?? id)
+        .join(', ');
 
     // The parent passes a new toast callback on every render; loading must not depend on it.
     const showToastRef = useRef(showToast);
@@ -148,17 +168,18 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
     };
 
     const openCreate = () => {
-        setCreateForm({ username: '', password: '', role: 'read-only', requirePasswordChange: true });
+        setCreateForm({ username: '', password: '', role: 'read-only', requirePasswordChange: true, instanceScope: null });
         setCreateOpen(true);
     };
 
     const createUser = async () => {
         setIsCreating(true);
         try {
+            const { instanceScope, ...account } = createForm;
             const response = await sessionFetch(apiUrl('/api/auth/users'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(createForm),
+                body: JSON.stringify(scopable && account.role !== 'admin' && instanceScope ? { ...account, instanceScope } : account),
             });
             if (!response.ok) throw new Error(await readError(response, t("pages.settings.failedToCreateUser")));
             const payload = await response.json() as { user: ManagedUser };
@@ -189,6 +210,24 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
         );
         setIsResettingPassword(false);
         if (reset) setPasswordUser(null);
+    };
+
+    const openInstanceScope = (user: ManagedUser) => {
+        setScopeSelection(user.instanceScope ?? null);
+        setScopeUser(user);
+    };
+
+    const saveInstanceScope = async () => {
+        if (!scopeUser) return;
+        setIsSavingScope(true);
+        const saved = await runUserAction(
+            scopeUser,
+            { path: '', method: 'PATCH', body: { instanceScope: scopeSelection } },
+            t("pages.settings.userInstanceScopeChanged", { username: scopeUser.username }),
+            t("pages.settings.failedToUpdateUser"),
+        );
+        setIsSavingScope(false);
+        if (saved) setScopeUser(null);
     };
 
     const runConfirmedAction = async () => {
@@ -257,6 +296,13 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                                 onSelect: () => setConfirm({ action: 'reset-mfa' as const, user }),
                                 disabled: !editable || (!user.totpEnabled && user.passkeyCount === 0),
                             },
+                            ...(hasInstanceEditor(user) ? [{
+                                key: 'instances',
+                                icon: Server,
+                                label: t("pages.settings.userInstanceAccess"),
+                                onSelect: () => openInstanceScope(user),
+                                disabled: !editable || user.role === 'admin',
+                            }] : []),
                             ...(user.oidcLink ? [{
                                 key: 'remove-link',
                                 icon: Unlink,
@@ -335,13 +381,22 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                                             })
                                             : t("pages.settings.userLastLoginNever")}
                                     </p>
+                                    {hasInstanceEditor(user) && local && user.role !== 'admin' && (
+                                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400" data-testid={`settings-user-instances-${user.username}`}>
+                                            {!user.instanceScope
+                                                ? t("pages.settings.userInstancesAll")
+                                                : user.instanceScope.length === 0
+                                                    ? t("pages.settings.userInstancesNone")
+                                                    : t("pages.settings.userInstancesLimited", { instances: instanceNames(user.instanceScope) })}
+                                        </p>
+                                    )}
                                     {user.oidcLink && (
                                         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                             {t("pages.settings.userLinkedIdentity", {
                                                 username: user.oidcLink.username ?? '',
                                                 role: !user.oidcLink.role
                                                     ? t("pages.settings.oidcLink.roleDenied")
-                                                    : user.oidcLink.role === 'admin' ? t("pages.settings.userRoleAdmin") : t("pages.settings.userRoleReadOnly"),
+                                                    : t(userRoleLabelKey(user.oidcLink.role)),
                                             })}
                                         </p>
                                     )}
@@ -366,8 +421,9 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                                                 disabled={busy || (lastAdmin && user.role === 'admin')}
                                                 className={inputClass}
                                             >
-                                                <option value="admin">{t("pages.settings.userRoleAdmin")}</option>
-                                                <option value="read-only">{t("pages.settings.userRoleReadOnly")}</option>
+                                                {[...USER_ROLES].reverse().map((role) => (
+                                                    <option key={role} value={role}>{t(userRoleLabelKey(role))}</option>
+                                                ))}
                                             </select>
                                         </>
                                     ) : (
@@ -377,8 +433,10 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                                         >
                                             {user.role === 'admin'
                                                 ? <ShieldCheck className="h-4 w-4 text-primary-600 dark:text-primary-400" aria-hidden="true" />
-                                                : <Eye className="h-4 w-4 text-gray-500 dark:text-gray-400" aria-hidden="true" />}
-                                            {user.role === 'admin' ? t("pages.settings.userRoleAdmin") : t("pages.settings.userRoleReadOnly")}
+                                                : user.role === 'operator'
+                                                    ? <ShieldHalf className="h-4 w-4 text-primary-600 dark:text-primary-400" aria-hidden="true" />
+                                                    : <Eye className="h-4 w-4 text-gray-500 dark:text-gray-400" aria-hidden="true" />}
+                                            {t(userRoleLabelKey(user.role))}
                                         </span>
                                     )}
                                 </div>
@@ -447,10 +505,21 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                             disabled={isCreating}
                             className={inputClass}
                         >
-                            <option value="read-only">{t("pages.settings.userRoleReadOnly")}</option>
-                            <option value="admin">{t("pages.settings.userRoleAdmin")}</option>
+                            {USER_ROLES.map((role) => (
+                                <option key={role} value={role}>{t(userRoleLabelKey(role))}</option>
+                            ))}
                         </select>
                     </div>
+                    {scopable && createForm.role !== 'admin' && (
+                        <InstanceScopeFields
+                            idPrefix="new-user-instance"
+                            label={t("pages.settings.userInstanceAccess")}
+                            instances={instances}
+                            value={createForm.instanceScope}
+                            onChange={(instanceScope) => setCreateForm((current) => ({ ...current, instanceScope }))}
+                            disabled={isCreating}
+                        />
+                    )}
                     <RequirePasswordChangeCheckbox
                         id="new-user-require-change"
                         checked={createForm.requirePasswordChange}
@@ -464,7 +533,8 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                         </button>
                         <button
                             type="submit"
-                            disabled={isCreating || !createForm.username.trim() || !createForm.password}
+                            disabled={isCreating || !createForm.username.trim() || !createForm.password
+                                || (scopable && createForm.role !== 'admin' && createForm.instanceScope?.length === 0)}
                             className={primaryButtonClass}
                         >
                             <UserPlus className="h-4 w-4" />
@@ -522,6 +592,38 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                 </form>
             </Modal>
 
+            <Modal
+                isOpen={scopeUser !== null}
+                onClose={() => !isSavingScope && setScopeUser(null)}
+                title={t("pages.settings.userInstanceAccessTitle", { username: scopeUser?.username ?? '' })}
+            >
+                <form
+                    className="space-y-5"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        void saveInstanceScope();
+                    }}
+                >
+                    <InstanceScopeFields
+                        idPrefix="user-instance"
+                        label={t("pages.settings.userInstanceAccess")}
+                        instances={instances}
+                        value={scopeSelection}
+                        onChange={setScopeSelection}
+                        disabled={isSavingScope}
+                    />
+                    <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+                        <button type="button" onClick={() => setScopeUser(null)} disabled={isSavingScope} className={secondaryButtonClass}>
+                            {t("common.cancel")}
+                        </button>
+                        <button type="submit" disabled={isSavingScope || scopeSelection?.length === 0} className={primaryButtonClass}>
+                            <Server className="h-4 w-4" />
+                            {isSavingScope ? t("common.saving") : t("common.save")}
+                        </button>
+                    </div>
+                </form>
+            </Modal>
+
             <Modal isOpen={confirm !== null} onClose={() => busyUserId === null && setConfirm(null)} title={confirmTitle}>
                 <div className="space-y-5">
                     <p className="text-sm text-gray-500 dark:text-gray-400">{confirmDescription}</p>
@@ -546,6 +648,61 @@ export function UsersSettings({ canManage, inputClass, labelClass, showToast }: 
                 </div>
             </Modal>
         </Card>
+    );
+}
+
+/** Chooses the instances an account may see: every instance (null) or some of them. */
+function InstanceScopeFields({ idPrefix, label, instances, value, onChange, disabled }: {
+    idPrefix: string;
+    label: string;
+    instances: ScopableInstance[];
+    value: string[] | null;
+    onChange: (value: string[] | null) => void;
+    disabled: boolean;
+}) {
+    const { t } = useI18n();
+    const checkboxClass = "mt-0.5 h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500";
+    const toggle = (id: string, checked: boolean) => {
+        const selected = new Set(value ?? []);
+        if (checked) selected.add(id);
+        else selected.delete(id);
+        // Keep the configured order so the saved scope reads like the instance list.
+        onChange(instances.map((instance) => instance.id).filter((candidate) => selected.has(candidate)));
+    };
+    return (
+        <fieldset className="space-y-3">
+            <legend className="text-sm font-medium text-gray-700 dark:text-gray-200">{label}</legend>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.userInstanceAccessDescription")}</p>
+            <label htmlFor={`${idPrefix}-all`} className="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-200">
+                <input
+                    id={`${idPrefix}-all`}
+                    type="checkbox"
+                    checked={value === null}
+                    onChange={(event) => onChange(event.target.checked ? null : instances.map((instance) => instance.id))}
+                    disabled={disabled}
+                    className={checkboxClass}
+                />
+                <span>{t("pages.settings.userInstancesAll")}</span>
+            </label>
+            <div className="space-y-2 pl-7">
+                {instances.map((instance) => (
+                    <label key={instance.id} htmlFor={`${idPrefix}-${instance.id}`} className="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-200">
+                        <input
+                            id={`${idPrefix}-${instance.id}`}
+                            type="checkbox"
+                            checked={value === null || value.includes(instance.id)}
+                            onChange={(event) => toggle(instance.id, event.target.checked)}
+                            disabled={disabled || value === null}
+                            className={checkboxClass}
+                        />
+                        <span>{instance.name}</span>
+                    </label>
+                ))}
+            </div>
+            {value?.length === 0 && (
+                <p className="text-xs text-red-600 dark:text-red-400" role="alert">{t("pages.settings.userInstanceScopeRequired")}</p>
+            )}
+        </fieldset>
     );
 }
 

@@ -76,6 +76,7 @@
 #     scope: openid profile email
 #     groupsClaim: groups
 #     adminGroups: []
+#     operatorGroups: []
 #     readOnlyGroups: []
 #     unmatchedRole: deny
 #     endSession: false # Requires the post-logout redirect URI to be registered with the provider.

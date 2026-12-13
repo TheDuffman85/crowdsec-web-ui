@@ -826,6 +826,35 @@ describe('multi-instance API', () => {
     }
   });
 
+  test('tells the clients of the instance a background dashboard calculation was for', async () => {
+    const { controller, database } = createMultiController();
+    const published: string[][] = [];
+    const unsubscribe = controller.subscribeCacheUpdates((_updatedAt, instanceIds) => published.push(instanceIds));
+    try {
+      const createdAt = new Date().toISOString();
+      database.insertAlert({
+        $id: 1,
+        $instance_id: 'secondary',
+        $uuid: 'secondary-dashboard-alert',
+        $created_at: createdAt,
+        $message: 'Secondary dashboard alert',
+        $record: { id: 1, uuid: 'secondary-dashboard-alert', created_at: createdAt, message: 'Secondary dashboard alert', decisions: [] },
+      });
+
+      const responses = await Promise.all([1, 2].map(async () => (
+        await controller.fetch(new Request('http://localhost/api/dashboard/stats?instance=secondary'))
+      ).json() as Promise<{ pending?: boolean }>));
+      expect(responses.some((response) => response.pending)).toBe(true);
+
+      await vi.waitFor(() => expect(published).toContainEqual(['secondary']));
+      expect(published).not.toContainEqual(['primary']);
+    } finally {
+      unsubscribe();
+      controller.stopBackgroundTasks();
+      database.close();
+    }
+  });
+
   test('Combined reads do not wait for an unfinished secondary bootstrap', async () => {
     const { controller, database } = createMultiController({
       secondarySyncNeverCompletes: true,
@@ -1351,6 +1380,88 @@ test.each([
     expect(database.db.prepare('SELECT created_at FROM decisions WHERE instance_id = ? AND upstream_id = ?')
       .get('secondary', '193753')).toEqual({ created_at: lapiAlerts[0].created_at });
     expect(database.getMeta('alert_reconcile_window_state:secondary')).not.toBeNull();
+  } finally {
+    controller.stopBackgroundTasks();
+    database.close();
+    vi.useRealTimers();
+  }
+}, 15_000);
+
+test('a manual latest-window refresh finds secondary alerts created after the delta cursor passed their start', async () => {
+  // Keep worker I/O and application timers real while controlling window boundaries.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-10-21T00:35:00.000Z'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-latest-test-'));
+  tempDirs.push(dir);
+  const config = createRuntimeConfig({
+    DB_DIR: dir,
+    CROWDSEC_USER: 'watcher',
+    CROWDSEC_PASSWORD: 'secret',
+    CROWDSEC_LOOKBACK_PERIOD: '1d',
+    CROWDSEC_REFRESH_INTERVAL: '1h',
+    CROWDSEC_MANUAL_REFRESH_ENABLED: 'true',
+    AUTH_ENABLED: 'false',
+  }, { defaultConfigFile: path.join(dir, 'config.yaml') });
+  const base = config.instances[0];
+  config.instances = [
+    { ...base, id: 'primary', name: 'Primary', lapiUrl: 'http://primary:8080' },
+    { ...base, id: 'secondary', name: 'Secondary', lapiUrl: 'http://secondary:8080' },
+  ];
+  const database = new CrowdsecDatabase({ dataDir: dir });
+  const primary = fakeClient('primary');
+  const secondary = fakeClient('secondary');
+  const lapiAlerts: any[] = [];
+  // LAPI applies since/until to started_at, not created_at.
+  secondary.fetchAlerts.mockImplementation(async (_since?: unknown, _until?: unknown, filters: any = {}) => {
+    const window = filters.relativeWindow;
+    return lapiAlerts.filter((alert) => {
+      const startedAt = Date.parse(alert.start_at);
+      return !window || (startedAt >= window.startMs - window.paddingMs && startedAt <= window.endMs + window.paddingMs);
+    });
+  });
+  const controller = createApp({
+    config,
+    ipGeolocator: createDisabledIpGeolocator(),
+    database,
+    lapiClients: new Map([['primary', primary as never], ['secondary', secondary as never]]),
+    startBackgroundTasks: false,
+    initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: new Date().toISOString() }),
+  });
+  const refresh = async (mode: string) => {
+    const response = await controller.fetch(new Request('http://localhost/api/cache/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    }));
+    expect(response.status).toBe(200);
+  };
+  const cachedSecondaryDecisionIds = () => (database.db
+    .prepare('SELECT upstream_id FROM decisions WHERE instance_id = ?')
+    .all('secondary') as Array<{ upstream_id: string }>).map((row) => String(row.upstream_id));
+
+  try {
+    await refresh('full');
+    vi.setSystemTime(Date.now() + 1_100);
+    lapiAlerts.push({
+      id: 135228,
+      uuid: 'slow-bf-latest',
+      scenario: 'crowdsecurity/ssh-slow-bf',
+      message: 'slow bruteforce',
+      start_at: new Date(Date.now() - 20 * 60_000).toISOString(),
+      stop_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+      source: { scope: 'Ip', value: '77.239.124.67', ip: '77.239.124.67' },
+      decisions: [{ id: 193754, origin: 'crowdsec', scenario: 'crowdsecurity/ssh-slow-bf', scope: 'Ip', value: '77.239.124.67', type: 'ban', duration: '59m' }],
+    });
+
+    // A delta only looks back to the previous refresh, so it misses the alert.
+    await refresh('delta');
+    expect(cachedSecondaryDecisionIds()).not.toContain('193754');
+
+    vi.setSystemTime(Date.now() + 1_100);
+    await refresh('latest');
+    expect(cachedSecondaryDecisionIds()).toContain('193754');
   } finally {
     controller.stopBackgroundTasks();
     database.close();

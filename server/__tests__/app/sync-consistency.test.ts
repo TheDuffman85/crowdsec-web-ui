@@ -983,7 +983,7 @@ describe('createApp synchronization consistency and pruning', () => {
       failed: [],
     }));
     await vi.waitFor(() => {
-      expect(database.getAlertDeletionTombstone('230')?.completed_at).not.toBeNull();
+      expect(database.getAlertDeletionTombstone('default\u0000230')?.completed_at).not.toBeNull();
     });
     expect(database.getAlertsSince(new Date(Date.now() - 60_000).toISOString())).toHaveLength(0);
     expect(database.getDecisionById('2301')).toBeNull();

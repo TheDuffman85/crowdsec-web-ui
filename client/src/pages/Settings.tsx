@@ -87,6 +87,7 @@ interface AuthSettings {
     oidcScope: string;
     oidcGroupsClaim: string;
     oidcAdminGroups: string;
+    oidcOperatorGroups?: string;
     oidcReadOnlyGroups: string;
     oidcUnmatchedRole: OidcUnmatchedRole;
     oidcEndSession?: boolean;
@@ -101,12 +102,12 @@ interface AuthSettings {
     authMethod: 'password' | 'passkey' | 'oidc' | null;
 }
 
-type OidcUnmatchedRole = 'deny' | 'admin' | 'read-only';
+type OidcUnmatchedRole = 'deny' | 'admin' | 'operator' | 'read-only';
 const DEFAULT_OIDC_SCOPE = 'openid profile email';
 
 const OIDC_SETTINGS = [
     'oidcIssuerUrl', 'oidcClientId', 'oidcClientSecret', 'oidcScope', 'oidcGroupsClaim', 'oidcAdminGroups',
-    'oidcReadOnlyGroups', 'oidcUnmatchedRole', 'oidcEndSession', 'oidcBackchannelLogout', 'oidcAutoLogin',
+    'oidcOperatorGroups', 'oidcReadOnlyGroups', 'oidcUnmatchedRole', 'oidcEndSession', 'oidcBackchannelLogout', 'oidcAutoLogin',
     'oidcAutoLinkUsername',
 ] as const;
 
@@ -199,6 +200,7 @@ export function Settings() {
         scopes: parseSpaceSeparatedList(DEFAULT_OIDC_SCOPE),
         groupsClaim: 'groups',
         adminGroups: [] as string[],
+        operatorGroups: [] as string[],
         readOnlyGroups: [] as string[],
         unmatchedRole: 'deny' as OidcUnmatchedRole,
         endSession: false,
@@ -209,6 +211,7 @@ export function Settings() {
     const [oidcListDrafts, setOidcListDrafts] = useState({
         scopes: '',
         adminGroups: '',
+        operatorGroups: '',
         readOnlyGroups: '',
     });
 
@@ -268,6 +271,7 @@ export function Settings() {
                             scopes: parseSpaceSeparatedList(payload.oidcScope || DEFAULT_OIDC_SCOPE),
                             groupsClaim: payload.oidcGroupsClaim || 'groups',
                             adminGroups: parseCsvList(payload.oidcAdminGroups || ''),
+                            operatorGroups: parseCsvList(payload.oidcOperatorGroups || ''),
                             readOnlyGroups: parseCsvList(payload.oidcReadOnlyGroups || ''),
                             unmatchedRole: payload.oidcUnmatchedRole || 'deny',
                             endSession: payload.oidcEndSession === true,
@@ -786,6 +790,7 @@ export function Settings() {
         const passwordLoginChanged = !passwordLoginManaged && disablePasswordLogin !== authSettings?.disablePasswordLogin;
         const scopes = serializeSpaceSeparatedList(oidcForm.scopes);
         const adminGroups = serializeCsvList(oidcForm.adminGroups);
+        const operatorGroups = serializeCsvList(oidcForm.operatorGroups);
         const readOnlyGroups = serializeCsvList(oidcForm.readOnlyGroups);
         try {
             const response = await sessionFetch(apiUrl('/api/auth/settings'), {
@@ -801,6 +806,7 @@ export function Settings() {
                         oidcScope: scopes,
                         oidcGroupsClaim: oidcForm.groupsClaim,
                         oidcAdminGroups: adminGroups,
+                        oidcOperatorGroups: operatorGroups,
                         oidcReadOnlyGroups: readOnlyGroups,
                         oidcUnmatchedRole: oidcForm.unmatchedRole,
                         oidcEndSession: oidcForm.endSession,
@@ -831,6 +837,7 @@ export function Settings() {
                 oidcScope: payload.settings?.oidcScope ?? (scopes || DEFAULT_OIDC_SCOPE),
                 oidcGroupsClaim: oidcForm.groupsClaim.trim() || 'groups',
                 oidcAdminGroups: adminGroups,
+                oidcOperatorGroups: operatorGroups,
                 oidcReadOnlyGroups: readOnlyGroups,
                 oidcUnmatchedRole: oidcForm.unmatchedRole,
                 oidcEndSession: oidcForm.endSession,
@@ -871,7 +878,7 @@ export function Settings() {
         setScenarioDraft('');
     };
 
-    const addOidcListItem = (field: 'scopes' | 'adminGroups' | 'readOnlyGroups') => {
+    const addOidcListItem = (field: 'scopes' | 'adminGroups' | 'operatorGroups' | 'readOnlyGroups') => {
         const draft = oidcListDrafts[field].trim();
         if (!draft) return;
         const items = field === 'scopes' ? parseSpaceSeparatedList(draft) : [draft];
@@ -884,7 +891,7 @@ export function Settings() {
         setOidcListDrafts((current) => ({ ...current, [field]: '' }));
     };
 
-    const removeOidcListItem = (field: 'scopes' | 'adminGroups' | 'readOnlyGroups', item: string) => {
+    const removeOidcListItem = (field: 'scopes' | 'adminGroups' | 'operatorGroups' | 'readOnlyGroups', item: string) => {
         setOidcForm((current) => ({
             ...current,
             [field]: current[field].filter((candidate) => candidate !== item),
@@ -1473,6 +1480,7 @@ export function Settings() {
                                             >
                                                 <option value="deny">{t("pages.settings.oidcUnmatchedRoleDeny")}</option>
                                                 <option value="admin">{t("pages.settings.oidcUnmatchedRoleAdmin")}</option>
+                                                <option value="operator">{t("pages.settings.oidcUnmatchedRoleOperator")}</option>
                                                 <option value="read-only">{t("pages.settings.oidcUnmatchedRoleReadOnly")}</option>
                                             </select>
                                             <p id="oidc-unmatched-role-help" className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.oidcGroupsHelp")}</p>
@@ -1488,6 +1496,22 @@ export function Settings() {
                                             onRemove={(group) => removeOidcListItem('adminGroups', group)}
                                             disabled={!canManageAuthSettings || isOidcManaged('oidcAdminGroups')}
                                             placeholder="crowdsec-admins"
+                                            addLabel={t("pages.settings.addGroup")}
+                                            emptyLabel={t("pages.settings.noGroupsConfigured")}
+                                            removeLabel={(group) => t("pages.settings.removeGroup", { group })}
+                                            labelClass={labelClass}
+                                        />
+                                        <GroupListEditor
+                                            id="oidc-operator-groups"
+                                            labelAddon={renderManagedLock(authSettings?.managedSettings?.oidcOperatorGroups)}
+                                            label={t("pages.settings.oidcOperatorGroups")}
+                                            groups={oidcForm.operatorGroups}
+                                            draft={oidcListDrafts.operatorGroups}
+                                            onDraftChange={(value) => setOidcListDrafts((current) => ({ ...current, operatorGroups: value }))}
+                                            onAdd={() => addOidcListItem('operatorGroups')}
+                                            onRemove={(group) => removeOidcListItem('operatorGroups', group)}
+                                            disabled={!canManageAuthSettings || isOidcManaged('oidcOperatorGroups')}
+                                            placeholder="crowdsec-operators"
                                             addLabel={t("pages.settings.addGroup")}
                                             emptyLabel={t("pages.settings.noGroupsConfigured")}
                                             removeLabel={(group) => t("pages.settings.removeGroup", { group })}
@@ -1643,6 +1667,7 @@ export function Settings() {
                 <TabPanel idPrefix="settings" id="users">
                     <UsersSettings
                         canManage={canManageSettings}
+                        instances={config?.instances ?? []}
                         inputClass={inputClass}
                         labelClass={labelClass}
                         showToast={showToast}

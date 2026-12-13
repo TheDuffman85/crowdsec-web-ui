@@ -54,6 +54,7 @@ import { LapiClient } from './lapi';
 import { createDashboardAuth } from './app-auth';
 import { createAuditLogger } from './audit-log';
 import { createNotificationService } from './notifications';
+import { LEGACY_LAPI_OUTAGE_INCIDENT_KEY, lapiOutageIncidentKey } from './notifications/incident-keys';
 import type { MqttPublishConfig } from './notifications/mqtt-client';
 import { createNotificationOutboundGuard } from './notifications/outbound-guard';
 import { createNotificationSecretStore } from './notifications/secret-store';
@@ -69,6 +70,7 @@ import { createAttackLocationResolver, type AttackLocationResolver } from './att
 import { createIpGeolocator, type IpGeolocator } from './ip-geolocation';
 import { createGeoEnricher } from './geo-enrichment';
 import { createMapLayerService, registerMapLayerRoutes } from './app/map-layers';
+import { createInstanceAccess } from './app/instance-access';
 import { getAlertSourceValue, getAlertTargets, getAlertTargetSummary, resolveAlertHistoryAt, resolveAlertReason, resolveAlertScenario, toSlimAlert, withAlertTargetSummary } from './utils/alerts';
 import { parseGoDuration, toDuration } from './utils/duration';
 import { isUnspecifiedAddress } from '../shared/source';
@@ -434,6 +436,23 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     database.setMeta('multi_instance_cache_schema_ready', 'true');
   }
   const primaryInstance = config.instances[0];
+  // Deletions queued by versions that did not key them by instance are the primary instance's at the
+  // time. Those versions recorded it only in the cache, so it is read before the new one is recorded;
+  // with a new cache it is unknown, and those deletions are stopped instead of sent to a guessed LAPI.
+  const previousPrimaryId = database.wasFresh ? null : database.getMeta('multi_instance_primary_id')?.value || null;
+  const legacyDeletions = database.assignLegacyAlertDeletions(previousPrimaryId, new Date().toISOString());
+  if (legacyDeletions.assigned > 0) {
+    console.log(`[deletion-queue] Assigned ${legacyDeletions.assigned} queued alert deletion(s) to instance "${previousPrimaryId}".`);
+  }
+  if (legacyDeletions.abandoned > 0) {
+    console.warn(`[deletion-queue] Stopped ${legacyDeletions.abandoned} queued alert deletion(s) from an earlier version: the instance they were queued for is unknown. Delete those alerts again if needed.`);
+  }
+  // Those versions also kept a single instance's ongoing outage without its instance. Given it, the
+  // outage continues: no second outage notification, and its recovery is reported. With the instance
+  // unknown it is left, and resolved silently.
+  if (previousPrimaryId) {
+    database.renameActiveNotificationIncidents(LEGACY_LAPI_OUTAGE_INCIDENT_KEY, lapiOutageIncidentKey(previousPrimaryId));
+  }
   database.setMeta('multi_instance_primary_id', primaryInstance.id);
   for (const instance of config.instances) {
     const key = `crowdsec_instance_url:${instance.id}`;
@@ -525,6 +544,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     updateChecker: checkForUpdates,
     crowdsecUpdateChecker: checkCrowdsecUpdates,
     getLapiStatus: () => lapiClient.getStatus(),
+    lapiInstance: { id: primaryInstance.id, name: primaryInstance.name },
     ...(config.instances.length > 1 ? {
       getLapiStatuses: () => config.instances.map((instance) => ({
         instanceId: instance.id,
@@ -547,11 +567,13 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     database,
     basePath: config.basePath,
     instanceReadOnly: config.readOnly,
+    instanceIds: config.instances.map((instance) => instance.id),
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
     configEnvironmentOverrides: config.configEnvironmentOverrides,
     // The audit logger needs the auth module to name the actor, so it is created afterwards.
     recordAudit: (context, event) => auditLog.record(context, event),
   });
+  const instanceAccess = createInstanceAccess(config, (context) => dashboardAuth.getSession(context));
   const auditLog = createAuditLogger({
     enabled: config.auditEnabled,
     logFile: config.auditLogFile,
@@ -585,8 +607,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ? syncStatus
     : ({ isSyncing: false, progress: 0, message: '', startedAt: null, completedAt: null, state: 'idle', errors: [] } satisfies SyncStatus)]));
 
-  function aggregateLapiStatus(): LapiHealthStatus {
-    return buildLapiHealth(config.instances, lapiClients).status;
+  function aggregateLapiStatus(instances: RuntimeConfig['instances'] = config.instances): LapiHealthStatus {
+    return buildLapiHealth(instances, lapiClients).status;
   }
 
   function instanceName(instanceId: string): string {
@@ -708,16 +730,18 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   let pendingAlertDeletionRerunRequested = false;
   let pendingAlertDeletionStopped = false;
   const instanceRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const instanceRefreshPromises = new Map<string, Promise<void>>();
+  const instanceRefreshPromises = new Map<string, Promise<string | null>>();
   const historicalInstanceSyncPending = new Set<string>();
   const instanceNetworkWaiters: Array<() => void> = [];
   let activeInstanceNetworkSyncs = 0;
   const maxConcurrentInstanceNetworkSyncs = 2;
 
-  function aggregateHistoricalSyncStatus(): SyncStatus {
+  /** Sync status of the given instances; a limited user only learns about their own instances. */
+  function aggregateHistoricalSyncStatus(scope: RuntimeConfig['instances'] = config.instances): SyncStatus {
     if (config.instances.length === 1) return { ...syncStatus, allowlists: allowlistService?.getSyncProgress(primaryInstance.id) };
 
-    const instances = config.instances.map((instance) => {
+    const limited = scope.length !== config.instances.length;
+    const instances = scope.map((instance) => {
       const status = instanceSyncStatuses.get(instance.id) || syncStatus;
       const waiting = historicalInstanceSyncPending.has(instance.id) && !status.isSyncing;
       const primaryCacheReady = instance.id === primaryInstance.id
@@ -739,7 +763,9 @@ export function createApp(options: CreateAppOptions = {}): AppController {
         allowlists: allowlistService?.getSyncProgress(instance.id),
       };
     });
-    const isSyncing = syncStatus.isSyncing || historicalInstanceSyncPending.size > 0;
+    const isSyncing = limited
+      ? instances.some((instance) => instance.isSyncing || historicalInstanceSyncPending.has(instance.instance_id))
+      : syncStatus.isSyncing || historicalInstanceSyncPending.size > 0;
     const errors = instances.flatMap((instance) => (instance.errors || []).map(
       (error) => `${instance.instance_name}: ${error}`,
     ));
@@ -763,7 +789,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     return {
       isSyncing,
       progress: Math.round(instances.reduce((total, instance) => total + instance.progress, 0) / instances.length),
-      message: isSyncing ? '' : syncStatus.message,
+      // The primary instance's message may describe an instance a limited user cannot see.
+      message: isSyncing ? '' : limited ? (instances.length === 1 ? instances[0].message : '') : syncStatus.message,
       startedAt: startedAtValues.sort()[0] || null,
       completedAt: isSyncing ? null : completedAtValues.sort().at(-1) || null,
       state,
@@ -1024,6 +1051,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     enrichAlertLocations,
     enrichAlertRecordLocations,
     enrichDecisionLocations,
+    alertLocationKey,
     getAlertCoordinatesByIds,
     getAlertKindsByIds,
     buildDashboardStats,
@@ -1387,6 +1415,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     return context.json({ error: 'Read-only mode is enabled', code: 'READ_ONLY' }, 403);
   };
 
+  // Removing a single decision is the one enforcement action operators may take.
+  const ensureCanDeleteDecision = (context: HonoContext) => {
+    if (dashboardAuth.getPermissions(context).can_delete_decision) return null;
+    return context.json({ error: 'Read-only mode is enabled', code: 'READ_ONLY' }, 403);
+  };
+
   registerBrandingRoutes({
     app,
     basePath: config.basePath,
@@ -1459,12 +1493,14 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensurePublishedRevisionRead,
     allowlistService,
     isValidIpOrRange,
+    instanceAccess,
   });
   registerMapLayerRoutes({
     app,
     basePath: config.basePath,
     ensureAuth,
     ensurePublishedRevisionRead,
+    instanceAccess,
     mapLayerService: createMapLayerService({
       config,
       queryWorker,
@@ -1483,7 +1519,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensureCanManageSettings,
     acquirePublishedRevisionRead,
   });
-  registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings,
+  registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });
   registerApiRoutes({
     statistics,
@@ -1507,6 +1543,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     createEmptyDashboardStatsResponse,
     createSqlWhere,
     dashboardAuth,
+    instanceAccess,
     database,
     deleteAlertFromLapi,
     deleteAlertsByIds,
@@ -1520,10 +1557,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensureAuth,
     ensureBootstrapReady,
     ensureCanManageEnforcement,
+    ensureCanDeleteDecision,
     ensureCanManageSettings,
     ensurePublishedRevisionRead,
     fetchCrowdsecMetrics,
     fetchCrowdsecMetricsSamples,
+    alertLocationKey,
     getAlertCoordinatesByIds,
     getAlertKindsByIds,
     getAlertListFilters,
@@ -1689,10 +1728,24 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     app.get('/', (context) => context.redirect(`${config.basePath}/`));
   }
 
-  async function syncInstanceDelta(instanceId: string): Promise<void> {
-    if (instanceRefreshPromises.has(instanceId)) return instanceRefreshPromises.get(instanceId)!;
+  /**
+   * Syncs an instance's recent alerts and decisions. Resolves to the error that stopped it, or null.
+   * An explicit (manual) refresh does not join a sync already running, which may have started before
+   * the data the user expects: it waits for it and runs its own, and it notifies pages even when
+   * nothing changed. With latestWindow it also refetches the whole current reconcile window, which
+   * finds alerts created after the delta cursor passed their start.
+   */
+  async function syncInstanceDelta(
+    instanceId: string,
+    options: { explicit?: boolean; latestWindow?: boolean } = {},
+  ): Promise<string | null> {
+    if (options.explicit) {
+      while (instanceRefreshPromises.has(instanceId)) await instanceRefreshPromises.get(instanceId);
+    } else if (instanceRefreshPromises.has(instanceId)) {
+      return instanceRefreshPromises.get(instanceId)!;
+    }
     const instance = config.instances.find((candidate) => candidate.id === instanceId);
-    if (!instance) return;
+    if (!instance) return `Unknown CrowdSec instance ${instanceId}`;
     const runtime = getInstanceSyncRuntime(instanceId);
     const promise = withInstanceNetworkSlot(async () => {
       const { client, status } = runtime;
@@ -1717,7 +1770,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
           : Math.max(now - runtime.lookbackMs, now - overlapMs);
         const reconcilePlan = await planDueReconcileWindows(now, runtime);
         const headWindow = reconcilePlan.windows.find((window: { head?: boolean }) => window.head);
-        const start = Math.min(normalStart, headWindow?.start ?? normalStart);
+        const latestWindowStart = options.latestWindow
+          ? Math.max(now - runtime.lookbackMs, Math.floor(now / runtime.reconcileWindowMs) * runtime.reconcileWindowMs)
+          : normalStart;
+        const start = Math.min(normalStart, headWindow?.start ?? normalStart, latestWindowStart);
         const reconcileStateBeforeRefresh = structuredClone(getReconcileWindowState(instanceId));
         const committedRefresh = await runConsistentDatabaseRefresh(async () => {
           const deltaSummary = await syncAlertWindow(start, now, now, (window: string, alerts: number, decisions: number) => {
@@ -1737,6 +1793,11 @@ export function createApp(options: CreateAppOptions = {}): AppController {
           const reconcileSummary = await runPlannedReconcileWindows(reconcilePlan, now, excludedKeys, runtime);
           await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
           await finishReconcilePlan(reconcilePlan, instanceId);
+          if (options.latestWindow && !headWindow) {
+            // The widened delta covered the whole current window, as the head reconcile would.
+            getReconcileWindowState(instanceId).headLastSuccess = now;
+            await saveReconcileWindowState(undefined, instanceId);
+          }
           await advanceSyncWatermark(instanceId, now);
           return { deltaSummary, reconcileSummary };
         }).catch((error: unknown) => {
@@ -1747,6 +1808,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
         try {
           const { deltaSummary, reconcileSummary } = committedRefresh.result;
           const changed = deltaSummary.changed || reconcileSummary.changed;
+          // An explicit refresh always notifies pages, even without new data.
+          const publishRevision = changed || options.explicit === true;
           const reconcileError = reconcileSummary.lastError
             || (reconcileSummary.errors[0] ? new Error(reconcileSummary.errors[0]) : null);
           if (reconcileError) client.updateStatus(false, reconcileError);
@@ -1760,7 +1823,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
             changed,
             instanceId,
             `${instance.name} update`,
-            changed
+            publishRevision
               ? undefined
               : () => {
                   const revision = new Date().toISOString();
@@ -1768,7 +1831,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
                   publishCacheUpdate(revision, [instanceId]);
                 },
           );
-          if (changed) {
+          if (publishRevision) {
             const revision = new Date().toISOString();
             cacheRefreshCompletedAt = revision;
             publishedRevision = revision;
@@ -1783,12 +1846,14 @@ export function createApp(options: CreateAppOptions = {}): AppController {
         }
         if (publishedRevision) publishCacheUpdate(publishedRevision, [instanceId]);
         await allowlistService.syncInstance(instanceId);
+        return null;
       } catch (error: any) {
         client.updateStatus(false, error);
         status.state = 'failed';
         status.progress = 0;
         status.message = `${instance.name} sync failed`;
         status.errors = [error?.message || String(error)];
+        return status.errors[0];
       } finally {
         status.isSyncing = false;
         status.completedAt = new Date().toISOString();

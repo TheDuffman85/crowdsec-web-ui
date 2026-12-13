@@ -742,8 +742,11 @@ export interface ConfigResponse {
   deployment_mode?: 'load-test';
   load_test_profile?: string;
   permissions?: {
-    mode: 'admin' | 'read-only';
+    mode: 'admin' | 'operator' | 'read-only';
+    /** Adds decisions, deletes alerts, and runs bulk deletions and cleanups. */
     can_manage_enforcement: boolean;
+    /** Deletes a single decision; also granted to operators. */
+    can_delete_decision?: boolean;
     can_manage_settings?: boolean;
   };
 }

@@ -21,6 +21,8 @@ export interface FacetRequest {
 
 export interface AlertListFilters {
   instanceId: string;
+  /** Instances a limited user may see; unset for users who see every instance. */
+  scopeInstanceIds?: string[];
   q: string;
   ip: string;
   country: string;
@@ -37,6 +39,8 @@ export interface AlertListFilters {
 
 export interface DecisionListFilters {
   instanceId: string;
+  /** Instances a limited user may see; unset for users who see every instance. */
+  scopeInstanceIds?: string[];
   q: string;
   alertIds: string[];
   country: string;
@@ -54,6 +58,8 @@ export interface DecisionListFilters {
 
 export interface DashboardStatsFilters {
   instanceId: string;
+  /** Instances a limited user may see; unset for users who see every instance. */
+  scopeInstanceIds?: string[];
   q: string;
   decisionQ: string;
   country: string;

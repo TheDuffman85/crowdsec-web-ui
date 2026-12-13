@@ -38,6 +38,7 @@ auth:
     scope: openid email
     groupsClaim: roles
     adminGroups: [admins]
+    operatorGroups: [oncall]
     readOnlyGroups: [viewers]
     unmatchedRole: read-only
     endSession: false
@@ -135,6 +136,7 @@ instances:
       });
       expect(config.dashboardAuth.sessionSecret).toBe('auth-secret');
       expect(config.dashboardAuth.oidcClientSecret).toBe('oidc-secret');
+      expect(config.dashboardAuth.oidcOperatorGroups).toEqual(['oncall']);
       expect(config.dashboardAuth.oidcEndSession).toBe(false);
       expect(config.dashboardAuth.oidcAutoLogin).toBe(true);
       expect(config.dashboardAuth.oidcBackchannelLogout).toBe(false);

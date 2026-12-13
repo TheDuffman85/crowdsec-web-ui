@@ -2376,7 +2376,8 @@ function publishCleanupChanges(removed: CleanupResult): void {
   if (removed.alerts === 0 && removed.decisions === 0) return;
   prepareDashboardStatsAfterRefreshInBackground(true, undefined, 'retention cleanup');
   state.cacheRefreshCompletedAt = new Date().toISOString();
-  publishCacheUpdate(state.cacheRefreshCompletedAt);
+  // Cleanup removes old rows of every instance.
+  publishCacheUpdate(state.cacheRefreshCompletedAt, config.instances.map((instance) => instance.id));
 }
 
 async function maybeRunIncrementalVacuum(): Promise<void> {

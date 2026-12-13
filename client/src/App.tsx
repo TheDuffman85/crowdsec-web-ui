@@ -24,6 +24,7 @@ const Settings = lazy(async () => ({ default: (await import('./pages/Settings'))
 const Login = lazy(async () => ({ default: (await import('./pages/Login')).Login }));
 const Setup = lazy(async () => ({ default: (await import('./pages/Setup')).Setup }));
 const PasswordChange = lazy(async () => ({ default: (await import('./pages/PasswordChange')).PasswordChange }));
+const NoInstanceAccess = lazy(async () => ({ default: (await import('./pages/NoInstanceAccess')).NoInstanceAccess }));
 
 function RouteFallback() {
   const { t } = useI18n();
@@ -145,7 +146,7 @@ function ProtectedAppShell() {
 }
 
 function AuthenticatedRoutes() {
-  const { authEnabled, authenticated, loading, passwordChangeRequired, setupRequired } = useAuth();
+  const { authEnabled, authenticated, loading, noInstanceAccess, passwordChangeRequired, setupRequired } = useAuth();
   useUserPreferenceSync();
 
   if (loading) {
@@ -178,6 +179,14 @@ function AuthenticatedRoutes() {
     return (
       <Suspense fallback={<RouteFallback />}>
         <PasswordChange />
+      </Suspense>
+    );
+  }
+
+  if (authEnabled && noInstanceAccess) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <NoInstanceAccess />
       </Suspense>
     );
   }

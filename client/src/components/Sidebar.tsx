@@ -16,6 +16,7 @@ import { AppLogo } from "./AppLogo";
 import { useBranding } from "../contexts/useBranding";
 import { compileAlertSearch, compileDecisionSearch } from "../../../shared/search";
 import { LastRefresh } from "./RefreshControls";
+import { userRoleLabelKey } from "../lib/roles";
 
 const METRICS_SIDEBAR_PREFERENCE_EVENT = 'metrics-sidebar-preference-changed';
 const ALLOWLISTS_SIDEBAR_PREFERENCE_EVENT = 'allowlists-sidebar-preference-changed';
@@ -388,7 +389,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                         <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-semibold text-white">{user.username}</p>
                             <p className={`text-xs ${user.role === 'read-only' ? 'text-amber-400' : 'text-gray-400'}`}>
-                                {t(user.role === 'read-only' ? 'pages.settings.userRoleReadOnly' : 'pages.settings.userRoleAdmin')}
+                                {t(userRoleLabelKey(user.role))}
                             </p>
                         </div>
                         <button

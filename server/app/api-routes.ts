@@ -33,6 +33,7 @@ import { resolveManagedSettingSource, type RuntimeConfig } from '../config';
 import type { CrowdsecDatabase } from '../database';
 import type { LapiClient } from '../lapi';
 import type { AllowlistService } from './allowlists';
+import type { InstanceAccess } from './instance-access';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import type { PrometheusSample } from '../metrics';
 import type { DashboardStatsFilters } from './types';
@@ -80,6 +81,7 @@ export interface ApiRouteDependencies extends Record<string, any> {
   lapiClients: Map<string, LapiClient>;
   analyticsQueryWorker: DatabaseQueryWorker;
   allowlistService: AllowlistService;
+  instanceAccess: InstanceAccess;
   state: ApiRouteState;
 }
 
@@ -94,6 +96,7 @@ export function manualDecisionScenariosOf(config: RuntimeConfig, instance: Runti
 export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
   const app = dependencies.app;
   const state = dependencies.state;
+  const instanceAccess = dependencies.instanceAccess;
   const {
     ALERT_FACET_FIELDS,
     DECISION_FACET_FIELDS,
@@ -126,10 +129,12 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     ensureAuth,
     ensureBootstrapReady,
     ensureCanManageEnforcement,
+    ensureCanDeleteDecision,
     ensureCanManageSettings,
     ensurePublishedRevisionRead,
     fetchCrowdsecMetrics,
     fetchCrowdsecMetricsSamples,
+    alertLocationKey,
     getAlertCoordinatesByIds,
     getAlertKindsByIds,
     getAlertListFilters,
@@ -204,6 +209,44 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     decisionFromRow,
   } = dependencies;
 
+  /** What a user limited to some instances gets for one outside them: the same as for an unknown one. */
+  const UNKNOWN_INSTANCE = { error: 'Unknown CrowdSec instance' };
+
+  /**
+   * The configured instances a request may read: all of them, or those of a user limited to some.
+   * The cache can still hold rows of an instance removed from the configuration; they are never read.
+   */
+  function visibleInstanceIds(context: HonoContext): string[] {
+    const scope = instanceAccess.scope(context);
+    const ids = config.instances.map((instance) => instance.id);
+    return scope ? ids.filter((id) => scope.includes(id)) : ids;
+  }
+
+  /** Limits a query to the configured instances the user may see. */
+  function addInstanceScopeCondition(context: HonoContext, where: { add: (clause: string, ...params: unknown[]) => unknown }): void {
+    const ids = visibleInstanceIds(context);
+    if (ids.length === 0) where.add('0 = 1');
+    else where.add(`instance_id IN (${ids.map(() => '?').join(', ')})`, ...ids);
+  }
+
+  /**
+   * Which instances the unpaginated lists may return for a request: the requested instance, or with
+   * `instance=all` or none every instance the user may see. Returns null when a limited user names an
+   * instance outside their scope, which answers like an unknown one. An unlimited user naming an
+   * unknown instance gets no rows, as from the paginated lists. Rows cached for an instance that was
+   * removed from the configuration are never returned.
+   */
+  function legacyListInstanceFilter(context: HonoContext): ((instanceId: unknown) => boolean) | null {
+    const scope = instanceAccess.scope(context);
+    const visible = new Set(visibleInstanceIds(context));
+    const requested = context.req.query('instance');
+    if (requested && requested !== 'all') {
+      if (scope && !scope.includes(requested)) return null;
+      return (instanceId) => String(instanceId) === requested && visible.has(requested);
+    }
+    return (instanceId) => visible.has(String(instanceId));
+  }
+
   // Audit lists stay bounded so a large bulk operation cannot produce an
   // unusable log line; the requested/deleted counters remain exact.
   const AUDIT_LIST_LIMIT = 100;
@@ -224,11 +267,12 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
   }
 
   // Deletions are requested by decision ID, so the banned value (IP or range)
-  // is resolved from the local cache while the rows still exist.
+  // is resolved from the local cache while the rows still exist. A ref without an
+  // instance is the primary instance's, from a single-instance route.
   function resolveDecisionAuditTargets(refs: Array<{ id: string | number; instance_id?: string }>): Array<{ id: string; value?: string }> {
     const targets: Array<{ id: string; value?: string }> = [];
     for (const ref of refs) {
-      const internalId = ref.instance_id ? database.getDecisionInternalId(ref.instance_id, ref.id) : String(ref.id);
+      const internalId = database.getDecisionInternalId(ref.instance_id ?? primaryInstance.id, ref.id);
       const value = internalId === null ? undefined : database.getDecisionById(internalId)?.value;
       targets.push({
         id: ref.instance_id ? `${ref.instance_id}:${ref.id}` : String(ref.id),
@@ -250,7 +294,8 @@ app.get(`${config.basePath}/api/alerts`, ensureAuth, ensurePublishedRevisionRead
 
     const pageRequest = getPageRequest(context);
     if (pageRequest) {
-      const filters = getAlertListFilters(context, config.timeZone);
+      const filters = instanceAccess.scopeFilters(context, getAlertListFilters(context, config.timeZone));
+      if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
       const compiledSearch = compileAlertSearch(filters.q, {
         machineEnabled: true,
         originEnabled: true,
@@ -269,10 +314,13 @@ app.get(`${config.basePath}/api/alerts`, ensureAuth, ensurePublishedRevisionRead
       ));
     }
 
+    const inInstanceScope = legacyListInstanceFilter(context);
+    if (!inInstanceScope) return context.json(UNKNOWN_INSTANCE, 404);
     const since = new Date(Date.now() - config.lookbackMs).toISOString();
-    const alerts = hydrateAlertsBatch(database.getAlertsSince(since))
+    const alerts = hydrateAlertsBatch(database.getAlertRowsSince(since))
       .map((alert: AlertRecord) => applySimulationModeToAlert(alert, config.simulationsEnabled))
       .filter((alert: AlertRecord | null): alert is AlertRecord => alert !== null)
+      .filter((alert: AlertRecord) => inInstanceScope(alert.instance_id))
       .map((alert: AlertRecord) => toSlimAlert(alert))
       .sort((left: { created_at: string }, right: { created_at: string }) =>
         new Date(right.created_at).getTime() - new Date(left.created_at).getTime());
@@ -298,7 +346,8 @@ app.get(`${config.basePath}/api/alerts/facets`, ensureAuth, ensurePublishedRevis
     await prepareOnDemandRefresh(context);
     await prepareReadCache('alert facets request');
 
-    const filters = getAlertListFilters(context, config.timeZone);
+    const filters = instanceAccess.scopeFilters(context, getAlertListFilters(context, config.timeZone));
+    if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
     const compiledSearch = compileAlertSearch(filters.q, {
       machineEnabled: true,
       originEnabled: true,
@@ -325,7 +374,8 @@ app.get(`${config.basePath}/api/alerts/sessions`, ensureAuth, ensurePublishedRev
     await prepareOnDemandRefresh(context);
     await prepareReadCache('alert sessions request');
 
-    const filters = getAlertListFilters(context, config.timeZone);
+    const filters = instanceAccess.scopeFilters(context, getAlertListFilters(context, config.timeZone));
+    if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
     const compiledSearch = compileAlertSearch(filters.q, {
       machineEnabled: true,
       originEnabled: true,
@@ -431,7 +481,9 @@ app.get(`${config.basePath}/api/alerts/:id`, ensureAuth, ensurePublishedRevision
 
   const doRequest = async () => {
     if (context.req.query('include_decisions') === 'false') {
-      const snapshot = database.getAlertDecisionSnapshot(alertId);
+      // Cached rows are looked up as the configured instance's: the cache can still hold rows
+      // with the same upstream IDs from an instance that was removed from the configuration.
+      const snapshot = database.getAlertDecisionSnapshot(alertId, primaryInstance.id);
       let alert = snapshot ? normalizeAlertDetail(JSON.parse(snapshot.raw_data), alertId) : null;
       if (!alert) {
         alert = normalizeAlertDetail(await lapiClient.getAlertById(alertId), alertId);
@@ -449,7 +501,7 @@ app.get(`${config.basePath}/api/alerts/:id`, ensureAuth, ensurePublishedRevision
       return context.json({ error: 'Alert not found' }, 404);
     }
 
-    const payload = applySimulationModeToAlert(hydrateAlertWithDecisions(withAlertTargetSummary(normalizedAlert)), config.simulationsEnabled);
+    const payload = applySimulationModeToAlert(hydrateAlertWithDecisions(withAlertTargetSummary(normalizedAlert), primaryInstance.id), config.simulationsEnabled);
     if (!payload) {
       return context.json({ error: 'Alert not found' }, 404);
     }
@@ -507,7 +559,8 @@ app.get(`${config.basePath}/api/decisions`, ensureAuth, ensurePublishedRevisionR
     const pageRequest = getPageRequest(context);
     const includeExpired = context.req.query('include_expired') === 'true';
     if (pageRequest) {
-      const filters = getDecisionListFilters(context, config.timeZone);
+      const filters = instanceAccess.scopeFilters(context, getDecisionListFilters(context, config.timeZone));
+      if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
       const compiledSearch = compileDecisionSearch(filters.q, {
         machineEnabled: true,
         originEnabled: true,
@@ -521,23 +574,33 @@ app.get(`${config.basePath}/api/decisions`, ensureAuth, ensurePublishedRevisionR
       return context.json(await queryPaginatedDecisions(pageRequest, filters, compiledSearch.ast, includeExpired));
     }
 
+    const inInstanceScope = legacyListInstanceFilter(context);
+    if (!inInstanceScope) return context.json(UNKNOWN_INSTANCE, 404);
     const now = new Date().toISOString();
     const since = new Date(Date.now() - config.lookbackMs).toISOString();
-    const rows = includeExpired
+    const rows = (includeExpired
       ? database.getDecisionsSince(since, now)
-      : database.getActiveDecisions(now);
+      : database.getActiveDecisions(now))
+      .filter((row) => inInstanceScope(row.instance_id));
 
-    const [alertCoordinates, alertKinds] = await Promise.all([
-      getAlertCoordinatesByIds(rows.map((row) => row.alert_id)),
-      getAlertKindsByIds(rows.map((row) => row.alert_id)),
+    // Alerts are looked up by internal ID: instances can reuse upstream alert IDs.
+    const [coordinatesByInternalId, kindsByInternalId] = await Promise.all([
+      getAlertCoordinatesByIds(rows.map((row) => row.internal_alert_id)),
+      getAlertKindsByIds(rows.map((row) => row.internal_alert_id)),
     ]);
 
+    const alertCoordinates = new Map<string, { latitude: number; longitude: number }>();
     let decisions = rows.map((row) => {
       const decision = decisionFromRow(row);
-      const kind = row.alert_id === undefined || row.alert_id === null
+      const internalAlertId = row.internal_alert_id === undefined || row.internal_alert_id === null
         ? undefined
-        : alertKinds.get(String(row.alert_id));
+        : String(row.internal_alert_id);
+      const kind = internalAlertId === undefined ? undefined : kindsByInternalId.get(internalAlertId);
       if (kind) decision.kind = kind;
+      const coordinate = internalAlertId === undefined ? undefined : coordinatesByInternalId.get(internalAlertId);
+      if (coordinate && row.alert_id !== undefined && row.alert_id !== null) {
+        alertCoordinates.set(alertLocationKey(row.instance_id, row.alert_id), coordinate);
+      }
       return toDecisionListItem(decision, includeExpired);
     });
     if (!config.simulationsEnabled) {
@@ -568,7 +631,8 @@ app.get(`${config.basePath}/api/decisions/facets`, ensureAuth, ensurePublishedRe
     await prepareOnDemandRefresh(context);
     await prepareReadCache('decision facets request');
 
-    const filters = getDecisionListFilters(context, config.timeZone);
+    const filters = instanceAccess.scopeFilters(context, getDecisionListFilters(context, config.timeZone));
+    if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
     const compiledSearch = compileDecisionSearch(filters.q, {
       machineEnabled: true,
       originEnabled: true,
@@ -598,7 +662,7 @@ app.get(`${config.basePath}/api/decisions/facets`, ensureAuth, ensurePublishedRe
 app.get(`${config.basePath}/api/instances/:instanceId/alerts/:id`, ensureAuth, ensurePublishedRevisionRead, async (context) => {
   const instanceId = String(context.req.param('instanceId'));
   const instance = config.instances.find((candidate) => candidate.id === instanceId);
-  if (!instance) return context.json({ error: 'Unknown CrowdSec instance' }, 404);
+  if (!instance || !instanceAccess.canAccess(context, instanceId)) return context.json(UNKNOWN_INSTANCE, 404);
   try {
     const alert = normalizeAlertDetail(await lapiClients.get(instanceId)!.getAlertById(context.req.param('id')), context.req.param('id'));
     return alert
@@ -614,7 +678,7 @@ app.delete(`${config.basePath}/api/instances/:instanceId/alerts/:id`, ensureAuth
   if (readOnlyResponse) return readOnlyResponse;
   const instanceId = String(context.req.param('instanceId'));
   const instance = config.instances.find((candidate) => candidate.id === instanceId);
-  if (!instance) return context.json({ error: 'Unknown CrowdSec instance' }, 404);
+  if (!instance || !instanceAccess.canAccess(context, instanceId)) return context.json(UNKNOWN_INSTANCE, 404);
   try {
     const alertId = String(context.req.param('id'));
     if (!/^\d+$/.test(alertId)) return context.json({ error: 'Invalid alert ID' }, 400);
@@ -638,19 +702,39 @@ app.delete(`${config.basePath}/api/instances/:instanceId/alerts/:id`, ensureAuth
 });
 
 app.delete(`${config.basePath}/api/instances/:instanceId/decisions/:id`, ensureAuth, async (context) => {
-  const readOnlyResponse = ensureCanManageEnforcement(context);
+  const readOnlyResponse = ensureCanDeleteDecision(context);
   if (readOnlyResponse) return readOnlyResponse;
   const instanceId = String(context.req.param('instanceId'));
   const instance = config.instances.find((candidate) => candidate.id === instanceId);
-  if (!instance) return context.json({ error: 'Unknown CrowdSec instance' }, 404);
-  try {
-    const decisionId = String(context.req.param('id'));
-    const targets = resolveDecisionAuditTargets([{ id: decisionId, instance_id: instanceId }]);
+  if (!instance || !instanceAccess.canAccess(context, instanceId)) return context.json(UNKNOWN_INSTANCE, 404);
+  const decisionId = String(context.req.param('id'));
+  if (!/^\d+$/.test(decisionId)) {
+    return context.json({ error: 'Invalid decision ID' }, 400);
+  }
+  return deleteSingleDecision(context, decisionId, instance);
+});
+
+/**
+ * Deletes one decision from LAPI and the local cache, for both delete routes. With an instance, the
+ * decision ID is that instance's; without one it is the primary instance's in a single-instance
+ * setup. A decision already gone from LAPI is still removed locally, a 401 signs in again and
+ * retries, and LAPI errors such as 403 keep their status for the client's guidance.
+ */
+async function deleteSingleDecision(
+  context: HonoContext,
+  decisionId: string,
+  instance?: RuntimeConfig['instances'][number],
+): Promise<Response> {
+  const auditInstance = instance ?? primaryInstance;
+  const client = instance ? lapiClients.get(instance.id)! : undefined;
+  const doRequest = async () => {
+    const targets = resolveDecisionAuditTargets([instance ? { id: decisionId, instance_id: instance.id } : { id: decisionId }]);
     const values = decisionAuditValues(targets);
-    await lapiClients.get(instanceId)!.deleteDecision(decisionId);
+    const result = await deleteDecisionFromLapi(decisionId, client);
+    console.log(`Removing decision ${decisionId} from local cache...`);
     try {
       await syncWorker.runExclusive(() => {
-        database.deleteDecisionByInstanceId(instanceId, decisionId);
+        database.deleteDecisionByInstanceId(auditInstance.id, decisionId);
         database.refreshDecisionDuplicateFlags(new Date().toISOString());
       });
     } catch (error) {
@@ -659,8 +743,8 @@ app.delete(`${config.basePath}/api/instances/:instanceId/decisions/:id`, ensureA
         decision_ids: [decisionId],
         target_results: targets.map((target) => ({ ...target, outcome: 'partial' })),
         ...(values.length > 0 ? { values } : {}),
-        instance: instance.name,
-        instance_id: instance.id,
+        instance: auditInstance.name,
+        instance_id: auditInstance.id,
         remote_deleted: true,
         local_cache_updated: false,
         outcome: 'partial',
@@ -673,23 +757,28 @@ app.delete(`${config.basePath}/api/instances/:instanceId/decisions/:id`, ensureA
       decision_ids: [decisionId],
       target_results: targets.map((target) => ({ ...target, outcome: 'success' })),
       ...(values.length > 0 ? { values } : {}),
-      instance: instance.name,
-      instance_id: instance.id,
+      instance: auditInstance.name,
+      instance_id: auditInstance.id,
       outcome: 'success',
     });
-    return context.json({ message: 'Deleted' });
-  } catch (error: any) {
-    return context.json({ error: error?.message || 'Failed to delete decision' }, 502);
+    void runNotificationEvaluation('decision delete');
+    return context.json((result as object) || { message: 'Deleted' });
+  };
+
+  try {
+    return await doRequest();
+  } catch (error) {
+    return handleApiError(error as AnyError, context, 'deleting decision', doRequest, client);
   }
-});
+}
 
 // Only shapes the Web UI's Add Decision form; POST /api/decisions accepts any valid scenario.
 // Scenarios added in Settings apply to every instance on top of the configured list.
 const manualDecisionScenarios = (instance: RuntimeConfig['instances'][number]): string[] => manualDecisionScenariosOf(config, instance, state.manualDecisionScenarios);
-const configuredManualDecisionScenarios = (): string[] => [
+const configuredManualDecisionScenarios = (instances = config.instances): string[] => [
   ...new Set([
     ...config.manualDecisionScenarios,
-    ...config.instances.flatMap((instance) => instance.manualDecisionScenarios ?? []),
+    ...instances.flatMap((instance) => instance.manualDecisionScenarios ?? []),
   ]),
 ];
 const MAX_CUSTOM_MANUAL_DECISION_SCENARIOS = 100;
@@ -742,8 +831,22 @@ const managedByConfigResponse = (context: HonoContext, setting: string) => conte
   code: 'MANAGED_BY_CONFIG',
 }, 409);
 
+const instanceSummary = (instance: RuntimeConfig['instances'][number]) => ({
+  id: instance.id,
+  name: instance.name,
+  icon: instance.icon,
+  lapi_status: lapiClients.get(instance.id)!.getStatus(),
+  sync_status: { ...(instanceSyncStatuses.get(instance.id) || syncStatus) },
+  prometheus: instance.prometheus.map((endpoint) => ({ id: endpoint.id, name: endpoint.name, icon: endpoint.icon })),
+  sync_overrides: { ...instance.sync },
+  manual_decision_scenarios: manualDecisionScenarios(instance),
+});
+
 app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
   const hours = lookbackHours(config.lookbackPeriod);
+  // Users limited to some instances learn nothing about the others, not even that they exist.
+  const limited = instanceAccess.scope(context) !== null;
+  const instances: RuntimeConfig['instances'] = instanceAccess.allowed(context);
   const payload: ConfigResponse = {
     statistics: dependencies.statistics.configuration(),
     lookback_period: config.lookbackPeriod,
@@ -753,19 +856,10 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     manual_refresh_enabled: state.manualRefreshEnabled,
     managed_settings: managedConfigSettings,
     current_interval_name: getIntervalName(state.refreshIntervalMs),
-    lapi_status: lapiClient.getStatus(),
-    instances: config.instances.map((instance) => ({
-      id: instance.id,
-      name: instance.name,
-      icon: instance.icon,
-      lapi_status: lapiClients.get(instance.id)!.getStatus(),
-      sync_status: { ...(instanceSyncStatuses.get(instance.id) || syncStatus) },
-      prometheus: instance.prometheus.map((endpoint) => ({ id: endpoint.id, name: endpoint.name, icon: endpoint.icon })),
-      sync_overrides: { ...instance.sync },
-      manual_decision_scenarios: manualDecisionScenarios(instance),
-    })),
-    aggregate_lapi_status: aggregateLapiStatus(),
-    sync_status: aggregateHistoricalSyncStatus(),
+    lapi_status: limited ? lapiClients.get(instances[0].id)!.getStatus() : lapiClient.getStatus(),
+    instances: instances.map(instanceSummary),
+    aggregate_lapi_status: limited ? aggregateLapiStatus(instances) : aggregateLapiStatus(),
+    sync_status: limited ? aggregateHistoricalSyncStatus(instances) : aggregateHistoricalSyncStatus(),
     cache_last_update: state.cacheRefreshCompletedAt,
     next_refresh_at: state.nextRefreshAt,
     simulations_enabled: config.simulationsEnabled,
@@ -774,10 +868,10 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     time_zone: config.timeZone,
     time_format: config.timeFormat,
     date_format: config.dateFormat,
-    metrics_enabled: config.instances.some((instance) => instance.prometheus.length > 0),
+    metrics_enabled: instances.some((instance) => instance.prometheus.length > 0),
     ...resolveSidebarVisibility(context),
     manual_decision_scenario_settings: {
-      configured: configuredManualDecisionScenarios(),
+      configured: configuredManualDecisionScenarios(instances),
       custom: [...state.manualDecisionScenarios],
     },
     ...(config.deploymentMode === 'load-test' ? { deployment_mode: config.deploymentMode } : {}),
@@ -788,22 +882,18 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
   return context.json(payload);
 });
 
-app.get(`${config.basePath}/api/instances`, ensureAuth, (context) => context.json({
-  data: config.instances.map((instance) => ({
-    id: instance.id,
-    name: instance.name,
-    icon: instance.icon,
-    lapi_status: lapiClients.get(instance.id)!.getStatus(),
-    sync_status: { ...(instanceSyncStatuses.get(instance.id) || syncStatus) },
-    prometheus: instance.prometheus.map((endpoint) => ({ id: endpoint.id, name: endpoint.name, icon: endpoint.icon })),
-    sync_overrides: { ...instance.sync },
-    manual_decision_scenarios: manualDecisionScenarios(instance),
-  })),
-  aggregate_status: aggregateLapiStatus(),
-}));
+app.get(`${config.basePath}/api/instances`, ensureAuth, (context) => {
+  const limited = instanceAccess.scope(context) !== null;
+  const instances: RuntimeConfig['instances'] = instanceAccess.allowed(context);
+  return context.json({
+    data: instances.map(instanceSummary),
+    aggregate_status: limited ? aggregateLapiStatus(instances) : aggregateLapiStatus(),
+  });
+});
 
 app.get(`${config.basePath}/api/metrics/crowdsec`, ensureAuth, async (context) => {
-  const endpoint = primaryInstance.prometheus[0];
+  // The first instance the user may see stands in for the primary one when that is hidden.
+  const endpoint = (instanceAccess.canAccess(context, primaryInstance.id) ? primaryInstance : instanceAccess.allowed(context)[0])?.prometheus[0];
   if (!endpoint) {
     return context.json({ error: 'CrowdSec Prometheus metrics are not enabled' }, 404);
   }
@@ -826,10 +916,9 @@ app.get(`${config.basePath}/api/metrics/crowdsec`, ensureAuth, async (context) =
 });
 
 app.get(`${config.basePath}/api/metrics/crowdsec/combined`, ensureAuth, async (context) => {
-  const requestedScope = context.req.query('instance') || primaryInstance.id;
-  const selectedInstances = requestedScope === 'all'
-    ? config.instances
-    : config.instances.filter((instance) => instance.id === requestedScope);
+  const defaultInstance = instanceAccess.canAccess(context, primaryInstance.id) ? primaryInstance : instanceAccess.allowed(context)[0];
+  const requestedScope = context.req.query('instance') || defaultInstance?.id || primaryInstance.id;
+  const selectedInstances = instanceAccess.resolve(context, requestedScope) ?? [];
   if (selectedInstances.length === 0) {
     return context.json({ error: `Unknown CrowdSec instance scope "${requestedScope}"` }, 404);
   }
@@ -906,7 +995,8 @@ app.get(`${config.basePath}/api/metrics/crowdsec/combined`, ensureAuth, async (c
 });
 
 app.get(`${config.basePath}/api/instances/:instanceId/metrics/:endpointId`, ensureAuth, async (context) => {
-  const instance = config.instances.find((candidate) => candidate.id === context.req.param('instanceId'));
+  const instance = config.instances.find((candidate) => candidate.id === context.req.param('instanceId')
+    && instanceAccess.canAccess(context, candidate.id));
   const endpoint = instance?.prometheus.find((candidate) => candidate.id === context.req.param('endpointId'));
   if (!instance || !endpoint) return context.json({ error: 'Unknown CrowdSec instance or Prometheus endpoint' }, 404);
   try {
@@ -1102,6 +1192,10 @@ app.put(`${config.basePath}/api/config/manual-refresh`, ensureAuth, async (conte
   }
 });
 
+// Set for the whole manual refresh, including the refreshes of secondary instances,
+// which the shared cache refresh promise does not track.
+let manualRefreshInProgress = false;
+
 app.post(`${config.basePath}/api/cache/refresh`, ensureAuth, async (context) => {
   if (!state.manualRefreshEnabled) {
     return context.json({
@@ -1120,26 +1214,69 @@ app.post(`${config.basePath}/api/cache/refresh`, ensureAuth, async (context) => 
   if (body.mode !== 'delta' && body.mode !== 'latest' && body.mode !== 'full') {
     return context.json({ error: 'mode must be one of: delta, latest, full' }, 400);
   }
-  if (state.cacheRefreshPromise || state.initializationPromise || state.bootstrapPromise) {
+  if (manualRefreshInProgress || state.cacheRefreshPromise || state.initializationPromise || state.bootstrapPromise) {
     return context.json({ error: 'A cache refresh is already in progress', code: 'REFRESH_IN_PROGRESS' }, 409);
   }
 
+  const mode = body.mode;
+  const instanceIds = visibleInstanceIds(context);
+  if (instanceIds.length === 0) return context.json({ error: 'No CrowdSec instance is available to this account' }, 403);
+  const limited = instanceAccess.scope(context) !== null;
+
+  manualRefreshInProgress = true;
   try {
-    if (body.mode === 'delta') {
-      // An explicit refresh always notifies pages, even without new data.
-      await updateCache({ throwOnError: true, reconcile: false, publishUnchanged: true });
-    } else if (body.mode === 'latest') {
-      await refreshLatestWindow();
-    } else {
-      await refreshFullHistory();
-    }
-    return context.json({ success: true, mode: body.mode, completed_at: state.cacheRefreshCompletedAt });
-  } catch (error: any) {
-    const message = error?.message || 'Cache refresh failed';
-    console.error(`Manual ${body.mode} refresh failed:`, message);
-    return context.json({ error: message }, 502);
+    return await runManualRefresh(context, mode, instanceIds, limited);
+  } finally {
+    manualRefreshInProgress = false;
   }
 });
+
+async function runManualRefresh(
+  context: HonoContext,
+  mode: 'delta' | 'latest' | 'full',
+  instanceIds: string[],
+  limited: boolean,
+) {
+  if (mode === 'full') {
+    // Rebuilds every instance's history. Its errors may concern instances a limited user cannot see.
+    try {
+      await refreshFullHistory();
+      return context.json({ success: true, mode, completed_at: state.cacheRefreshCompletedAt });
+    } catch (error: any) {
+      const message = error?.message || 'Cache refresh failed';
+      console.error('Manual full refresh failed:', message);
+      return context.json({ error: limited ? 'Cache refresh failed' : message }, 502);
+    }
+  }
+
+  // The instances the user can see, each with the requested mode. An explicit refresh notifies
+  // pages even without new data, and does not join a scheduled sync that is already running.
+  let secondaryRefreshed = false;
+  const failures = await Promise.all(instanceIds.map(async (instanceId) => {
+    let message: string | null;
+    if (instanceId === primaryInstance.id) {
+      try {
+        if (mode === 'delta') await updateCache({ throwOnError: true, reconcile: false, publishUnchanged: true });
+        else await refreshLatestWindow();
+        message = null;
+      } catch (error: any) {
+        message = error?.message || 'Cache refresh failed';
+      }
+    } else {
+      message = await syncInstanceDelta(instanceId, { explicit: true, latestWindow: mode === 'latest' });
+      if (message === null) secondaryRefreshed = true;
+    }
+    if (message === null) return null;
+    const name = config.instances.find((instance) => instance.id === instanceId)?.name ?? instanceId;
+    console.error(`Manual ${mode} refresh of ${name} failed:`, message);
+    return config.instances.length > 1 ? `${name}: ${message}` : message;
+  }));
+  // The primary's refresh evaluates the rules itself; new alerts of another instance need this run.
+  if (secondaryRefreshed) await runNotificationEvaluation('manual refresh');
+  const errors = failures.filter((failure): failure is string => failure !== null);
+  if (errors.length > 0) return context.json({ error: errors.join('; ') }, 502);
+  return context.json({ success: true, mode, completed_at: state.cacheRefreshCompletedAt });
+}
 
 app.put(`${config.basePath}/api/config/language`, ensureAuth, async (context) => {
   try {
@@ -1193,7 +1330,7 @@ app.put(`${config.basePath}/api/config/theme`, ensureAuth, async (context) => {
 
 app.get(`${config.basePath}/api/notifications`, ensureAuth, (context) => {
   const pageRequest = getPageRequest(context) || { page: 1, pageSize: 50 };
-  return context.json(notificationService.listNotifications(pageRequest.page, pageRequest.pageSize));
+  return context.json(notificationService.listNotifications(pageRequest.page, pageRequest.pageSize, instanceAccess.scope(context) ?? undefined));
 });
 
 app.post(`${config.basePath}/api/cleanup/by-ip`, ensureAuth, async (context) => {
@@ -1261,6 +1398,11 @@ app.post(`${config.basePath}/api/cleanup/by-ip`, ensureAuth, async (context) => 
 
 app.post(`${config.basePath}/api/notifications/:id/read`, ensureAuth, async (context) => {
   const id = String(context.req.param('id'));
+  const scope = instanceAccess.scope(context);
+  // Read state is shared, so users limited to some instances may mark only the notifications they see.
+  if (scope && notificationService.visibleNotificationIds([id], scope).length === 0) {
+    return context.json({ error: 'Notification not found' }, 404);
+  }
   const updated = await notificationService.markNotificationRead(id);
   if (!updated) {
     return context.json({ error: 'Notification not found' }, 404);
@@ -1275,7 +1417,9 @@ app.post(`${config.basePath}/api/notifications/bulk-read`, ensureAuth, async (co
     return context.json({ error: 'At least one notification ID is required' }, 400);
   }
 
-  return context.json({ updated: await notificationService.markNotificationsRead(ids) });
+  const scope = instanceAccess.scope(context);
+  const visibleIds = scope ? notificationService.visibleNotificationIds(ids, scope) : ids;
+  return context.json({ updated: visibleIds.length > 0 ? await notificationService.markNotificationsRead(visibleIds) : 0 });
 });
 
 app.post(`${config.basePath}/api/notifications/bulk-delete`, ensureAuth, async (context) => {
@@ -1310,7 +1454,10 @@ app.delete(`${config.basePath}/api/notifications/:id`, ensureAuth, async (contex
   return context.json({ success: true });
 });
 
-app.get(`${config.basePath}/api/notifications/settings`, ensureAuth, () => Response.json(notificationService.listSettings()));
+app.get(`${config.basePath}/api/notifications/settings`, ensureAuth, (context) => (
+  // Channels and rules can name any instance; users limited to some instances see none of them.
+  instanceAccess.scope(context) ? context.json({ channels: [], rules: [] }) : Response.json(notificationService.listSettings())
+));
 
 app.post(`${config.basePath}/api/notification-channels`, ensureAuth, async (context) => {
   const readOnlyResponse = ensureCanManageSettings(context);
@@ -1452,6 +1599,7 @@ app.get(`${config.basePath}/api/stats/alerts`, ensureAuth, ensurePublishedRevisi
     if (!config.simulationsEnabled) {
       where.add('simulated = 0');
     }
+    addInstanceScopeCondition(context, where);
     const alerts = (await analyticsQueryWorker.all<{
       created_at: string;
       scenario?: string | null;
@@ -1506,6 +1654,7 @@ app.get(`${config.basePath}/api/stats/decisions`, ensureAuth, ensurePublishedRev
     if (!config.simulationsEnabled) {
       where.add('simulated = 0');
     }
+    addInstanceScopeCondition(context, where);
     const decisions = (await analyticsQueryWorker.all<{
       id: string | number;
       created_at: string;
@@ -1556,6 +1705,8 @@ app.post(`${config.basePath}/api/decisions/manual-lookup`, ensureAuth, async (co
   if (values.length === 0) return context.json({ decisions: [] } satisfies ManualDecisionLookupResponse);
   try {
     await prepareReadCache('manual decision lookup');
+    const instanceIds = visibleInstanceIds(context);
+    if (instanceIds.length === 0) return context.json({ decisions: [] } satisfies ManualDecisionLookupResponse);
     const rows = await analyticsQueryWorker.all<{ value: string; instance_id: string; stop_at: string }>(`
       SELECT value, instance_id, MAX(stop_at) AS stop_at
       FROM decisions
@@ -1563,8 +1714,9 @@ app.post(`${config.basePath}/api/decisions/manual-lookup`, ensureAuth, async (co
         AND stop_at > ?
         AND simulated = 0
         AND origin IN (${MANUAL_DECISION_ORIGINS.map(() => '?').join(', ')})
+        AND instance_id IN (${instanceIds.map(() => '?').join(', ')})
       GROUP BY value, instance_id
-    `, [...values, new Date().toISOString(), ...MANUAL_DECISION_ORIGINS], { label: 'manual decision lookup' });
+    `, [...values, new Date().toISOString(), ...MANUAL_DECISION_ORIGINS, ...instanceIds], { label: 'manual decision lookup' });
     return context.json({ decisions: rows } satisfies ManualDecisionLookupResponse);
   } catch (error: any) {
     if (error instanceof QueryWorkerTimeoutError) {
@@ -1581,13 +1733,16 @@ app.get(`${config.basePath}/api/dashboard/stats`, ensureAuth, ensurePublishedRev
     await prepareOnDemandRefresh(context);
 
     await prepareReadCache('dashboard stats request');
-    const filters = getDashboardStatsFilters(context, config.timeZone);
+    const filters = instanceAccess.scopeFilters(context, getDashboardStatsFilters(context, config.timeZone));
+    if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
     noteDashboardStatsRequest(filters);
     state.lastDashboardStatsFilters = { ...filters };
     state.lastDashboardStatsRequestedAt = Date.now();
-    const initialScopePending = filters.instanceId === 'all'
-      ? state.historicalInstanceSyncPending.size > 0
-      : state.historicalInstanceSyncPending.has(filters.instanceId);
+    const initialScopePending = filters.instanceId !== 'all'
+      ? state.historicalInstanceSyncPending.has(filters.instanceId)
+      : filters.scopeInstanceIds
+        ? filters.scopeInstanceIds.some((id: string) => state.historicalInstanceSyncPending.has(id))
+        : state.historicalInstanceSyncPending.size > 0;
     if (initialScopePending) {
       return context.json(createEmptyDashboardStatsResponse({ pending: true }));
     }
@@ -1925,53 +2080,14 @@ app.post(`${config.basePath}/api/decisions/bulk-delete`, ensureAuth, async (cont
 
 app.delete(`${config.basePath}/api/decisions/:id`, ensureAuth, async (context) => {
   if (config.instances.length > 1) return context.json({ error: 'instance_id is required when multiple CrowdSec instances are configured' }, 400);
-  const readOnlyResponse = ensureCanManageEnforcement(context);
+  const readOnlyResponse = ensureCanDeleteDecision(context);
   if (readOnlyResponse) return readOnlyResponse;
 
   const decisionId = String(context.req.param('id'));
   if (!/^\d+$/.test(decisionId)) {
     return context.json({ error: 'Invalid decision ID' }, 400);
   }
-
-  const doRequest = async () => {
-    const targets = resolveDecisionAuditTargets([{ id: decisionId }]);
-    const values = decisionAuditValues(targets);
-    const result = await deleteDecisionFromLapi(decisionId);
-    console.log(`Removing decision ${decisionId} from local cache...`);
-    try {
-      await syncWorker.runExclusive(() => {
-        database.deleteDecision(decisionId);
-        database.refreshDecisionDuplicateFlags(new Date().toISOString());
-      });
-    } catch (error) {
-      auditLog.record(context, {
-        action: 'decision.delete',
-        decision_ids: [decisionId],
-        target_results: targets.map((target) => ({ ...target, outcome: 'partial' })),
-        ...(values.length > 0 ? { values } : {}),
-        remote_deleted: true,
-        local_cache_updated: false,
-        outcome: 'partial',
-      });
-      throw error;
-    }
-    invalidateDashboardStatsCache();
-    auditLog.record(context, {
-      action: 'decision.delete',
-      decision_ids: [decisionId],
-      target_results: targets.map((target) => ({ ...target, outcome: 'success' })),
-      ...(values.length > 0 ? { values } : {}),
-      outcome: 'success',
-    });
-    void runNotificationEvaluation('decision delete');
-    return context.json((result as object) || { message: 'Deleted' });
-  };
-
-  try {
-    return await doRequest();
-  } catch (error) {
-    return handleApiError(error as AnyError, context, 'deleting decision', doRequest);
-  }
+  return deleteSingleDecision(context, decisionId);
 });
 
 app.get(`${config.basePath}/api/update-check`, ensureAuth, async (context) => {

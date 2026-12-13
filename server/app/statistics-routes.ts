@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import type { RuntimeConfig } from '../config';
 import type { StatisticsService } from '../statistics-service';
 import { canonicalStatisticsSource } from '../statistics-store';
+import type { InstanceAccess } from './instance-access';
 import {
   STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, addStatisticsDays, statisticsDay, type StatisticsDetailRequest, type StatisticsFilters,
 } from '../../shared/statistics';
@@ -9,12 +10,14 @@ import {
 export function registerStatisticsRoutes(options: {
   app: Hono; config: RuntimeConfig; statistics: StatisticsService;
   ensureAuth: any; ensureCanManageSettings: (context: any) => Response | null | undefined;
+  instanceAccess: InstanceAccess;
   /** Scenarios that label manual decisions, by instance. */
   manualDecisionScenarios: () => Record<string, string[]>;
 }): void {
-  const { app, config, statistics, ensureAuth, ensureCanManageSettings, manualDecisionScenarios } = options;
-  /** Parses the shared page filters, or returns an error message. */
-  const parseFilters = (q: Record<string, string | undefined>): StatisticsFilters | string => {
+  const { app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess, manualDecisionScenarios } = options;
+  /** Parses the shared page filters, or returns an error message. Limited users only see their instances. */
+  const parseFilters = (context: any, q: Record<string, string | undefined>): StatisticsFilters | string => {
+    const visible = instanceAccess.allowed(context).map((i) => i.id);
     const today = statisticsDay(Date.now(), statistics.timeZone);
     // Tolerate a browser clock that has already reached the next day.
     const latestTo = addStatisticsDays(today, 1);
@@ -31,21 +34,21 @@ export function registerStatisticsRoutes(options: {
     };
     if (!date(filters.from) || !date(filters.to) || filters.from > filters.to || filters.to > latestTo
       || Date.parse(filters.to) - Date.parse(filters.from) >= 3650 * 86_400_000) return 'Choose a valid date range of at most 3650 days, ending no later than today';
-    if (!['all', ...config.instances.map((i) => i.id)].includes(filters.instance)) return 'Unknown instance';
+    if (!['all', ...visible].includes(filters.instance)) return 'Unknown instance';
     if (!['all', 'live', 'simulated'].includes(filters.simulation) || ![10, 20, 50].includes(filters.limit)) return 'Invalid simulation filter or ranking limit';
     if (filters.ip && !canonicalStatisticsSource(filters.ip)) return 'ip must be an IPv4 or IPv6 address or range';
     if (filters.scenario !== undefined && (filters.scenario.length > 256 || !filters.scenario.trim())) return 'Invalid scenario';
-    if (filters.machine && !isMachineKey(filters.machine)) return 'Invalid machine identity';
+    if (filters.machine && !isMachineKey(filters.machine, visible)) return 'Invalid machine identity';
     if (filters.country && !/^[A-Z]{2}$/.test(filters.country)) return 'Invalid country';
     for (const field of ['network', 'target'] as const) {
       if (q[field] !== undefined && (!q[field].trim() || q[field].length > 256)) return `Invalid ${field}`;
     }
     return filters;
   };
-  const isMachineKey = (value: unknown): boolean => {
+  const isMachineKey = (value: unknown, visible: string[] = config.instances.map((i) => i.id)): boolean => {
     try {
       const key = typeof value === 'string' ? JSON.parse(value) : value;
-      return Array.isArray(key) && key.length === 2 && key.every((v) => typeof v === 'string') && config.instances.some((i) => i.id === key[0]);
+      return Array.isArray(key) && key.length === 2 && key.every((v) => typeof v === 'string') && visible.includes(key[0]);
     } catch { return false; }
   };
   const unavailable = (context: any, error: unknown) => {
@@ -53,16 +56,19 @@ export function registerStatisticsRoutes(options: {
     return context.json({ error: 'Statistics are temporarily unavailable', retryAfterMs: 30_000 }, 503);
   };
 
+  // The instances an `all` query covers: every instance, or the ones a limited user may see.
+  const queryInstances = (context: any) => instanceAccess.scope(context) ?? undefined;
+
   app.get(`${config.basePath}/api/statistics`, ensureAuth, async (context) => {
-    const filters = parseFilters(context.req.query());
+    const filters = parseFilters(context, context.req.query());
     if (typeof filters === 'string') return context.json({ error: filters }, 400);
-    try { return context.json(await statistics.query(filters, manualDecisionScenarios())); }
+    try { return context.json(await statistics.query(filters, manualDecisionScenarios(), queryInstances(context))); }
     catch (error) { return unavailable(context, error); }
   });
 
   app.get(`${config.basePath}/api/statistics/details`, ensureAuth, async (context) => {
     const q = context.req.query();
-    const filters = parseFilters(q);
+    const filters = parseFilters(context, q);
     if (typeof filters === 'string') return context.json({ error: filters }, 400);
     let request: StatisticsDetailRequest;
     const size = q.size === undefined ? STATISTICS_DETAIL_PAGE : Number(q.size);
@@ -74,10 +80,11 @@ export function registerStatisticsRoutes(options: {
     else if (q.kind === 'machines') {
       let machines: unknown;
       try { machines = JSON.parse(q.machines || '[]'); } catch { machines = null; }
-      if (!Array.isArray(machines) || !machines.length || machines.length > 25 || !machines.every(isMachineKey)) return context.json({ error: 'Invalid machines' }, 400);
+      const visible = instanceAccess.allowed(context).map((i) => i.id);
+      if (!Array.isArray(machines) || !machines.length || machines.length > 25 || !machines.every((machine) => isMachineKey(machine, visible))) return context.json({ error: 'Invalid machines' }, 400);
       request = { kind: 'machines', machines: machines as string[] };
     } else return context.json({ error: 'Invalid detail kind' }, 400);
-    try { return context.json(await statistics.details(filters, request, manualDecisionScenarios())); }
+    try { return context.json(await statistics.details(filters, request, manualDecisionScenarios(), queryInstances(context))); }
     catch (error) { return unavailable(context, error); }
   });
 

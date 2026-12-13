@@ -20,6 +20,7 @@ import {
   type NormalizedDecisionRow,
 } from './normalized-record';
 import { normalizeIsoTimestamp, normalizeTimestampJson } from './utils/date-time';
+import { LEGACY_LAPI_OUTAGE_INCIDENT_KEY, lapiOutageIncidentKey } from './notifications/incident-keys';
 
 type SqliteStatement = {
   run: (...params: any[]) => { changes: number; lastInsertRowid?: number | bigint };
@@ -277,6 +278,8 @@ export function getSqliteMaintenanceWarning(storage: SqliteStorageStats): string
 type RowWithRawData = { raw_data: string; created_at?: string; stop_at?: string; alert_id?: string | number | null };
 export type AlertDataRow = NormalizedAlertRow;
 export type DecisionDataRow = NormalizedDecisionRow;
+/** A decision row that also carries the internal ID of its alert (`alert_id` is the upstream one). */
+export type DecisionWithInternalAlertRow = DecisionDataRow & { internal_alert_id?: string | number | null };
 /** Where the next page of a full export starts: the last row read. */
 export type ExportCursorRow = { created_at: string; internal_id: string | number };
 export type ExportBatchOptions = {
@@ -391,7 +394,7 @@ export interface AuthUserRow {
   totp_secret: string | null;
   totp_enabled: number;
   totp_last_step: number | null;
-  role: 'admin' | 'read-only';
+  role: 'admin' | 'operator' | 'read-only';
   auth_provider: 'password' | 'oidc';
   oidc_issuer: string | null;
   oidc_subject: string | null;
@@ -404,13 +407,15 @@ export interface AuthUserRow {
   oidc_linked_at: string | null;
   oidc_link_method: OidcLinkMethod | null;
   oidc_username: string | null;
-  oidc_role: 'admin' | 'read-only' | null;
+  oidc_role: 'admin' | 'operator' | 'read-only' | null;
   oidc_session_version: number;
   // Keeps automatic linking by username away from this account.
   oidc_auto_link_blocked: number;
   // The most recent completed sign-in, and the method it used. Session refreshes do not count.
   last_login_at: string | null;
   last_login_method: AuthUserLoginMethod | null;
+  // JSON array of the CrowdSec instance IDs a non-admin account may see; NULL means every instance.
+  instance_scope_json: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -426,7 +431,7 @@ export interface OidcUserUpsertParams {
   username: string;
   /** Set only when the provider sent the claim; `username` can also come from a fallback. */
   preferredUsername?: string;
-  role: 'admin' | 'read-only';
+  role: 'admin' | 'operator' | 'read-only';
   issuer: string;
   subject: string;
 }
@@ -771,7 +776,7 @@ export class CrowdsecDatabase {
       ORDER BY stop_at DESC
     `);
     this.getActiveDecisionsStatement = this.db.query(`
-      SELECT ${DECISION_RECORD_COLUMNS} FROM decisions
+      SELECT ${DECISION_RECORD_COLUMNS}, alert_id AS internal_alert_id FROM decisions
       WHERE stop_at > $now
       ORDER BY stop_at DESC
     `);
@@ -789,7 +794,7 @@ export class CrowdsecDatabase {
     `);
 
     this.getDecisionsSinceStatement = this.db.query(`
-      SELECT ${DECISION_RECORD_COLUMNS} FROM decisions
+      SELECT ${DECISION_RECORD_COLUMNS}, alert_id AS internal_alert_id FROM decisions
       WHERE created_at >= $since OR stop_at > $now
       ORDER BY stop_at DESC
     `);
@@ -811,8 +816,8 @@ export class CrowdsecDatabase {
     this.setSettingStatement = this.stateQuery('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
     this.countAuthUsersStatement = this.stateQuery('SELECT COUNT(*) as count FROM auth_users');
     this.createAuthUserStatement = this.stateQuery(`
-      INSERT INTO auth_users (username, password_hash, role, auth_provider, password_change_required, oidc_auto_link_blocked, created_at, updated_at)
-      VALUES ($username, $password_hash, $role, $auth_provider, $password_change_required, $oidc_auto_link_blocked, $created_at, $updated_at)
+      INSERT INTO auth_users (username, password_hash, role, auth_provider, password_change_required, oidc_auto_link_blocked, instance_scope_json, created_at, updated_at)
+      VALUES ($username, $password_hash, $role, $auth_provider, $password_change_required, $oidc_auto_link_blocked, $instance_scope_json, $created_at, $updated_at)
     `);
     this.getAuthUserByIdStatement = this.stateQuery('SELECT * FROM auth_users WHERE id = $id');
     this.getAuthUserByUsernameStatement = this.stateQuery('SELECT * FROM auth_users WHERE username = $username');
@@ -1328,10 +1333,17 @@ export class CrowdsecDatabase {
     }
   }
 
+  /**
+   * Whether a queued deletion holds an instance's alert. Keys without an instance hold none: startup
+   * gives them the instance they were queued for, or one that matches no instance when it is unknown.
+   */
+  private isAlertDeletionTombstoned(instanceId: string, upstreamAlertId: string | number): boolean {
+    return this.alertDeletionTombstones.has(`${instanceId}\u0000${upstreamAlertId}`);
+  }
+
   insertAlert(params: AlertInsertParams): boolean {
     const instanceId = params.$instance_id || 'default';
-    const tombstoneId = `${instanceId}\u0000${params.$id}`;
-    if (this.alertDeletionTombstones.has(tombstoneId) || (instanceId === 'default' && this.alertDeletionTombstones.has(String(params.$id)))) return false;
+    if (this.isAlertDeletionTombstoned(instanceId, params.$id)) return false;
     const rawData = params.$raw_data || '{}';
     const alert = params.$record || parseAlertPayload(rawData);
     const source = alert?.source || null;
@@ -1395,7 +1407,12 @@ export class CrowdsecDatabase {
   }
 
   getAlertsSince(since: string): RowWithRawData[] {
-    return alertRowsToLegacyPayloads(this.getAlertsStatement.all({ $since: since }) as AlertDataRow[]);
+    return alertRowsToLegacyPayloads(this.getAlertRowsSince(since));
+  }
+
+  /** The alerts since a time as stored rows, which keep the internal ID that tells instances apart. */
+  getAlertRowsSince(since: string): AlertDataRow[] {
+    return this.getAlertsStatement.all({ $since: since }) as AlertDataRow[];
   }
 
   getAlertsBetween(start: string, end: string): RowWithRawData[] {
@@ -1416,8 +1433,7 @@ export class CrowdsecDatabase {
   }
 
   updateAlertRawData(id: string | number, _rawData?: string, instanceId?: string): boolean {
-    const tombstoneId = instanceId ? `${instanceId}\u0000${id}` : String(id);
-    if (this.alertDeletionTombstones.has(tombstoneId)) return false;
+    if (instanceId ? this.isAlertDeletionTombstoned(instanceId, id) : this.alertDeletionTombstones.has(String(id))) return false;
     const internalId = instanceId ? this.getAlertInternalId(instanceId, id) : id;
     if (internalId === null) return false;
     return this.updateAlertRawDataStatement.run({
@@ -1491,8 +1507,7 @@ export class CrowdsecDatabase {
 
   insertDecision(params: DecisionInsertParams): boolean {
     const instanceId = params.$instance_id || 'default';
-    const tombstoneId = `${instanceId}\u0000${params.$alert_id}`;
-    if (this.alertDeletionTombstones.has(tombstoneId) || (instanceId === 'default' && this.alertDeletionTombstones.has(String(params.$alert_id)))) return false;
+    if (this.isAlertDeletionTombstoned(instanceId, params.$alert_id)) return false;
     const rawData = params.$raw_data || '{}';
     const decision = params.$record || parseDecisionPayload(rawData);
     const fallback = {
@@ -1600,8 +1615,9 @@ export class CrowdsecDatabase {
     return this.getAllDecisionsStatement.all() as DecisionDataRow[];
   }
 
-  getActiveDecisions(now: string): DecisionDataRow[] {
-    return this.getActiveDecisionsStatement.all({ $now: now }) as DecisionDataRow[];
+  /** Active decisions; `internal_alert_id` is the internal ID of their alert, unlike the upstream `alert_id`. */
+  getActiveDecisions(now: string): DecisionWithInternalAlertRow[] {
+    return this.getActiveDecisionsStatement.all({ $now: now }) as DecisionWithInternalAlertRow[];
   }
 
   deleteActiveAlertsMissing(keepIds: Array<string | number>, now: string, since: string): { alerts: number; decisions: number } {
@@ -1619,8 +1635,8 @@ export class CrowdsecDatabase {
     return { alerts, decisions };
   }
 
-  getDecisionsSince(since: string, now: string): DecisionDataRow[] {
-    return this.getDecisionsSinceStatement.all({ $since: since, $now: now }) as DecisionDataRow[];
+  getDecisionsSince(since: string, now: string): DecisionWithInternalAlertRow[] {
+    return this.getDecisionsSinceStatement.all({ $since: since, $now: now }) as DecisionWithInternalAlertRow[];
   }
 
   deleteOldDecisions(cutoff: string, limit?: number): number {
@@ -1818,20 +1834,24 @@ export class CrowdsecDatabase {
       .map((row) => String(row.id));
   }
 
-  getDecisionDataByAlertIds(alertIds: Array<string | number>): Map<string, DecisionDataRow[]> {
+  /**
+   * The decisions of alerts, keyed by the alerts' internal IDs. Upstream alert IDs repeat across
+   * instances, so only internal IDs tell which instance's alert a decision belongs to.
+   */
+  getDecisionDataByAlertInternalIds(alertInternalIds: Array<string | number>): Map<string, DecisionDataRow[]> {
     const result = new Map<string, DecisionDataRow[]>();
-    const uniqueIds = Array.from(new Set(alertIds.map(String)));
+    const uniqueIds = Array.from(new Set(alertInternalIds.map(String)));
     for (let offset = 0; offset < uniqueIds.length; offset += 900) {
       const chunk = uniqueIds.slice(offset, offset + 900);
       const placeholders = chunk.map(() => '?').join(',');
       const rows = this.db.prepare(`
-        SELECT ${DECISION_RECORD_COLUMNS}
+        SELECT ${DECISION_RECORD_COLUMNS}, alert_id AS internal_alert_id
         FROM decisions
         WHERE alert_id IN (${placeholders})
         ORDER BY created_at DESC, id DESC
-      `).all(...chunk) as DecisionDataRow[];
+      `).all(...chunk) as DecisionWithInternalAlertRow[];
       for (const row of rows) {
-        const key = String(row.alert_id);
+        const key = String(row.internal_alert_id);
         const items = result.get(key);
         if (items) items.push(row);
         else result.set(key, [row]);
@@ -1959,6 +1979,31 @@ export class CrowdsecDatabase {
     `).run(String(alertId), JSON.stringify(Array.from(new Set(decisionIds.map(String)))), requestedAt);
     this.db.prepare('INSERT OR IGNORE INTO alert_deletion_tombstones (alert_id) VALUES (?)').run(String(alertId));
     this.alertDeletionTombstones.add(String(alertId));
+  }
+
+  /**
+   * Gives queue keys without an instance, written by versions before deletions were keyed by
+   * instance, the instance they were queued for: `ownerId`, the primary instance then. With no
+   * `ownerId` the instance is unknown: such deletions are stopped without being sent to any LAPI,
+   * and their tombstones hide no instance's alerts. Where both forms exist for one alert, the
+   * qualified row is kept.
+   */
+  assignLegacyAlertDeletions(ownerId: string | null, now: string): { assigned: number; abandoned: number } {
+    const result = assignLegacyAlertDeletionKeys(this.db, ownerId, now);
+    const legacyTombstones = (this.db.prepare('SELECT alert_id FROM alert_deletion_tombstones').all() as Array<{ alert_id: string }>)
+      .filter((row) => isLegacyAlertDeletionKey(row.alert_id));
+    if (legacyTombstones.length > 0) {
+      this.db.transaction(() => {
+        const qualify = this.db.prepare('INSERT OR IGNORE INTO alert_deletion_tombstones (alert_id) VALUES (?)');
+        const remove = this.db.prepare('DELETE FROM alert_deletion_tombstones WHERE alert_id = ?');
+        for (const { alert_id: legacyId } of legacyTombstones) {
+          qualify.run(`${ownerId ?? ''}\u0000${legacyId}`);
+          remove.run(legacyId);
+        }
+      })();
+    }
+    if (result.assigned + result.abandoned > 0 || legacyTombstones.length > 0) this.refreshAlertDeletionTombstones();
+    return result;
   }
 
   // The deletion queue lives in state.db; the sync worker only sees cache.db, so the
@@ -2323,10 +2368,12 @@ export class CrowdsecDatabase {
   createAuthUser(params: {
     username: string;
     passwordHash: string | null;
-    role: 'admin' | 'read-only';
+    role: 'admin' | 'operator' | 'read-only';
     authProvider: 'password' | 'oidc';
     passwordChangeRequired?: boolean;
     oidcAutoLinkBlocked?: boolean;
+    /** Instance IDs the account may see; omitted or null gives it every instance. */
+    instanceScope?: string[] | null;
   }): number {
     const now = new Date().toISOString();
     const result = this.createAuthUserStatement.run({
@@ -2336,6 +2383,7 @@ export class CrowdsecDatabase {
       $auth_provider: params.authProvider,
       $password_change_required: params.passwordChangeRequired ? 1 : 0,
       $oidc_auto_link_blocked: params.oidcAutoLinkBlocked ? 1 : 0,
+      $instance_scope_json: params.instanceScope ? JSON.stringify(params.instanceScope) : null,
       $created_at: now,
       $updated_at: now,
     }) as { lastInsertRowid?: number | bigint };
@@ -2380,9 +2428,15 @@ export class CrowdsecDatabase {
     `).get(excludingId ?? -1) as CountRow).count;
   }
 
-  updateAuthUserRole(id: number, role: 'admin' | 'read-only'): boolean {
+  updateAuthUserRole(id: number, role: 'admin' | 'operator' | 'read-only'): boolean {
     return this.db.prepare('UPDATE auth_users SET role = ?, updated_at = ? WHERE id = ?')
       .run(role, new Date().toISOString(), id).changes > 0;
+  }
+
+  /** Limits a non-admin account to the given instance IDs; null gives it every instance. */
+  updateAuthUserInstanceScope(id: number, instanceIds: string[] | null): boolean {
+    return this.db.prepare('UPDATE auth_users SET instance_scope_json = ?, updated_at = ? WHERE id = ?')
+      .run(instanceIds === null ? null : JSON.stringify(instanceIds), new Date().toISOString(), id).changes > 0;
   }
 
   /** Notes a completed sign-in. It is not a change to the account, so `updated_at` stays as it is. */
@@ -2817,6 +2871,58 @@ export class CrowdsecDatabase {
     return (this.listNotificationIdsStatement.all() as Array<{ id: string }>).map((row) => String(row.id));
   }
 
+  /**
+   * Notifications a user limited to some instances may see: those about one of them, or about
+   * several that all belong to them. Notifications without an instance, such as update notices,
+   * are left out.
+   */
+  private notificationScopeCondition(instanceIds: string[]): { sql: string; params: string[] } {
+    if (instanceIds.length === 0) return { sql: '0 = 1', params: [] };
+    const placeholders = instanceIds.map(() => '?').join(',');
+    return {
+      sql: `(json_extract(metadata_json, '$.instance_id') IN (${placeholders})
+        OR (json_type(metadata_json, '$.instance_ids') = 'array'
+          AND json_array_length(metadata_json, '$.instance_ids') > 0
+          AND NOT EXISTS (
+            SELECT 1 FROM json_each(metadata_json, '$.instance_ids') AS scoped
+            WHERE scoped.value NOT IN (${placeholders})
+          )))`,
+      params: [...instanceIds, ...instanceIds],
+    };
+  }
+
+  listScopedNotificationsPage(page: number, pageSize: number, instanceIds: string[]): JsonRow[] {
+    const safePage = Math.max(1, page);
+    const safePageSize = Math.max(1, pageSize);
+    const scope = this.notificationScopeCondition(instanceIds);
+    return this.stateQuery(`
+      SELECT id, created_at, updated_at, rule_id, rule_name, rule_type, severity, title, message, read_at, metadata_json, deliveries_json, dedupe_key
+      FROM notifications
+      WHERE ${scope.sql}
+      ORDER BY created_at DESC
+      LIMIT ? OFFSET ?
+    `).all(...scope.params, safePageSize, (safePage - 1) * safePageSize) as JsonRow[];
+  }
+
+  countScopedNotifications(instanceIds: string[], unreadOnly = false): number {
+    const scope = this.notificationScopeCondition(instanceIds);
+    return (this.stateQuery(`
+      SELECT COUNT(*) AS count FROM notifications WHERE ${scope.sql}${unreadOnly ? ' AND read_at IS NULL' : ''}
+    `).get(...scope.params) as CountRow).count;
+  }
+
+  /** IDs of the notifications a limited user may see, newest first; with `ids`, only those among them. */
+  listScopedNotificationIds(instanceIds: string[], ids?: string[]): string[] {
+    const scope = this.notificationScopeCondition(instanceIds);
+    if (ids?.length === 0) return [];
+    const visible = (this.stateQuery(`
+      SELECT id FROM notifications WHERE ${scope.sql} ORDER BY created_at DESC
+    `).all(...scope.params) as Array<{ id: string }>).map((row) => String(row.id));
+    if (!ids) return visible;
+    const requested = new Set(ids);
+    return visible.filter((id) => requested.has(id));
+  }
+
   insertNotification(params: {
     $id: string;
     $created_at: string;
@@ -2859,6 +2965,12 @@ export class CrowdsecDatabase {
       $last_seen_at: normalizeIsoTimestamp(params.$last_seen_at),
       $resolved_at: params.$resolved_at === null ? null : normalizeIsoTimestamp(params.$resolved_at),
     });
+  }
+
+  /** See `renameActiveIncidents`. */
+  renameActiveNotificationIncidents(fromKey: string, toKey: string): number {
+    if (!this.statePath) throw new Error('The state database is not attached to this connection');
+    return renameActiveIncidents(this.db, fromKey, toKey);
   }
 
   resolveNotificationIncident(ruleId: string, incidentKey: string, resolvedAt: string): boolean {
@@ -3406,6 +3518,7 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
       oidc_auto_link_blocked INTEGER NOT NULL DEFAULT 0,
       last_login_at TEXT,
       last_login_method TEXT,
+      instance_scope_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -3555,7 +3668,7 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
       db.exec(`ALTER TABLE ${schema}.auth_users ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
     }
   }
-  for (const column of ['oidc_linked_at', 'oidc_link_method', 'oidc_username', 'oidc_role', 'last_login_at', 'last_login_method']) {
+  for (const column of ['oidc_linked_at', 'oidc_link_method', 'oidc_username', 'oidc_role', 'last_login_at', 'last_login_method', 'instance_scope_json']) {
     if (!authUserColumns.includes(column)) {
       db.exec(`ALTER TABLE ${schema}.auth_users ADD COLUMN ${column} TEXT`);
     }
@@ -3576,6 +3689,63 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
 // behind because the next sync rebuilds them.
 // state.db is written under a temporary name and renamed when complete, so an interrupted
 // migration starts over on the next startup.
+function isLegacyAlertDeletionKey(alertId: string): boolean {
+  return !alertId.includes('\u0000');
+}
+
+const UNKNOWN_DELETION_INSTANCE_ERROR = 'Queued by an earlier version for an instance that can no longer be determined; not deleted';
+
+/**
+ * Re-keys the deletion queue rows that name no instance to `ownerId`'s, or with no owner to an empty
+ * instance that matches none, stopping those still pending. See `assignLegacyAlertDeletions`.
+ */
+function assignLegacyAlertDeletionKeys(db: Database, ownerId: string | null, now: string): { assigned: number; abandoned: number } {
+  const legacyRows = (db.prepare('SELECT alert_id, completed_at FROM pending_alert_deletions').all() as Array<{ alert_id: string; completed_at: string | null }>)
+    .filter((row) => isLegacyAlertDeletionKey(row.alert_id));
+  if (legacyRows.length === 0) return { assigned: 0, abandoned: 0 };
+  let abandoned = 0;
+  db.transaction(() => {
+    const qualify = db.prepare('UPDATE OR IGNORE pending_alert_deletions SET alert_id = ? WHERE alert_id = ?');
+    const remove = db.prepare('DELETE FROM pending_alert_deletions WHERE alert_id = ?');
+    const stop = db.prepare(`
+      UPDATE pending_alert_deletions
+      SET completed_at = ?, last_attempt_at = ?, last_error = ?
+      WHERE alert_id = ? AND completed_at IS NULL
+    `);
+    for (const { alert_id: legacyId, completed_at: completedAt } of legacyRows) {
+      const key = `${ownerId ?? ''}\u0000${legacyId}`;
+      qualify.run(key, legacyId);
+      remove.run(legacyId);
+      if (ownerId === null && completedAt === null) {
+        abandoned += stop.run(now, now, UNKNOWN_DELETION_INSTANCE_ERROR, key).changes;
+      }
+    }
+  })();
+  return { assigned: ownerId === null ? 0 : legacyRows.length, abandoned };
+}
+
+/**
+ * Renames the unresolved notification incidents kept under `fromKey`, in every rule. A resolved
+ * incident under `toKey` is history and gives way; where a rule already has an unresolved one under
+ * `toKey`, that one is kept and the old one is left to be resolved.
+ */
+function renameActiveIncidents(db: Database, fromKey: string, toKey: string): number {
+  let renamed = 0;
+  db.transaction(() => {
+    db.prepare(`
+      DELETE FROM notification_incidents
+      WHERE incident_key = ? AND resolved_at IS NOT NULL
+        AND rule_id IN (SELECT rule_id FROM notification_incidents WHERE incident_key = ? AND resolved_at IS NULL)
+    `).run(toKey, fromKey);
+    renamed = db.prepare(`
+      UPDATE OR IGNORE notification_incidents
+      SET incident_key = ?
+      WHERE incident_key = ? AND resolved_at IS NULL
+    `).run(toKey, fromKey).changes;
+  })();
+  return renamed;
+}
+
 function migrateLegacyDatabase(legacyPath: string, statePath: string): void {
   const tempPath = `${statePath}.tmp`;
   removeDatabaseFiles(tempPath);
@@ -3623,6 +3793,7 @@ const LEGACY_TIMESTAMP_COLUMNS = new Set(['created_at', 'updated_at', 'read_at',
 const LEGACY_TIMESTAMP_JSON_COLUMNS = new Set(['metadata_json', 'deliveries_json']);
 
 function importLegacyState(legacy: Database, target: Database): void {
+  let legacyPrimaryId: string | null = null;
   for (const table of LEGACY_STATE_TABLES) {
     const legacyColumns = tableColumns(legacy, table);
     if (legacyColumns.length === 0) continue;
@@ -3644,6 +3815,7 @@ function importLegacyState(legacy: Database, target: Database): void {
     for (const row of rows) {
       if (isStateSettingKey(row.key)) insertSetting.run(row.key, row.value);
     }
+    legacyPrimaryId = rows.find((row) => row.key === 'multi_instance_primary_id')?.value || null;
   }
 
   target.exec(`
@@ -3657,6 +3829,13 @@ function importLegacyState(legacy: Database, target: Database): void {
     );
   `);
   seedNotificationIncidentsFromHistoryIfEmpty(target);
+
+  // The primary instance stays behind in crowdsec.db, whose cache part is not kept, so what was kept
+  // without an instance, which is the primary's, is given it here: queued deletions and an ongoing outage.
+  if (legacyPrimaryId) {
+    assignLegacyAlertDeletionKeys(target, legacyPrimaryId, new Date().toISOString());
+    renameActiveIncidents(target, LEGACY_LAPI_OUTAGE_INCIDENT_KEY, lapiOutageIncidentKey(legacyPrimaryId));
+  }
 }
 
 function tableColumns(db: Database, table: string): string[] {

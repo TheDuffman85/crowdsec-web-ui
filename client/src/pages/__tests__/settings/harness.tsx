@@ -99,6 +99,7 @@ const { setLanguagePreferenceMock, tMock, useAuthMock } = vi.hoisted(() => {
     'pages.settings.oidcScope': 'Scopes',
     'pages.settings.oidcGroupsClaim': 'Groups Claim',
     'pages.settings.oidcAdminGroups': 'Admin Groups',
+    'pages.settings.oidcOperatorGroups': 'Operator Groups',
     'pages.settings.oidcReadOnlyGroups': 'Read-only Groups',
     'pages.settings.oidcUnmatchedRole': 'Unmatched OIDC users',
     'pages.settings.oidcUnmatchedRoleDeny': 'Deny sign-in',

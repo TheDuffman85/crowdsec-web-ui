@@ -364,6 +364,7 @@ test('dashboard auth exposes account settings and password changes', async () =>
       oidcGroupsClaim: 'roles',
       oidcScope: 'openid profile email groups offline_access',
       oidcAdminGroups: 'admins, secops, admins',
+      oidcOperatorGroups: 'oncall, oncall',
       oidcReadOnlyGroups: 'viewers',
       oidcUnmatchedRole: 'admin',
     }),
@@ -374,6 +375,7 @@ test('dashboard auth exposes account settings and password changes', async () =>
       oidcGroupsClaim: 'roles',
       oidcScope: 'openid profile email groups offline_access',
       oidcAdminGroups: 'admins,secops',
+      oidcOperatorGroups: 'oncall',
       oidcReadOnlyGroups: 'viewers',
       oidcUnmatchedRole: 'admin',
     },
@@ -900,6 +902,7 @@ test('dashboard auth settings use OIDC environment values as defaults', async ()
       AUTH_OIDC_SCOPE: 'openid profile email roles',
       AUTH_OIDC_GROUPS_CLAIM: 'roles',
       AUTH_OIDC_ADMIN_GROUPS: 'admins,secops',
+      CONFIG_AUTH_OIDC_OPERATOR_GROUPS: '[oncall]',
       AUTH_OIDC_READ_ONLY_GROUPS: 'viewers',
       AUTH_OIDC_UNMATCHED_ROLE: 'read-only',
     },
@@ -923,6 +926,7 @@ test('dashboard auth settings use OIDC environment values as defaults', async ()
     oidcScope: 'openid profile email roles',
     oidcGroupsClaim: 'roles',
     oidcAdminGroups: 'admins,secops',
+    oidcOperatorGroups: 'oncall',
     oidcReadOnlyGroups: 'viewers',
     oidcUnmatchedRole: 'read-only',
   });
@@ -939,6 +943,14 @@ describe('OIDC role mapping', () => {
     expect(resolveOidcRole(baseConfig, ['admins'])).toBe('admin');
     expect(resolveOidcRole(baseConfig, ['viewers'])).toBe('read-only');
     expect(resolveOidcRole(baseConfig, ['admins', 'viewers'])).toBe('admin');
+  });
+
+  test('gives operator-group matches the operator role, below admin and above read-only', () => {
+    const config = { ...baseConfig, oidcOperatorGroups: ['oncall'] };
+    expect(resolveOidcRole(config, ['oncall'])).toBe('operator');
+    expect(resolveOidcRole(config, ['oncall', 'viewers'])).toBe('operator');
+    expect(resolveOidcRole(config, ['oncall', 'admins'])).toBe('admin');
+    expect(resolveOidcRole({ ...baseConfig, oidcUnmatchedRole: 'operator' }, ['auditors'])).toBe('operator');
   });
 
   test('applies the configured unmatched-user policy when no group matches', () => {

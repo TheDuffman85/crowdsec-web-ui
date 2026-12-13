@@ -63,6 +63,7 @@ describe('config helpers', () => {
     expect(parseOidcUnmatchedRole(' DENY ')).toBe('deny');
     expect(parseOidcUnmatchedRole('admin')).toBe('admin');
     expect(parseOidcUnmatchedRole('read-only')).toBe('read-only');
+    expect(parseOidcUnmatchedRole('Operator')).toBe('operator');
     expect(() => parseOidcUnmatchedRole('viewer')).toThrow(/AUTH_OIDC_UNMATCHED_ROLE/);
   });
 
@@ -248,6 +249,7 @@ describe('config helpers', () => {
       oidcScope: 'openid profile email roles',
       oidcGroupsClaim: 'roles',
       oidcAdminGroups: ['admins', 'secops'],
+      oidcOperatorGroups: [],
       oidcReadOnlyGroups: ['viewers'],
       oidcUnmatchedRole: 'read-only',
       oidcEndSession: null,

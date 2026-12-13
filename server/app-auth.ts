@@ -38,7 +38,7 @@ import type { AuditEvent } from './audit-log';
 
 type HonoContext = any;
 type HonoNext = any;
-type Role = 'admin' | 'read-only';
+type Role = 'admin' | 'operator' | 'read-only';
 type AuthMethod = 'password' | 'passkey' | 'oidc';
 type MutableAuthSettingKey =
   | 'disable_password_login'
@@ -48,6 +48,7 @@ type MutableAuthSettingKey =
   | 'oidc_scope'
   | 'oidc_groups_claim'
   | 'oidc_admin_groups'
+  | 'oidc_operator_groups'
   | 'oidc_read_only_groups'
   | 'oidc_unmatched_role'
   | 'oidc_end_session'
@@ -62,6 +63,7 @@ interface EffectiveAuthConfig {
   oidcScope: string;
   oidcGroupsClaim: string;
   oidcAdminGroups: string[];
+  oidcOperatorGroups: string[];
   oidcReadOnlyGroups: string[];
   oidcUnmatchedRole: OidcUnmatchedRole;
   oidcEndSession: boolean;
@@ -72,6 +74,8 @@ interface EffectiveAuthConfig {
 
 export interface OidcRoleConfig {
   oidcAdminGroups: string[];
+  /** Optional so role configs written before the operator role still resolve. */
+  oidcOperatorGroups?: string[];
   oidcReadOnlyGroups: string[];
   oidcUnmatchedRole: OidcUnmatchedRole;
 }
@@ -85,6 +89,11 @@ export interface SessionData {
   passwordChangeRequired?: boolean;
   /** An SSO session on a local account with a linked identity; it cannot touch local credentials. */
   linkedSso?: boolean;
+  /**
+   * The configured instances this session may see, in configuration order. Unset means every
+   * instance; administrators are never limited. An empty list leaves the account without access.
+   */
+  instanceScope?: string[];
 }
 
 /** A link started from a local session, on its way through the identity provider. */
@@ -116,11 +125,32 @@ export interface DashboardAuth {
   ensureAuth: (context: HonoContext, next: HonoNext) => Promise<Response | void>;
   registerRoutes: (app: Hono) => void;
   getSession: (context: HonoContext) => SessionData | null;
-  getPermissions: (context: HonoContext) => {
-    mode: Role;
-    can_manage_enforcement: boolean;
-    can_manage_settings: boolean;
-  };
+  getPermissions: (context: HonoContext) => DashboardPermissions;
+}
+
+/**
+ * Reads a stored instance scope. Only a database NULL means every instance. A stored value that is
+ * not a JSON list of strings is reported as invalid and grants no instance, so a damaged
+ * restriction can never widen an account's access.
+ */
+export function parseStoredInstanceScope(value: string | null | undefined): { scope: string[] | null; invalid?: true } {
+  if (value === null || value === undefined) return { scope: null };
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every((entry) => typeof entry === 'string')) return { scope: parsed };
+  } catch {
+    // Reported below like any other value that is not a list of instance IDs.
+  }
+  return { scope: [], invalid: true };
+}
+
+export interface DashboardPermissions {
+  mode: Role;
+  /** Adds decisions, deletes alerts, and runs bulk deletions and cleanups. */
+  can_manage_enforcement: boolean;
+  /** Deletes one decision at a time; operators can, read-only users cannot. */
+  can_delete_decision: boolean;
+  can_manage_settings: boolean;
 }
 
 const SESSION_COOKIE = 'crowdsec_web_ui_session';
@@ -225,7 +255,7 @@ function isLinkedAccount(user: AuthUserRow | null | undefined): boolean {
 
 /** The access a linked account's SSO sign-ins get; a missing value never grants admin. */
 function normalizeLinkedSsoRole(value: string | null | undefined): Role {
-  return value === 'admin' ? 'admin' : 'read-only';
+  return parseRole(value) ?? 'read-only';
 }
 
 function summarizeOidcLink(user: AuthUserRow): {
@@ -247,7 +277,7 @@ function summarizeOidcLink(user: AuthUserRow): {
 }
 
 function parseRole(value: unknown): Role | null {
-  return value === 'admin' || value === 'read-only' ? value : null;
+  return value === 'admin' || value === 'operator' || value === 'read-only' ? value : null;
 }
 
 function readClaimGroups(claims: Record<string, unknown>, claimName: string): string[] {
@@ -276,7 +306,9 @@ function formatCsvList(value: string | undefined): string {
 
 export function resolveOidcRole(config: OidcRoleConfig, groups: string[]): Role | null {
   const groupSet = new Set(groups);
+  // The most privileged matching group wins.
   if (config.oidcAdminGroups.some((group) => groupSet.has(group))) return 'admin';
+  if ((config.oidcOperatorGroups ?? []).some((group) => groupSet.has(group))) return 'operator';
   if (config.oidcReadOnlyGroups.some((group) => groupSet.has(group))) return 'read-only';
   if (config.oidcUnmatchedRole === 'deny') return null;
   return config.oidcUnmatchedRole;
@@ -516,7 +548,7 @@ function verifySessionToken(
     };
     if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
     if (typeof payload.userId !== 'number' || typeof payload.username !== 'string') return null;
-    const role: Role = payload.role === 'read-only' ? 'read-only' : 'admin';
+    const role: Role = parseRole(payload.role) ?? 'admin';
     const authMethod = payload.authMethod === 'password' || payload.authMethod === 'passkey' || payload.authMethod === 'oidc'
       ? payload.authMethod
       : undefined;
@@ -838,11 +870,14 @@ export function createDashboardAuth(options: {
   database: CrowdsecDatabase;
   basePath: string;
   instanceReadOnly: boolean;
+  /** IDs of the configured CrowdSec instances, in configuration order. */
+  instanceIds?: readonly string[];
   writeDatabase?: DatabaseWrite;
   configEnvironmentOverrides?: readonly ConfigEnvironmentOverride[];
   recordAudit?: (context: HonoContext, event: AuditEvent) => void;
 }): DashboardAuth {
   const { config, database, basePath, instanceReadOnly } = options;
+  const configuredInstanceIds = [...(options.instanceIds ?? [])];
   const enabled = config.enabled ?? !database.isAuthMigrationDefaultDisabled();
   const cookiePath = getCookiePath(basePath);
   const sessionSecret = resolveSessionSecret(database, config.sessionSecret);
@@ -949,6 +984,7 @@ export function createDashboardAuth(options: {
       oidcScope: readOidcSetting('oidcScope', 'oidc_scope')?.trim() || config.oidcScope,
       oidcGroupsClaim: readOidcSetting('oidcGroupsClaim', 'oidc_groups_claim') || config.oidcGroupsClaim || 'groups',
       oidcAdminGroups: parseCsvList(readOidcSetting('oidcAdminGroups', 'oidc_admin_groups') ?? config.oidcAdminGroups.join(',')),
+      oidcOperatorGroups: parseCsvList(readOidcSetting('oidcOperatorGroups', 'oidc_operator_groups') ?? config.oidcOperatorGroups.join(',')),
       oidcReadOnlyGroups: parseCsvList(readOidcSetting('oidcReadOnlyGroups', 'oidc_read_only_groups') ?? config.oidcReadOnlyGroups.join(',')),
       oidcUnmatchedRole: parseOidcUnmatchedRole(readOidcSetting('oidcUnmatchedRole', 'oidc_unmatched_role') ?? config.oidcUnmatchedRole),
       oidcEndSession: (readOidcSetting('oidcEndSession', 'oidc_end_session') ?? String(config.oidcEndSession ?? isOidcEndSessionLegacyDefault())) === 'true',
@@ -1218,14 +1254,52 @@ export function createDashboardAuth(options: {
       ) return null;
     }
     if (session.authMethod === 'passkey' && user.auth_provider === 'oidc' && !user.password_hash) return null;
+    const role = linkedSso ? normalizeLinkedSsoRole(user.oidc_role) : user.role;
+    const instanceScope = resolveInstanceScope(user, role);
     return {
       userId: user.id,
       username: user.username,
-      role: linkedSso ? normalizeLinkedSsoRole(user.oidc_role) : user.role,
+      role,
       authMethod: session.authMethod,
       ...(session.authMethod === 'password' && user.password_change_required ? { passwordChangeRequired: true } : {}),
       ...(linkedSso ? { linkedSso } : {}),
+      ...(instanceScope ? { instanceScope } : {}),
     };
+  }
+
+  // Instances removed from the configuration drop out of a stored scope. A stored scope stays a
+  // limit even when it names every configured instance, so removing an instance from the
+  // configuration, or adding one, never widens what the account may see.
+  function resolveInstanceScope(user: Pick<AuthUserRow, 'id' | 'username' | 'instance_scope_json'>, role: Role): string[] | undefined {
+    if (role === 'admin') return undefined;
+    const { scope, invalid } = parseStoredInstanceScope(user.instance_scope_json);
+    if (invalid) warnInvalidInstanceScope(user);
+    if (!scope) return undefined;
+    return configuredInstanceIds.filter((id) => scope.includes(id));
+  }
+
+  // Sessions are resolved on every request; each damaged value is reported once.
+  const reportedInvalidInstanceScopes = new Set<string>();
+  function warnInvalidInstanceScope(user: Pick<AuthUserRow, 'id' | 'username' | 'instance_scope_json'>): void {
+    const key = `${user.id}\u0000${user.instance_scope_json}`;
+    if (reportedInvalidInstanceScopes.has(key)) return;
+    reportedInvalidInstanceScopes.add(key);
+    console.warn(`User "${user.username}" has an invalid stored instance scope and is denied every CrowdSec instance until an administrator sets its instance access again.`);
+  }
+
+  // Validates an instance scope from the user API: null for every instance, or configured IDs.
+  function parseInstanceScopeInput(value: unknown): { scope: string[] | null } | { error: string } {
+    if (value === null) return { scope: null };
+    if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) {
+      return { error: 'instanceScope must be null or a list of instance IDs' };
+    }
+    const unknown = value.filter((id) => !configuredInstanceIds.includes(id));
+    if (unknown.length > 0) return { error: `Unknown CrowdSec instance: ${unknown.join(', ')}` };
+    const scope = configuredInstanceIds.filter((id) => value.includes(id));
+    if (scope.length === 0) return { error: 'Choose at least one CrowdSec instance' };
+    // A list stays a limit even when it names every configured instance: only null, the
+    // "All instances" choice, gives instances added later and the instance-wide notifications.
+    return { scope };
   }
 
   function refreshSessionIfNeeded(context: HonoContext, session: SessionData): void {
@@ -1239,13 +1313,15 @@ export function createDashboardAuth(options: {
     }
   }
 
-  function getPermissions(context: HonoContext) {
+  function getPermissions(context: HonoContext): DashboardPermissions {
     const session = getSession(context);
-    const readOnly = instanceReadOnly || session?.role === 'read-only';
+    // Read-only mode turns every role into a viewer. A missing session also gets no write access.
+    const mode: Role = instanceReadOnly || !session ? 'read-only' : session.role;
     return {
-      mode: readOnly ? 'read-only' as const : 'admin' as const,
-      can_manage_enforcement: !readOnly,
-      can_manage_settings: !readOnly,
+      mode,
+      can_manage_enforcement: mode === 'admin',
+      can_delete_decision: mode === 'admin' || mode === 'operator',
+      can_manage_settings: mode === 'admin',
     };
   }
 
@@ -1261,6 +1337,9 @@ export function createDashboardAuth(options: {
     }
     if (session.passwordChangeRequired) {
       return context.json({ error: 'Change your password to continue', code: 'PASSWORD_CHANGE_REQUIRED' }, 403);
+    }
+    if (session.instanceScope?.length === 0) {
+      return context.json({ error: 'No CrowdSec instance is assigned to this account', code: 'NO_INSTANCE_ACCESS' }, 403);
     }
 
     context.set('user', session);
@@ -1444,8 +1523,16 @@ export function createDashboardAuth(options: {
       createdAt: user.created_at,
       lastLoginAt: user.last_login_at,
       lastLoginMethod: user.last_login_method,
+      // The instances the account is limited to, or null for every instance. Unused for administrators.
+      instanceScope: storedScopeForDisplay(user.instance_scope_json),
       current: user.id === session.userId,
     };
+  }
+
+  // An invalid stored scope shows as an empty list: the account sees nothing until it is set again.
+  function storedScopeForDisplay(stored: string | null): string[] | null {
+    const { scope } = parseStoredInstanceScope(stored);
+    return scope ? configuredInstanceIds.filter((id) => scope.includes(id)) : null;
   }
 
   function recordUserAudit(context: HonoContext, action: AuditEvent['action'], user: Pick<AuthUserRow, 'id' | 'username'>, details: Record<string, unknown> = {}): void {
@@ -1508,6 +1595,8 @@ export function createDashboardAuth(options: {
       if (!username || !password) return context.json({ error: 'Username and password required' }, 400);
       if (username.length > 128 || password.length > 1024) return context.json({ error: 'Username or password is too long' }, 400);
       if (!role) return context.json({ error: 'Invalid role' }, 400);
+      const instanceScope = body && 'instanceScope' in body ? parseInstanceScopeInput(body.instanceScope) : { scope: null };
+      if ('error' in instanceScope) return context.json({ error: instanceScope.error }, 400);
       const passwordError = validatePassword(password);
       if (passwordError) return context.json({ error: passwordError }, 400);
 
@@ -1522,11 +1611,15 @@ export function createDashboardAuth(options: {
           passwordChangeRequired: body?.requirePasswordChange !== false,
           // Automatic linking only covers accounts that existed before it was turned on.
           oidcAutoLinkBlocked: getEffectiveConfig().oidcAutoLinkUsername,
+          instanceScope: instanceScope.scope,
         });
         return database.getAuthUserById(userId)!;
       });
       if (!user) return context.json({ error: 'A user with this username already exists' }, 409);
-      recordUserAudit(context, 'user.create', user, { target_role: user.role });
+      recordUserAudit(context, 'user.create', user, {
+        target_role: user.role,
+        ...(instanceScope.scope ? { target_instance_scope: instanceScope.scope } : {}),
+      });
       return context.json({ status: 'ok', user: serializeUser(user, session) }, 201);
     });
 
@@ -1538,13 +1631,15 @@ export function createDashboardAuth(options: {
       const role = 'role' in body ? parseRole(body.role) : undefined;
       if (role === null) return context.json({ error: 'Invalid role' }, 400);
       if ('disabled' in body && typeof body.disabled !== 'boolean') return context.json({ error: 'Invalid disabled value' }, 400);
+      const instanceScope = 'instanceScope' in body ? parseInstanceScopeInput(body.instanceScope) : undefined;
+      if (instanceScope && 'error' in instanceScope) return context.json({ error: instanceScope.error }, 400);
       const disabled = typeof body.disabled === 'boolean' ? body.disabled : undefined;
 
       const result = await writeDatabase((): UserMutation => {
         const managed = getManagedUser(Number(context.req.param('id')), session, true);
         if ('error' in managed) return managed;
         const { user } = managed;
-        const losesAdmin = isActiveAdmin(user) && ((role === 'read-only' && user.role === 'admin') || disabled === true);
+        const losesAdmin = isActiveAdmin(user) && ((role !== undefined && role !== 'admin' && user.role === 'admin') || disabled === true);
         if (losesAdmin && isLastActiveAdmin(user)) {
           return { error: 'At least one active administrator is required', status: 400 };
         }
@@ -1554,6 +1649,7 @@ export function createDashboardAuth(options: {
         database.transaction<void>(() => {
           if (role) database.updateAuthUserRole(user.id, role);
           if (disabled !== undefined) database.setAuthUserDisabled(user.id, disabled);
+          if (instanceScope) database.updateAuthUserInstanceScope(user.id, instanceScope.scope);
         })(undefined);
         return { user: database.getAuthUserById(user.id)! };
       });
@@ -1562,6 +1658,7 @@ export function createDashboardAuth(options: {
       recordUserAudit(context, 'user.update', user, {
         ...(role ? { target_role: role } : {}),
         ...(disabled !== undefined ? { disabled } : {}),
+        ...(instanceScope ? { target_instance_scope: instanceScope.scope ?? 'all' } : {}),
       });
       return context.json({ status: 'ok', user: serializeUser(user, session) });
     });
@@ -1666,6 +1763,8 @@ export function createDashboardAuth(options: {
         // An SSO session on a linked account cannot manage the local credentials.
         totpEnabled: isTotpEnabled(user) && !session?.linkedSso,
         passwordChangeRequired: Boolean(session?.passwordChangeRequired),
+        // The account is limited to instances that are no longer configured, so it can open nothing.
+        noInstanceAccess: session?.instanceScope?.length === 0,
         preferences: enabled && session ? getPersonalPreferences(session.userId) : null,
       });
     });
@@ -1801,6 +1900,7 @@ export function createDashboardAuth(options: {
         oidcScope: effectiveConfig.oidcScope,
         oidcGroupsClaim: effectiveConfig.oidcGroupsClaim,
         oidcAdminGroups: effectiveConfig.oidcAdminGroups.join(','),
+        oidcOperatorGroups: effectiveConfig.oidcOperatorGroups.join(','),
         oidcReadOnlyGroups: effectiveConfig.oidcReadOnlyGroups.join(','),
         oidcUnmatchedRole: effectiveConfig.oidcUnmatchedRole,
         oidcEndSession: effectiveConfig.oidcEndSession,
@@ -1841,7 +1941,7 @@ export function createDashboardAuth(options: {
           return context.json({ error: 'OIDC scopes must include openid' }, 400);
         }
       }
-      for (const [field, key] of [['oidcAdminGroups', 'oidc_admin_groups'], ['oidcReadOnlyGroups', 'oidc_read_only_groups']] as const) {
+      for (const [field, key] of [['oidcAdminGroups', 'oidc_admin_groups'], ['oidcOperatorGroups', 'oidc_operator_groups'], ['oidcReadOnlyGroups', 'oidc_read_only_groups']] as const) {
         if (field in body) updates.set(key, typeof body[field] === 'string' ? formatCsvList(body[field]) : '');
       }
       if ('oidcUnmatchedRole' in body) {
@@ -1897,6 +1997,7 @@ export function createDashboardAuth(options: {
           oidcScope: effectiveConfig.oidcScope,
           oidcGroupsClaim: effectiveConfig.oidcGroupsClaim,
           oidcAdminGroups: effectiveConfig.oidcAdminGroups.join(','),
+          oidcOperatorGroups: effectiveConfig.oidcOperatorGroups.join(','),
           oidcReadOnlyGroups: effectiveConfig.oidcReadOnlyGroups.join(','),
           oidcUnmatchedRole: effectiveConfig.oidcUnmatchedRole,
           oidcEndSession: effectiveConfig.oidcEndSession,

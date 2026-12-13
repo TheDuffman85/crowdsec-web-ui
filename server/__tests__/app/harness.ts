@@ -117,7 +117,7 @@ export function sampleImplicitSimulatedAlert(): AlertRecord {
 
 export function createAuthSessionCookie(
   database: CrowdsecDatabase,
-  payload: { userId: number; username: string; role: 'admin' | 'read-only'; authMethod: 'password' | 'passkey' | 'oidc'; sid?: string; oidcLogoutVersion?: number; oidcSessionVersion?: number; sessionVersion?: number },
+  payload: { userId: number; username: string; role: 'admin' | 'operator' | 'read-only'; authMethod: 'password' | 'passkey' | 'oidc'; sid?: string; oidcLogoutVersion?: number; oidcSessionVersion?: number; sessionVersion?: number },
   configuredSecret?: string,
   times: { issuedAt?: number; expiresAt?: number } = {},
 ): string {
@@ -531,7 +531,8 @@ export function createController(options: {
 }
 
 
-export function seedAlert(database: CrowdsecDatabase, alert: AlertRecord): void {
+/** Seeds an alert and its decisions, for the default instance unless `instanceId` names another. */
+export function seedAlert(database: CrowdsecDatabase, alert: AlertRecord, instanceId?: string): void {
   const insert = database.transaction<AlertRecord>((record) => {
     const targetSummary = getAlertTargetSummary(record);
     const targets = getAlertTargets(record);
@@ -544,6 +545,7 @@ export function seedAlert(database: CrowdsecDatabase, alert: AlertRecord): void 
     const alertHistoryAt = resolveAlertHistoryAt(record);
     database.insertAlert({
       $id: record.id,
+      ...(instanceId ? { $instance_id: instanceId } : {}),
       $uuid: record.uuid || String(record.id),
       $created_at: alertHistoryAt,
       $scenario: record.scenario,
@@ -557,6 +559,7 @@ export function seedAlert(database: CrowdsecDatabase, alert: AlertRecord): void 
       const stopAt = decision.stop_at || new Date(Date.now() + 30 * 60 * 1_000).toISOString();
       database.insertDecision({
         $id: String(decision.id),
+        ...(instanceId ? { $instance_id: instanceId } : {}),
         $uuid: String(decision.id),
         $alert_id: record.id,
         $created_at: createdAt,

@@ -36,7 +36,7 @@ A self-hosted web UI for investigating alerts, managing decisions, tracking long
 | Multi-instance | Several CrowdSec LAPIs, per-instance views, and a Combined scope for Dashboard, Statistics, Alerts, Decisions, and Allowlists |
 | Metrics | Optional Prometheus views for LAPI activity, bouncers, AppSec, parsers, latency, parsing time, and whitelists |
 | Notifications | Alert, decision, CVE, availability, and update rules delivered through Apprise, Email, Gotify, MQTT, ntfy, or Webhooks |
-| Security | Initial administrator setup, local user management with admin and read-only roles, password and TOTP login, passkeys, OIDC SSO, linking local accounts to SSO identities, group roles, and instance-wide read-only mode |
+| Security | Initial administrator setup, local user management with admin, operator, and read-only roles, password and TOTP login, passkeys, OIDC SSO, linking local accounts to SSO identities, group roles, and instance-wide read-only mode |
 | Localization | Arabic, Chinese, English, French, German, Hindi, Japanese, Korean, Portuguese, Russian, and Spanish |
 | Experience | Unified search, server-synced saved and recent filters, light, dark, and system themes, and responsive layouts |
 | Export | Download all cached alerts, decisions, or both as one JSON file from Settings, for example to share them for analysis |
@@ -271,8 +271,9 @@ Date patterns require one day, month, and year token in any order: `d`/`dd` (day
 | `auth.oidc.scope` | `openid profile email` | Requested OIDC scopes; must include `openid`. | `CONFIG_AUTH_OIDC_SCOPE` |
 | `auth.oidc.groupsClaim` | `groups` | Claim containing role-mapping groups. | `CONFIG_AUTH_OIDC_GROUPS_CLAIM` |
 | `auth.oidc.adminGroups` | `[]` | Groups granted administrator access. | `CONFIG_AUTH_OIDC_ADMIN_GROUPS` or `CONFIG_AUTH_OIDC_ADMIN_GROUPS_<INDEX>` |
+| `auth.oidc.operatorGroups` | `[]` | Groups granted operator access: read-only access plus deleting single decisions. | `CONFIG_AUTH_OIDC_OPERATOR_GROUPS` or `CONFIG_AUTH_OIDC_OPERATOR_GROUPS_<INDEX>` |
 | `auth.oidc.readOnlyGroups` | `[]` | Groups granted read-only access. | `CONFIG_AUTH_OIDC_READ_ONLY_GROUPS` or `CONFIG_AUTH_OIDC_READ_ONLY_GROUPS_<INDEX>` |
-| `auth.oidc.unmatchedRole` | `deny` | Role for unmatched OIDC users: `deny`, `admin`, or `read-only`. | `CONFIG_AUTH_OIDC_UNMATCHED_ROLE` |
+| `auth.oidc.unmatchedRole` | `deny` | Role for unmatched OIDC users: `deny`, `admin`, `operator`, or `read-only`. | `CONFIG_AUTH_OIDC_UNMATCHED_ROLE` |
 | `auth.oidc.endSession` | `false` (`true` on installations that already used OIDC before it defaulted to off) | Also end the identity provider session when an SSO user logs out (RP-initiated logout). | `CONFIG_AUTH_OIDC_END_SESSION` |
 | `auth.oidc.backchannelLogout` | `false` | Accept back-channel logout notifications, so signing out at the identity provider also ends dashboard sessions. | `CONFIG_AUTH_OIDC_BACKCHANNEL_LOGOUT` |
 | `auth.oidc.autoLogin` | `false` | Redirect the login page straight to the identity provider. Only active while OIDC is configured and password login is disabled. | `CONFIG_AUTH_OIDC_AUTO_LOGIN` |
@@ -565,6 +566,7 @@ instances:
 | Allowlists | Combined scope groups allowlists by name and marks entries missing on some instances |
 | Add decision / clean IP | Runs against every LAPI in Combined scope and reports partial failures; an allowlist match on any target instance requires a bypass |
 | Row deletion | Uses the row's owning instance; numeric upstream IDs are never broadcast |
+| Access | Operators and read-only users can be limited to some instances; see [Instance access](#instance-access) |
 
 ## Authentication
 
@@ -604,20 +606,37 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 ### Personal settings
 
-Every user has a **Settings → Profile** tab with their language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility, plus their own password, TOTP, and passkeys and, while OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). Display preferences follow the account across browsers. With dashboard authentication disabled, the browser stores the font and theme locally. **Profile** remains editable in read-only mode, including when dashboard authentication is disabled. Read-only users only see **Profile**, because they cannot change anything else; **General**, **Authentication** (password login and OIDC), **Users**, **Branding**, and **Export** are shown to administrators.
+Every user has a **Settings → Profile** tab with their language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility, plus their own password, TOTP, and passkeys and, while OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). Display preferences follow the account across browsers. With dashboard authentication disabled, the browser stores the font and theme locally. **Profile** remains editable in read-only mode, including when dashboard authentication is disabled. Read-only users and operators only see **Profile**, because they cannot change anything else; **General**, **Authentication** (password login and OIDC), **Users**, **Branding**, and **Export** are shown to administrators.
 
 ### Users
 
 Administrators manage accounts under **Settings → Users**:
 
-- Create local users with a username, an initial password, and the `admin` or `read-only` role. Read-only users have the same permissions as OIDC users in a read-only group.
+- Create local users with a username, an initial password, and the `admin`, `operator`, or `read-only` role. Each role has the same permissions as OIDC users in the matching group:
+  - `read-only` users can view data and keep their own preferences and saved filters.
+  - `operator` users can also delete single decisions, for example to unblock an IP after a false positive. They cannot add decisions, delete alerts, run bulk deletions or per-IP cleanups, or change settings.
+  - `admin` users have full access.
 - Change a local user's role, or disable and re-enable the account. Disabling ends the user's sessions.
+- With several CrowdSec instances, limit an operator or read-only account to some of them. See [Instance access](#instance-access).
 - Reset a local user's password. By default, the user must choose a new password at the next password sign-in before using anything else; new users start the same way.
 - Reset a local user's TOTP and passkeys, for example after a lost phone. The user's sessions end and both can be set up again.
 - Delete users. OIDC users are listed after their first sign-in; their role comes from the identity provider, so they can only be deleted. A deleted OIDC user is added again on the next sign-in if the identity provider still allows it. An OIDC user the group settings deny is shown as read-only and no longer counts as an administrator until an allowed sign-in restores the role.
 - Remove the SSO link of an account shown as **Local + SSO**. These accounts are managed like local accounts, and the local sign-in stays.
 
 Each user shows the time and method (password, passkey, or SSO) of the last completed sign-in. Sign-ins from before this was recorded are not known, so these accounts show no sign-in until the next one.
+
+#### Instance access
+
+With more than one CrowdSec instance configured, administrators can limit a local operator or read-only account to some instances: open the account's actions menu in **Settings → Users** and choose **Instance access**, or choose the instances when creating the account. New accounts see every instance until you limit them. Only **All instances** removes the limit: an account limited to instances that happen to be all of them today does not get instances added later.
+
+A limited account sees only its instances, everywhere: lists, searches, Quick Filters, counts, the Dashboard and map, Statistics, Metrics, allowlists, notifications, and live updates. In the protected APIs, other instances stay hidden, including their names and IDs; a request that names one gets the same `404` as an unknown instance. The public LAPI readiness check (`/api/health/lapi`, see [Health check](#health-check)) is outside this limit: it lists the ID, name, and connection status of every configured instance to anyone who can reach it. Operators can only delete decisions on their own instances. Notifications about several instances appear only when all of them belong to the account, and notifications without an instance, such as update notices, are not shown. Notification channels and rules are not shown to limited accounts.
+
+- Administrators always see every instance.
+- A change takes effect on the account's next request. An open page receives updates for the instances it had when it loaded until it is reloaded.
+- An account limited only to instances that were later removed from the configuration can sign in, but sees a page asking it to contact an administrator. Its **Instance access** stays available in **Settings → Users**, even with a single instance left.
+- A limit stays a limit when instances are removed: an account whose instances are the only ones left still does not see notification channels, rules, or notifications without an instance.
+- The limit applies to every sign-in of the account, including SSO on a linked account. OIDC users without a local account are not limited yet.
+- Read state of notifications is shared between users. A limited user can only mark the notifications they see as read.
 
 Administrators cannot change, disable, or delete their own account there, and the last active administrator cannot be demoted, disabled, or deleted. While passkeys are the only sign-in method (password login disabled, no OIDC), changes that would leave no enabled administrator with a passkey are rejected. A user with a pending password change cannot register passkeys or set up TOTP until the password is changed. Changes are written to the [audit log](#audit-log).
 
@@ -636,6 +655,7 @@ auth:
     scope: openid profile email
     groupsClaim: groups
     adminGroups: [crowdsec-admins, secops]
+    operatorGroups: [crowdsec-operators]
     readOnlyGroups: [crowdsec-viewers]
     unmatchedRole: deny
     endSession: true
@@ -656,7 +676,7 @@ https://<crowdsec-web-ui-host>/api/auth/oidc/callback
 - The callback must exactly match the public scheme, host, port, and base path. For `basePath: /crowdsec`, use `https://<host>/crowdsec/api/auth/oidc/callback`.
 - Reverse proxies must forward `Host` or `X-Forwarded-Host` and `X-Forwarded-Proto`.
 - Saved Settings override YAML. Scopes must include `openid`; add provider-specific scopes such as `groups` only when required.
-- Admin-group matches have full access; read-only-group matches can view data and keep permitted preferences; unmatched users follow `auth.oidc.unmatchedRole` (`deny` by default).
+- Admin-group matches have full access; operator-group matches can also delete single decisions; read-only-group matches can view data and keep permitted preferences; unmatched users follow `auth.oidc.unmatchedRole` (`deny` by default). A user in several groups gets the role with the most access.
 - Set an unmatched fallback role only when every user who can sign in should receive it.
 - `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
 - Identities use stable issuer and subject claims. Username collisions with local accounts remain separate.

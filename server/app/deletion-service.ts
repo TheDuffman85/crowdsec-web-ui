@@ -201,8 +201,15 @@ function createDeleteResult(overrides: Partial<BulkDeleteResult> = {}): BulkDele
   };
 }
 
+// The ID-based deletions below serve single-instance setups. Their IDs are the configured instance's
+// upstream IDs, so cached rows are resolved within that instance: the cache may still hold rows with
+// the same IDs from an instance that was removed from the configuration.
+function singleInstanceId(): string {
+  return config.instances[0].id;
+}
+
 function getLinkedDecisionIds(alert: CachedAlertRecord): string[] {
-  const cachedIds = getDecisionIdsForAlertIds([alert.id]);
+  const cachedIds = database.getDecisionIdsByAlertId(alert.id, singleInstanceId());
   // Uncached alerts are fetched from LAPI and still carry their decision list.
   try {
     const record = JSON.parse(alert.raw_data) as AlertRecord;
@@ -213,7 +220,7 @@ function getLinkedDecisionIds(alert: CachedAlertRecord): string[] {
 }
 
 async function getAlertForDeletion(id: string): Promise<CachedAlertRecord | null> {
-  const snapshot = database.getAlertDecisionSnapshot(id);
+  const snapshot = database.getAlertDecisionSnapshot(id, singleInstanceId());
   if (!snapshot) {
     try {
       const alert = await lapiClient.getAlertById(id) as AlertRecord;
@@ -251,10 +258,19 @@ function parsePendingDecisionIds(value: string): string[] {
   }
 }
 
-// Legacy queue keys are primary-instance upstream IDs; new keys include the instance.
+// Queue keys are the instance and its upstream ID. Startup gives keys from earlier versions, which
+// name no instance, the one they were queued for; a key that still names none is never processed.
 function getPendingDeletionInstanceId(queueKey: string): string {
   const separator = queueKey.indexOf('\u0000');
-  return separator < 0 ? config.instances[0].id : queueKey.slice(0, separator);
+  return separator < 0 ? '' : queueKey.slice(0, separator);
+}
+
+/** A queue key for logs: the upstream ID, with its instance once more than one is configured. */
+function describePendingDeletionKey(queueKey: string): string {
+  const separator = queueKey.indexOf('\u0000');
+  if (separator < 0) return queueKey;
+  const upstreamId = queueKey.slice(separator + 1);
+  return config.instances.length > 1 ? `${queueKey.slice(0, separator)}:${upstreamId}` : upstreamId;
 }
 
 function clearPendingAlertDeletionTimeout(): void {
@@ -372,16 +388,22 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         const expirationError = `Maximum deletion queue age of ${maxAge} exceeded${row.last_error ? `; last error: ${row.last_error}` : ''}`;
         writes.push(() => database.expireAlertDeletion(row.alert_id, completedAt, expirationError));
         console.error(
-          `[deletion-queue] Stopped retrying alert ${row.alert_id} after ${maxAge}; its tombstone remains active.${row.last_error ? ` Last error: ${row.last_error}` : ''}`,
+          `[deletion-queue] Stopped retrying alert ${describePendingDeletionKey(row.alert_id)} after ${maxAge}; its tombstone remains active.${row.last_error ? ` Last error: ${row.last_error}` : ''}`,
         );
         return;
       }
 
       const separator = row.alert_id.indexOf('\u0000');
+      if (separator < 0) {
+        const stoppedAt = new Date().toISOString();
+        writes.push(() => database.expireAlertDeletion(row.alert_id, stoppedAt, 'Queued without an instance; not deleted'));
+        console.error(`[deletion-queue] Stopped alert deletion ${row.alert_id}: it names no instance.`);
+        return;
+      }
       const instanceId = getPendingDeletionInstanceId(row.alert_id);
-      const upstreamId = separator < 0 ? row.alert_id : row.alert_id.slice(separator + 1);
+      const upstreamId = row.alert_id.slice(separator + 1);
       const instance = config.instances.find((candidate) => candidate.id === instanceId);
-      const client: LapiClient | undefined = lapiClients?.get(instanceId) ?? (separator < 0 ? lapiClient : undefined);
+      const client: LapiClient | undefined = lapiClients?.get(instanceId);
       if (!instance || !client) {
         const attemptedAt = new Date().toISOString();
         writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, `Instance ${instanceId} is not configured`));
@@ -409,7 +431,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
           }
           const attemptedAt = new Date().toISOString();
           writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, typedError.message || 'Decision deletion failed'));
-          console.error(`[deletion-queue] Alert ${row.alert_id} decision deletion failed and remains queued: ${typedError.message}`);
+          console.error(`[deletion-queue] Alert ${describePendingDeletionKey(row.alert_id)} decision deletion failed and remains queued: ${typedError.message}`);
           return;
         }
       }
@@ -423,7 +445,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         const completedAt = new Date().toISOString();
         writes.push(() => database.completeAlertDeletion(row.alert_id, completedAt));
         const decisionCount = parsePendingDecisionIds(row.decision_ids_json).length;
-        console.log(`[deletion-queue] Deleted alert ${row.alert_id} and ${decisionCount} linked decision(s).`);
+        console.log(`[deletion-queue] Deleted alert ${describePendingDeletionKey(row.alert_id)} and ${decisionCount} linked decision(s).`);
       } catch (error) {
         const typedError = error as AnyError;
         if (typedError.response?.status === 401 && await client.login('pending alert deletion')) {
@@ -431,7 +453,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         }
         const attemptedAt = new Date().toISOString();
         writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, typedError.message || 'Alert deletion failed'));
-        console.error(`[deletion-queue] Alert ${row.alert_id} deletion failed and remains queued: ${typedError.message}`);
+        console.error(`[deletion-queue] Alert ${describePendingDeletionKey(row.alert_id)} deletion failed and remains queued: ${typedError.message}`);
       }
     };
 
@@ -492,10 +514,15 @@ async function queueAlertsForDeletion(linkedDecisionIdsByAlert: Map<string, stri
   const requestedAt = new Date().toISOString();
   await syncWorker.runExclusive(() => {
     const queue = database.transaction<Map<string, string[]>>((entries) => {
+      const internalIds: number[] = [];
+      const instanceId = singleInstanceId();
       for (const [alertId, decisionIds] of entries) {
-        database.queueAlertDeletion(alertId, decisionIds, requestedAt);
+        // Keyed with the instance, so that the queue still targets it if the configuration changes.
+        database.queueAlertDeletion(`${instanceId}\u0000${alertId}`, decisionIds, requestedAt);
+        const internalId = database.getAlertInternalId(instanceId, alertId);
+        if (internalId !== null) internalIds.push(internalId);
       }
-      database.deleteCachedAlerts(Array.from(entries.keys()));
+      database.deleteCachedAlerts(internalIds);
     });
     try {
       queue(linkedDecisionIdsByAlert);
@@ -666,20 +693,6 @@ async function deleteAlertsByIds(ids: string[]): Promise<BulkDeleteResult> {
   return result;
 }
 
-function getDecisionIdsForAlertIds(alertIds: string[]): string[] {
-  const ids: string[] = [];
-  const chunkSize = 900;
-  for (let offset = 0; offset < alertIds.length; offset += chunkSize) {
-    const chunk = alertIds.slice(offset, offset + chunkSize);
-    if (chunk.length === 0) continue;
-    const placeholders = chunk.map(() => '?').join(',');
-    const rows = database.db.prepare(`SELECT id FROM decisions WHERE alert_id IN (${placeholders})`).all(...chunk) as Array<{ id: string | number }>;
-    // One imported-blocklist alert can own many thousands of decisions; avoid spreading them into a call.
-    for (const row of rows) ids.push(String(row.id));
-  }
-  return ids;
-}
-
 async function deleteDecisionsByIds(ids: string[]): Promise<BulkDeleteResult> {
   const result = createDeleteResult({ requested_decisions: ids.length });
   const deletedDecisionIds: string[] = [];
@@ -701,7 +714,7 @@ async function deleteDecisionsByIds(ids: string[]): Promise<BulkDeleteResult> {
     await syncWorker.runExclusive(() => {
       const removeDecisions = database.transaction<string[]>((decisionIds) => {
         for (const id of decisionIds) {
-          database.deleteDecision(id);
+          database.deleteDecisionByInstanceId(singleInstanceId(), id);
         }
       });
       removeDecisions(deletedDecisionIds);
@@ -752,15 +765,17 @@ async function expireDecisionsByValueOnInstance(instanceId: string, value: strin
   return expired;
 }
 
+/** Answers a failed LAPI request; a 401 signs `client` in again and replays the request once. */
 async function handleApiError(
   error: AnyError,
   context: HonoContext,
   action: string,
   replayCallback: (() => Promise<Response>) | null,
+  client: LapiClient = lapiClient,
 ): Promise<Response> {
   if (error.response?.status === 401) {
     console.log(`Received 401 during ${action}, attempting re-login...`);
-    const success = await lapiClient.login(`401 recovery: ${action}`);
+    const success = await client.login(`401 recovery: ${action}`);
     if (success && replayCallback) {
       try {
         return await replayCallback();
