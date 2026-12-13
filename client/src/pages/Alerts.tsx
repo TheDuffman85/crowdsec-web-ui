@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type MouseEvent as ReactMouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { fetchAlertsPaginated, fetchAlertSessionsPaginated, fetchAlert, deleteAlert, bulkDeleteAlerts, cleanupByIp, fetchConfig, fetchDecisionsPaginated, checkAllowlist } from "../lib/api";
 import { isSimulatedAlert, isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
@@ -2219,30 +2219,29 @@ export function Alerts() {
         };
 
         const details: CompactRowDetail[] = [];
+        let sessionToggle: ReactNode;
+        let decisionLinks: ReactNode;
         if (groupedSession) {
             const expanded = expandedAlertSessions.has(groupedSession.key);
             const sessionSource = sourceValue ?? alert.id;
-            details.push({
-                id: 'session',
-                content: (
-                    <button
-                        type="button"
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            toggleAlertSession(groupedSession);
-                        }}
-                        aria-expanded={expanded}
-                        aria-label={t(expanded ? 'pages.alerts.collapseSession' : 'pages.alerts.expandSession', { ip: sessionSource })}
-                        className="inline-flex items-center gap-0.5 font-medium text-gray-900 dark:text-gray-100"
-                    >
-                        <ChevronRight size={14} aria-hidden="true" className={`transition-transform ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
-                        {t('pages.alerts.sessionAlertCount', {
-                            count: groupedSession.alert_count,
-                            duration: formatAlertSessionDuration(groupedSession.first_seen, groupedSession.last_seen),
-                        })}
-                    </button>
-                ),
-            });
+            sessionToggle = (
+                <button
+                    type="button"
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        toggleAlertSession(groupedSession);
+                    }}
+                    aria-expanded={expanded}
+                    aria-label={t(expanded ? 'pages.alerts.collapseSession' : 'pages.alerts.expandSession', { ip: sessionSource })}
+                    className="inline-flex items-center gap-0.5 font-medium text-gray-900 dark:text-gray-100"
+                >
+                    <ChevronRight size={14} aria-hidden="true" className={`transition-transform ${expanded ? 'rotate-90' : 'rtl:rotate-180'}`} />
+                    {t('pages.alerts.sessionAlertCount', {
+                        count: groupedSession.alert_count,
+                        duration: formatAlertSessionDuration(groupedSession.first_seen, groupedSession.last_seen),
+                    })}
+                </button>
+            );
         }
         for (const columnId of visibleAlertColumns) {
             const label = t(`tableColumns.${columnId}`);
@@ -2309,7 +2308,9 @@ export function Alerts() {
                 case 'decisions': {
                     const links = groupedSession ? renderSessionDecisionLinks(groupedSession) : renderAlertDecisionLinks(alert);
                     if (links) {
-                        details.push({ id: columnId, srLabel: label, content: <span onClick={(event) => event.stopPropagation()}>{links}</span> });
+                        decisionLinks = (
+                            <div aria-label={label} role="group" onClick={(event) => event.stopPropagation()}>{links}</div>
+                        );
                     }
                     break;
                 }
@@ -2327,6 +2328,8 @@ export function Alerts() {
                 leadEnd={renderSlot(compactAlertSlots.end[0])}
                 sub={renderSlot(compactAlertSlots.start[1])}
                 details={details}
+                footerStart={sessionToggle}
+                actions={decisionLinks}
                 onOpen={groupedSession ? undefined : () => void handleAlertClick(alert)}
                 openLabel={t('pages.alerts.alertDetailsId', { id: alert.id })}
             />

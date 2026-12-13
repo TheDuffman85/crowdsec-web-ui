@@ -1,5 +1,5 @@
 import { PageActions } from "../components/PageActions";
-import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { deleteDecision, bulkDeleteDecisions, cleanupByIp, fetchConfig, fetchDecisionsPaginated } from "../lib/api";
 import { isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
@@ -343,6 +343,21 @@ export function Decisions() {
     }, [visibleDecisionColumns]);
     const compactDecisionHeader = [compactDecisionSlots.start[0], compactDecisionSlots.end[0]]
         .map((columnId) => (columnId ? t(`tableColumns.${columnId}`) : ''));
+    const renderAlertLink = (decision: DecisionListItem) => (
+        <Link
+            to={`/alerts?${new URLSearchParams({
+                id: String(decision.detail.alert_id),
+                instance: decision.instance_id || 'default',
+            }).toString()}`}
+            onClick={(event) => event.stopPropagation()}
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
+            title={t('pages.decisions.viewAlert', { id: decision.detail.alert_id })}
+        >
+            <Shield size={14} className="fill-current" aria-hidden="true" />
+            <span className="text-xs font-semibold">{t('tableColumns.alert')}</span>
+            <ExternalLink size={12} className="ml-0.5" aria-hidden="true" />
+        </Link>
+    );
     const renderCompactDecision = (decision: DecisionListItem, isExpired: boolean, decisionDuration: string) => {
         const country = decision.detail.country && decision.detail.country !== 'Unknown' ? decision.detail.country : undefined;
         const showSource = compactDecisionSlots.start.includes('source');
@@ -369,6 +384,7 @@ export function Decisions() {
         };
 
         const details: CompactRowDetail[] = [];
+        let alertLink: ReactNode;
         for (const columnId of visibleDecisionColumns) {
             const label = t(`tableColumns.${columnId}`);
             switch (columnId) {
@@ -419,25 +435,7 @@ export function Decisions() {
                     if (decision.detail.origin) details.push({ id: columnId, label, content: decision.detail.origin });
                     break;
                 case 'alert':
-                    if (decision.detail.alert_id) {
-                        details.push({
-                            id: columnId,
-                            content: (
-                                <Link
-                                    to={`/alerts?${new URLSearchParams({
-                                        id: String(decision.detail.alert_id),
-                                        instance: decision.instance_id || 'default',
-                                    }).toString()}`}
-                                    className="inline-flex items-center gap-1 text-primary-700 hover:underline dark:text-primary-300"
-                                    title={t('pages.decisions.viewAlert', { id: decision.detail.alert_id })}
-                                >
-                                    <Shield size={12} className="fill-current" aria-hidden="true" />
-                                    {t('tableColumns.alert')}
-                                    <ExternalLink size={10} aria-hidden="true" />
-                                </Link>
-                            ),
-                        });
-                    }
+                    if (decision.detail.alert_id) alertLink = renderAlertLink(decision);
                     break;
                 default:
                     break;
@@ -454,6 +452,7 @@ export function Decisions() {
                 sub={renderSlot(compactDecisionSlots.start[1])}
                 subEnd={renderSlot(compactDecisionSlots.end[1])}
                 details={details}
+                actions={alertLink}
             />
         );
     };
@@ -1708,18 +1707,7 @@ export function Decisions() {
                                                         return (
                                                             <td key={columnId} className="px-6 py-4 whitespace-nowrap text-sm">
                                                                 {decision.detail.alert_id ? (
-                                                                    <Link
-                                                                        to={`/alerts?${new URLSearchParams({
-                                                                            id: String(decision.detail.alert_id),
-                                                                            instance: decision.instance_id || 'default',
-                                                                        }).toString()}`}
-                                                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
-                                                                        title={t('pages.decisions.viewAlert', { id: decision.detail.alert_id })}
-                                                                    >
-                                                                        <Shield size={14} className="fill-current" />
-                                                                        <span className="text-xs font-semibold">{t('tableColumns.alert')}</span>
-                                                                        <ExternalLink size={12} className="ml-0.5" />
-                                                                    </Link>
+                                                                    renderAlertLink(decision)
                                                                 ) : (
                                                                     <span className="text-gray-400">-</span>
                                                                 )}
