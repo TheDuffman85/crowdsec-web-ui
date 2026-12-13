@@ -62,7 +62,8 @@ export function Layout() {
     };
 
     const location = useLocation();
-    
+    const isDashboard = location.pathname === '/';
+
     const getPageTitle = (): string => {
         switch (location.pathname) {
             case '/':
@@ -118,11 +119,13 @@ export function Layout() {
                     <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight sm:text-2xl">
                         {getPageTitle()}
                     </h1>
-                    <div className="ml-auto">
-                        <LapiStatus />
-                    </div>
-                    <div className="flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 max-sm:ml-auto max-sm:not-has-[button]:hidden">
-                        <RefreshControls />
+                    {isDashboard && (
+                        <div className="ml-auto">
+                            <LapiStatus />
+                        </div>
+                    )}
+                    <div className={`flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 max-sm:not-has-[button]:hidden ${isDashboard ? 'max-sm:ml-auto' : 'ml-auto'}`}>
+                        {isDashboard && <RefreshControls />}
                         <div ref={setActions} className="contents" />
                     </div>
                 </header>

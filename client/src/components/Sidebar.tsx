@@ -349,7 +349,9 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 ))}
             </nav>
             <div className="flex flex-col gap-4 p-4">
-                <LastRefresh className="flex flex-wrap justify-between gap-1 text-xs text-gray-300 sm:hidden" />
+                {location.pathname === '/' && (
+                    <LastRefresh className="flex flex-wrap justify-between gap-1 text-xs text-gray-300 sm:hidden" />
+                )}
                 {/* Update Notification */}
                 {updateStatus?.update_available && (
                     <div className="flex items-center gap-2 text-xs text-primary-200">

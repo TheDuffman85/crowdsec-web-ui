@@ -16,7 +16,7 @@ vi.mock('../../contexts/useRefresh', () => ({
   useRefresh: () => ({ lapiConnections: connections }),
 }));
 
-vi.mock('../RefreshControls', () => ({ RefreshControls: () => null }));
+vi.mock('../RefreshControls', () => ({ RefreshControls: () => <p>Refresh controls</p> }));
 
 vi.mock('../BackToTop', () => ({ BackToTop: () => null }));
 
@@ -85,8 +85,27 @@ describe('Layout sidebar state', () => {
     expect(link.closest('header')).toBeInTheDocument();
     await userEvent.click(link);
     expect(screen.getByText('Alert list')).toBeVisible();
-    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
     expect(link).not.toBeInTheDocument();
+  });
+
+  test('shows LAPI status and refresh controls only on the dashboard', async () => {
+    connections = { primary: true };
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<Link to="/alerts">View alerts</Link>} />
+            <Route path="/alerts" element={<p>Alert list</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
+    expect(screen.getByText('Refresh controls').closest('header')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('link', { name: 'View alerts' }));
+    expect(screen.getByText('Alert list')).toBeVisible();
+    expect(screen.queryByText('LAPI')).not.toBeInTheDocument();
+    expect(screen.queryByText('Refresh controls')).not.toBeInTheDocument();
   });
 
   describe('on mobile', () => {
