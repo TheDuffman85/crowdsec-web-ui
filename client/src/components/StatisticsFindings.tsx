@@ -369,13 +369,13 @@ function FindingItem({ finding, context }: { finding: Finding; context: DetailCo
   const Icon = finding.severity === 'warning' ? AlertCircle : Info;
   const detailId = `finding-${finding.key.replace(/[^\w-]/g, '_')}`;
   return (
-    <li className="rounded-lg border border-gray-100 text-sm dark:border-gray-700/60">
+    <li className="text-sm">
       <button
         type="button"
         aria-expanded={finding.detail ? open : undefined}
         aria-controls={finding.detail ? detailId : undefined}
         onClick={() => finding.detail ? setOpen((value) => !value) : finding.action?.onSelect()}
-        className="flex w-full cursor-pointer items-start gap-3 rounded-lg p-3 text-left transition-colors hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-primary-500 dark:hover:bg-gray-700/50"
+        className="flex w-full cursor-pointer items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-primary-500 dark:hover:bg-gray-700/50"
       >
         <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${finding.severity === 'warning' ? 'text-amber-600 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`} aria-hidden="true" />
         <span className="min-w-0 flex-1 break-words text-gray-800 dark:text-gray-200">{finding.text}</span>
@@ -414,15 +414,15 @@ export function StatisticsFindings({ findings, context }: { findings: Finding[];
           {t('pages.statistics.findings')}
         </CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="p-0">
         {shown.length === 0 ? <p className="py-4 text-center text-sm text-gray-500 dark:text-gray-400">{t('pages.statistics.noFindings')}</p> : (
-          <ul id={listId} className="space-y-2">
+          <ul id={listId} className="divide-y divide-gray-100 dark:divide-gray-700">
             {shown.map((finding) => <FindingItem key={finding.key} finding={finding} context={context} />)}
           </ul>
         )}
         {extraCount > 0 && (
           <button type="button" aria-expanded={expanded} aria-controls={listId}
-            className={`${linkClass} mt-2 px-3 text-xs`} onClick={() => setExpanded((value) => !value)}>
+            className={`${linkClass} m-3 px-1 text-xs`} onClick={() => setExpanded((value) => !value)}>
             {expanded ? t('pages.statistics.showFewer') : t('pages.statistics.showMore', { count: extraCount })}
           </button>
         )}

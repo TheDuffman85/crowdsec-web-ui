@@ -1,6 +1,6 @@
 import { chineseI18nValue, flushDecisionSearchDebounce, getVisibleColumnHeaderNames, toPaginatedDecisions } from './harness';
 import { describe, expect, test, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import * as api from '../../../lib/api';
@@ -8,6 +8,65 @@ import { Decisions } from '../../Decisions';
 import { I18nContext } from '../../../lib/i18n';
 
 describe('Decisions page presentation and columns', () => {
+  test('keeps selection and access to row actions when switching phone views', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+    expect(within(row).getByText('ban')).toBeVisible();
+    expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull();
+    await userEvent.click(within(row).getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Compact view' }));
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Delete selected' })).toBeEnabled();
+  });
+
+  test('shows only the selected columns in the compact phone view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.localStorage.setItem('crowdsec-web-ui:table-column-preferences', JSON.stringify({
+      alerts: ['scenario'],
+      decisions: ['source', 'expiration', 'as'],
+    }));
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+    expect(within(row).getByText('Hetzner')).toBeVisible();
+    expect(within(row).queryByText('ban')).toBeNull();
+    expect(within(row).queryByText('ssh-bf')).toBeNull();
+  });
+
+  test('remembers the compact phone view of the decisions page', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    window.localStorage.setItem('crowdsec-web-ui:decisions:compact-table', 'false');
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    await screen.findByText('1.2.3.4');
+    expect(screen.getByRole('button', { name: 'Compact view' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeVisible();
+  });
+
+  test('ignores the compact view outside phones', async () => {
+    window.localStorage.setItem('crowdsec-web-ui:decisions:compact-table', 'true');
+    render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+    await screen.findByText('1.2.3.4');
+    expect(screen.queryByRole('button', { name: 'Compact view' })).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeVisible();
+  });
+
+
   test('pins the actions column', async () => {
     render(
       <MemoryRouter initialEntries={['/decisions']}>
@@ -82,7 +141,8 @@ describe('Decisions page presentation and columns', () => {
 
     await waitFor(() => expect(screen.getByText('5.6.7.8')).toBeInTheDocument());
     expect(screen.queryByText('1.2.3.4')).not.toBeInTheDocument();
-    expect(screen.getAllByText('Simulation').length).toBeGreaterThan(0);
+    expect(within(screen.getByRole('table')).getByText('Simulation')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Clear Simulation' })).toBeVisible();
     expect(screen.queryByText('Mode')).not.toBeInTheDocument();
   });
 

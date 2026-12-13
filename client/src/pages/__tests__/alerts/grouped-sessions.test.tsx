@@ -228,6 +228,30 @@ describe('Alerts page grouped sessions', () => {
     });
   });
 
+  test('shows sessions in the compact phone view', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 40rem)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    vi.mocked(api.fetchAlertSessionsPaginated).mockResolvedValue(sessionsResponse([session()]));
+
+    renderAlerts('/alerts?group=ip');
+
+    const toggle = await screen.findByRole('button', { name: 'Expand session 45.138.12.51' });
+    const row = toggle.closest('tr')!;
+    expect(screen.queryByRole('columnheader', { name: 'Session' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Compact view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(row).getByText('38 alert(s) over <1m')).toBeVisible();
+    expect(within(row).getByText('45.138.12.51')).toBeVisible();
+    expect(within(row).getByText('Active: 3')).toBeVisible();
+    expect(within(row).getByText('Tc Datacenter')).toBeVisible();
+
+    await userEvent.click(toggle);
+
+    expect(screen.getByRole('button', { name: 'Collapse session 45.138.12.51' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
   test('marks decision totals that only cover part of a large session', async () => {
     vi.mocked(api.fetchAlertSessionsPaginated).mockResolvedValue(sessionsResponse([
       session({ alert_count: 5000, decision_summary_partial: true }),
@@ -467,7 +491,7 @@ describe('Alerts page grouped sessions', () => {
     await waitFor(() => expect(screen.queryByText('38 alert(s) over <1m')).not.toBeInTheDocument());
   });
 
-  test('pins the actions column and tightens the cells only while grouped', async () => {
+  test('pins actions in both layouts and top-aligns grouped rows', async () => {
     vi.mocked(api.fetchAlertSessionsPaginated).mockResolvedValue(sessionsResponse([session()]));
     mockExpandedAlerts();
     renderAlerts('/alerts?group=ip');
@@ -475,13 +499,12 @@ describe('Alerts page grouped sessions', () => {
     const row = (await screen.findByText('38 alert(s) over <1m')).closest('tr')!;
     expect(row.lastElementChild).toHaveClass('lg:sticky', 'lg:end-0');
     expect(screen.getByRole('columnheader', { name: 'Actions' })).toHaveClass('lg:sticky', 'lg:end-0');
-    expect(screen.getByRole('table')).toHaveClass('[&_td]:px-3', '[&_td]:align-top');
+    expect(screen.getByRole('table')).toHaveClass('[&_td]:align-top');
 
     await userEvent.click(screen.getByRole('button', { name: 'Grouped by IP' }));
 
     await screen.findByText('1.2.3.4');
     expect(screen.getByRole('columnheader', { name: 'Actions' })).toHaveClass('lg:sticky', 'lg:end-0');
-    expect(screen.getByRole('table')).not.toHaveClass('[&_td]:px-3');
     expect(screen.getByRole('table')).not.toHaveClass('[&_td]:align-top');
   });
 

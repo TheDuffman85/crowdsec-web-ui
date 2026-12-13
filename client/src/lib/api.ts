@@ -1,3 +1,4 @@
+import type { ThemeMode } from './theme';
 import type {
   AddDecisionRequest,
   BulkAddDecisionRequest,
@@ -519,6 +520,17 @@ export async function updateFontPreference(font: string): Promise<{
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ font }),
     }, 'Failed to update font preference');
+}
+
+export async function updateThemePreference(theme: ThemeMode): Promise<{
+    success: boolean;
+    theme: ThemeMode;
+}> {
+    return sendJson('/api/config/theme', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme }),
+    }, 'Failed to update theme preference');
 }
 
 async function sendJson<T>(input: string, init: RequestInit, defaultMsg: string): Promise<T> {

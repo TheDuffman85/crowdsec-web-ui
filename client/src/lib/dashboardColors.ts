@@ -1,6 +1,6 @@
 export const DASHBOARD_COLORS = {
-    liveAlerts: '#dc2626',
-    simulatedAlerts: '#f87171',
-    liveDecisions: '#2563eb',
-    simulatedDecisions: '#60a5fa',
+    liveAlerts: '#ef3038',
+    simulatedAlerts: '#ff8983',
+    liveDecisions: '#3478ed',
+    simulatedDecisions: '#88b8ff',
 } as const;

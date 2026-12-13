@@ -159,6 +159,8 @@ export interface RefreshContextValue {
   refreshSignal: number;
   /** Whether a historical sync is running. The full status is in useSyncStatus(). */
   isSyncing: boolean;
+  manualRefreshEnabled?: boolean;
+  lapiConnections?: Record<string, boolean> | null;
   refreshNow?: (mode: ManualRefreshMode) => Promise<void>;
 }
 

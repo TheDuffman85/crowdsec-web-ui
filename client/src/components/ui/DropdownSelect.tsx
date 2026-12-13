@@ -13,10 +13,11 @@ interface DropdownSelectProps {
   label: string;
   value: string;
   options: DropdownSelectOption[];
+  variant?: 'default' | 'sidebar';
   onChange: (value: string) => void;
 }
 
-export function DropdownSelect({ id, label, value, options, onChange }: DropdownSelectProps) {
+export function DropdownSelect({ id, label, value, options, onChange, variant }: DropdownSelectProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const selectedOption = options.find((option) => option.value === value) || options[0];
@@ -59,7 +60,9 @@ export function DropdownSelect({ id, label, value, options, onChange }: Dropdown
             setOpen(true);
           }
         }}
-        className="flex w-full items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-left text-sm text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100"
+        className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm ${variant === 'sidebar'
+          ? 'border-white/10 bg-gray-800 text-white hover:bg-gray-700'
+          : 'border-gray-200 bg-white text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100'}`}
       >
         {selectedOption?.icon}
         <span className="min-w-0 flex-1 truncate">{selectedOption?.label}</span>

@@ -20,10 +20,11 @@ async function expandDecisionSearch() {
   expect(screen.getByRole('button', { name: 'Search syntax help' })).toBeInTheDocument();
   const collapseButton = screen.getByRole('button', { name: 'Collapse search' });
   expect(collapseButton).toHaveAttribute('aria-expanded', 'true');
-  expect(collapseButton).toHaveClass('sm:border-l-0');
+  const help = screen.getByRole('button', { name: 'Search syntax help' });
+  expect(help).toHaveClass('border-l-0');
   expect(collapseButton.previousElementSibling).toContainElement(input);
-  expect(input.parentElement).toHaveClass('sm:rounded-r-none');
-  expect(screen.getByRole('button', { name: 'Search syntax help' }).compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(input.parentElement).toHaveClass('rounded-r-none');
+  expect(input.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(input.parentElement?.querySelector('.lucide-search')).toBeNull();
   return input;
 }
@@ -43,7 +44,10 @@ describe('Decisions page search and pagination', () => {
     const savedFiltersButton = screen.getByRole('button', { name: 'Saved filters' });
     const columnsButton = screen.getByRole('button', { name: 'Choose decision table columns' });
     expect(columnsButton.parentElement!.firstElementChild).toBe(columnsButton);
-    const rightControls = columnsButton.nextElementSibling!;
+    const visibilityControls = columnsButton.nextElementSibling!;
+    expect(visibilityControls).toContainElement(screen.getByRole('button', { name: 'Show inactive decisions' }));
+    expect(visibilityControls).toContainElement(screen.getByRole('button', { name: 'Show duplicate decisions' }));
+    const rightControls = visibilityControls.nextElementSibling!;
     expect(Array.from(rightControls.children)).toEqual([
       searchButton.parentElement!.parentElement!,
       savedFiltersButton,
@@ -99,6 +103,38 @@ describe('Decisions page search and pagination', () => {
     await userEvent.click(screen.getByRole('button', { name: /status:active AND action:ban/i }));
 
     await waitFor(() => expect(screen.getByPlaceholderText('Filter decisions...')).toHaveValue('status:active AND action:ban'));
+  });
+
+  test('toggles inactive and duplicate rows independently without losing a collapsed query', async () => {
+    const user = userEvent.setup();
+    const requests = vi.mocked(api.fetchDecisionsPaginated);
+    render(<MemoryRouter initialEntries={['/decisions?q=country%3DDE&instance=primary']}><Decisions /></MemoryRouter>);
+    const inactive = await screen.findByRole('button', { name: 'Show inactive decisions' });
+    const duplicates = screen.getByRole('button', { name: 'Show duplicate decisions' });
+    expect(inactive).toHaveAttribute('aria-pressed', 'false');
+    expect(duplicates).toHaveAttribute('aria-pressed', 'false');
+    await user.click(duplicates);
+    await user.click(inactive);
+    await waitFor(() => expect(requests.mock.calls.at(-1)?.[2]).toMatchObject({
+      q: 'country=DE', instance: 'primary', hide_duplicates: 'false', include_expired: 'true',
+    }));
+    expect(inactive).toHaveAttribute('aria-pressed', 'true');
+    expect(duplicates).toHaveAttribute('aria-pressed', 'true');
+    await user.click(duplicates);
+    await waitFor(() => expect(requests.mock.calls.at(-1)?.[2]?.hide_duplicates).toBeUndefined());
+    expect(requests.mock.calls.at(-1)?.[2]?.include_expired).toBe('true');
+    await user.click(inactive);
+    await waitFor(() => expect(requests.mock.calls.at(-1)?.[2]?.include_expired).toBeUndefined());
+    expect(screen.queryByPlaceholderText('Filter decisions...')).toBeNull();
+    expect(requests.mock.calls.at(-1)?.[2]?.q).toBe('country=DE');
+  });
+
+  test('omits the duplicate toggle when an alert link requires all matching decisions', async () => {
+    render(<MemoryRouter initialEntries={['/decisions?alert_id=1']}><Decisions /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: 'Show inactive decisions' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Show duplicate decisions' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear Alert #1' }));
+    expect(await screen.findByRole('button', { name: 'Show duplicate decisions' })).toHaveAttribute('aria-pressed', 'false');
   });
 
   test('keeps the status facet synchronized with expired-decision visibility', async () => {
@@ -187,6 +223,8 @@ describe('Decisions page search and pagination', () => {
     );
 
     expect(await screen.findByRole('button', { name: /^Filters:/ })).toBeDisabled();
+    expect(screen.queryByPlaceholderText('Filter decisions...')).toBeNull();
+    await expandDecisionSearch();
     expect(screen.getByText(/Boolean expression cannot be represented/)).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Filter decisions...')).toBeInTheDocument();
 

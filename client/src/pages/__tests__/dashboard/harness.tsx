@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, vi } from 'vitest';
 
 const {
@@ -27,9 +28,9 @@ vi.mock('../../../contexts/useRefresh', () => ({
 }));
 
 vi.mock('../../../components/DashboardCharts', () => ({
-  ActivityBarChart: (props: unknown) => {
+  ActivityBarChart: (props: { children?: ReactNode }) => {
     chartSpy(props);
-    return <div>Chart</div>;
+    return <>{props.children}<div>Chart</div></>;
   },
 }));
 

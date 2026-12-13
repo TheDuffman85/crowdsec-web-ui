@@ -1,8 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Layout } from '../Layout';
+import { PageActions } from '../PageActions';
 
 vi.mock('../Sidebar', () => ({
   Sidebar: ({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => void }) => (
@@ -10,14 +11,18 @@ vi.mock('../Sidebar', () => ({
   ),
 }));
 
+let connections: Record<string, boolean> = {};
+let manualRefreshEnabled = true;
+const lastUpdated = new Date(2026, 0, 1, 15, 4, 5);
+vi.mock('../../contexts/useRefresh', () => ({
+  useRefresh: () => ({ lapiConnections: connections, manualRefreshEnabled, lastUpdated }),
+}));
+
 vi.mock('../BackToTop', () => ({ BackToTop: () => null }));
 
 vi.mock('../../contexts/useToast', () => ({
   useToast: () => ({ toasts: [], removeToast: vi.fn() }),
-}));
-
-vi.mock('../../lib/theme', () => ({
-  useTheme: () => ['light', vi.fn()],
+  useOptionalToast: () => null,
 }));
 
 function LocationState() {
@@ -38,6 +43,8 @@ function renderLayout(initialEntries: Parameters<typeof MemoryRouter>[0]['initia
 
 describe('Layout sidebar state', () => {
   beforeEach(() => {
+    connections = {};
+    manualRefreshEnabled = true;
     localStorage.clear();
   });
 
@@ -46,9 +53,77 @@ describe('Layout sidebar state', () => {
     localStorage.clear();
   });
 
+  test.each([
+    { primary: true, secondary: true, status: 'All online', count: '2 of 2 online' },
+    { primary: true, secondary: false, status: 'Partial', count: '1 of 2 online' },
+    { primary: false, secondary: false, status: 'Offline', count: '0 of 2 online' },
+  ])('shows aggregate LAPI status $status in the shared header', ({ primary, secondary, status, count }) => {
+    connections = { primary, secondary };
+    renderLayout(['/?instance=all']);
+    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
+    expect(screen.getByText(status)).toBeInTheDocument();
+    expect(screen.getByText(count)).toBeInTheDocument();
+  });
+
+  test('shows only the selected instance LAPI status', () => {
+    connections = { primary: true, secondary: false };
+    renderLayout(['/?instance=secondary']);
+    expect(screen.getByText('Offline')).toBeVisible();
+    expect(screen.queryByText(/of 2 online/)).not.toBeInTheDocument();
+  });
+
+  test('places route actions in the header and clears them on navigation', async () => {
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<PageActions><Link to="/alerts">View alerts</Link></PageActions>} />
+            <Route path="/alerts" element={<p>Alert list</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole('link', { name: 'View alerts' });
+    expect(link.closest('header')).toBeInTheDocument();
+    await userEvent.click(link);
+    expect(screen.getByText('Alert list')).toBeVisible();
+    expect(link).not.toBeInTheDocument();
+  });
+
+  test('shows LAPI status and refresh controls only on the dashboard', async () => {
+    connections = { primary: true };
+    render(
+      <MemoryRouter>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/" element={<Link to="/alerts">View alerts</Link>} />
+            <Route path="/alerts" element={<p>Alert list</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
+    expect(screen.getByText('Last refresh').closest('header')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delta Refresh' }).closest('header')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('link', { name: 'View alerts' }));
+    expect(screen.getByText('Alert list')).toBeVisible();
+    expect(screen.queryByText('LAPI')).not.toBeInTheDocument();
+    expect(screen.queryByText('Last refresh')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delta Refresh' })).not.toBeInTheDocument();
+  });
+
   describe('on mobile', () => {
     beforeEach(() => {
       vi.stubGlobal('innerWidth', 500);
+    });
+
+    test('keeps the refresh time in the dashboard header without manual refresh', () => {
+      manualRefreshEnabled = false;
+      renderLayout();
+
+      const time = lastUpdated.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      expect(screen.getByText(time).closest('header')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Delta Refresh' })).not.toBeInTheDocument();
     });
 
     test('starts closed when no preference is saved', () => {

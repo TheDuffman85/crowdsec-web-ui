@@ -1,21 +1,18 @@
 import {
     useId,
     useLayoutEffect,
-    useRef,
     useState,
     type ReactNode,
     type RefObject,
 } from 'react';
-import { Info, Search } from 'lucide-react';
+import { Info, Search, X } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 
 interface CollapsibleSearchControlsProps {
     inputRef: RefObject<HTMLInputElement | null>;
     onHelp: () => void;
-    compact?: boolean;
-    forceExpanded?: boolean;
-    /** Below `sm`, joins the parent's wrapping flex row and moves the open input to its own line. */
-    stackInputOnMobile?: boolean;
+    query: string;
+    onClear: () => void;
     footer?: ReactNode;
     children: ReactNode;
 }
@@ -23,73 +20,72 @@ interface CollapsibleSearchControlsProps {
 export function CollapsibleSearchControls({
     inputRef,
     onHelp,
-    compact = false,
-    forceExpanded = false,
-    stackInputOnMobile = false,
+    query,
+    onClear,
     footer,
     children,
 }: CollapsibleSearchControlsProps) {
     const { t } = useI18n();
-    const [expanded, setExpanded] = useState(false);
-    const wasForcedExpandedRef = useRef(forceExpanded);
+    const [searchExpanded, setExpanded] = useState(false);
     const inputContainerId = useId();
-    const searchExpanded = forceExpanded || expanded;
+    const hasQuery = Boolean(query.trim());
+    const clearLabel = t('components.quickFilters.clearSection', { field: t('common.search') });
 
     useLayoutEffect(() => {
-        if (expanded) inputRef.current?.focus();
-    }, [expanded, inputRef]);
+        if (searchExpanded) inputRef.current?.focus();
+    }, [searchExpanded, inputRef]);
 
-    useLayoutEffect(() => {
-        if (wasForcedExpandedRef.current && !forceExpanded) {
-            setExpanded(true);
-        }
-        wasForcedExpandedRef.current = forceExpanded;
-    }, [forceExpanded]);
-
-    const toggleLabel = searchExpanded
-        ? t('components.search.collapse')
-        : t('components.search.expand');
-    const controlSize = compact ? 'h-[38px] min-h-[38px] min-w-[38px]' : 'min-h-11 min-w-11';
-
-    const stacked = stackInputOnMobile;
+    const toggleLabel = t(searchExpanded ? 'components.search.collapse' : 'components.search.expand');
+    const controlSize = 'min-h-11 min-w-11';
+    // On phones, join the wrapping toolbar so the field and footer can each take a full row.
     const rootClassName = searchExpanded
-        ? (stacked ? 'contents sm:flex sm:min-w-0 sm:flex-1 sm:flex-col sm:gap-y-2' : 'flex min-w-0 flex-1 flex-col gap-y-2')
-        : (stacked ? 'contents sm:flex sm:min-w-0 sm:shrink-0 sm:items-stretch' : 'flex min-w-0 shrink-0 items-stretch');
-    const toggleShapeClassName = !searchExpanded
-        ? 'rounded-md'
-        : stacked
-            ? 'rounded-md sm:rounded-l-none sm:border-l-0'
-            : 'rounded-r-md border-l-0';
+        ? 'contents sm:flex sm:min-w-0 sm:flex-1 sm:flex-col sm:gap-y-2'
+        : 'contents sm:flex sm:min-w-0 sm:shrink-0 sm:items-stretch';
+    const toggleShapeClassName = searchExpanded ? 'rounded-md sm:ml-2' : 'rounded-md';
 
     return (
         <div className={rootClassName}>
-            <div className={stacked ? 'contents sm:flex sm:min-w-0 sm:items-stretch' : 'flex min-w-0 items-stretch'}>
+            <div className="contents sm:flex sm:min-w-0 sm:items-stretch">
                 {searchExpanded && (
-                    <div className={`flex min-w-0 items-start gap-2 ${stacked ? 'order-last basis-full sm:order-none sm:flex-1' : 'flex-1'}`}>
+                    <div className="order-last flex min-w-0 basis-full items-start sm:order-none sm:flex-1">
+                        <div id={inputContainerId} className="min-w-0 flex-1">
+                            {children}
+                        </div>
+                        {hasQuery && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    onClear();
+                                    inputRef.current?.focus();
+                                }}
+                                className="inline-flex min-h-11 w-9 shrink-0 items-center justify-center border-y border-gray-300 bg-white text-gray-500 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400 dark:hover:text-white"
+                                aria-label={clearLabel}
+                                title={clearLabel}
+                            >
+                                <X size={16} aria-hidden="true" />
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={onHelp}
-                            className={`inline-flex shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white px-3 text-gray-600 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 ${controlSize}`}
+                            className={`inline-flex shrink-0 items-center justify-center rounded-r-md border border-l-0 border-gray-300 bg-white px-3 text-gray-600 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 ${controlSize}`}
                             aria-label={t('components.searchSyntax.help')}
                             title={t('components.searchSyntax.help')}
                         >
                             <Info size={18} aria-hidden="true" />
                         </button>
-                        <div id={inputContainerId} className="min-w-0 flex-1">
-                            {children}
-                        </div>
                     </div>
                 )}
                 <button
                     type="button"
-                    onClick={() => {
-                        if (!forceExpanded) setExpanded((current) => !current);
-                    }}
-                    className={`inline-flex shrink-0 items-center justify-center border border-gray-300 bg-white px-3 text-gray-600 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 ${controlSize} ${toggleShapeClassName}`}
+                    onClick={() => setExpanded(!searchExpanded)}
+                    className={`inline-flex shrink-0 items-center justify-center border px-3 transition-colors ${controlSize} ${toggleShapeClassName} ${hasQuery
+                        ? 'border-primary-300 bg-primary-50 text-primary-700 hover:bg-primary-100 dark:border-primary-700 dark:bg-primary-900/30 dark:text-primary-300 dark:hover:bg-primary-900/40'
+                        : 'border-gray-300 bg-white text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}`}
                     aria-label={toggleLabel}
-                    title={toggleLabel}
+                    aria-description={hasQuery ? query : undefined}
+                    title={!searchExpanded && hasQuery ? query : toggleLabel}
                     aria-expanded={searchExpanded}
-                    aria-disabled={forceExpanded || undefined}
                     aria-controls={inputContainerId}
                 >
                     <Search size={18} aria-hidden="true" />
@@ -97,7 +93,7 @@ export function CollapsibleSearchControls({
             </div>
             {searchExpanded && footer && (
                 <div
-                    className={`min-w-0 ${stacked ? 'order-last w-full sm:order-none sm:ml-13 sm:w-auto' : 'ml-13'}`}
+                    className="order-last w-full min-w-0 sm:order-none sm:w-auto"
                     data-search-controls-footer="true"
                 >
                     {footer}

@@ -191,11 +191,11 @@ describe('Settings branding', () => {
     await waitFor(() => expect(light.getByLabelText('pages.settings.accentColor')).toBeEnabled());
     const saveButton = screen.getByRole('button', { name: 'Save' });
     expect(screen.getByRole('button', { name: 'pages.settings.restoreDefaultColors' })).toBeDisabled();
-    expect(screen.getByTestId('settings-theme-preview-light').style.getPropertyValue('--color-primary-600')).toBe('#0284c7');
+    expect(screen.getByTestId('settings-theme-preview-light').style.getPropertyValue('--color-primary-600')).toBe('#155dfc');
 
     // Partial hex input is kept as typed but only applied once it is a valid color.
     await user.type(light.getByLabelText('pages.settings.accentColor'), '#e1');
-    expect(screen.getByTestId('settings-theme-preview-light').style.getPropertyValue('--color-primary-600')).toBe('#0284c7');
+    expect(screen.getByTestId('settings-theme-preview-light').style.getPropertyValue('--color-primary-600')).toBe('#155dfc');
     expect(light.getByLabelText('pages.settings.accentColor')).toHaveValue('#e1');
     await user.type(light.getByLabelText('pages.settings.accentColor'), '1d48');
     expect(screen.getByTestId('settings-theme-preview-light').style.getPropertyValue('--color-primary-600')).toBe('#e11d48');

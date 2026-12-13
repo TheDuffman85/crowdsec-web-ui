@@ -1,4 +1,7 @@
 import { Outlet, useLocation } from "react-router-dom";
+import { Menu } from "lucide-react";
+import { LapiStatus } from "./LapiStatus";
+import { LastRefresh, RefreshControls } from "./RefreshControls";
 import { Sidebar } from "./Sidebar";
 import { useState, useEffect, useRef } from "react";
 import { Toast } from "./Toast";
@@ -6,13 +9,12 @@ import { BackToTop } from "./BackToTop";
 import { useToast } from "../contexts/useToast";
 import { useI18n } from "../lib/i18n";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
-import { useTheme } from "../lib/theme";
 
 export function Layout() {
     const { t } = useI18n();
     const { toasts, removeToast } = useToast();
     const pageTopRef = useRef<HTMLDivElement | null>(null);
-    const [theme, setTheme] = useTheme();
+    const [actions, setActions] = useState<HTMLDivElement | null>(null);
     const [isMenuOpen, setIsMenuOpen] = useState(() => {
         if (typeof window !== 'undefined') {
             // The saved value is the desktop preference; the mobile drawer always starts closed
@@ -60,7 +62,8 @@ export function Layout() {
     };
 
     const location = useLocation();
-    
+    const isDashboard = location.pathname === '/';
+
     const getPageTitle = (): string => {
         switch (location.pathname) {
             case '/':
@@ -85,7 +88,7 @@ export function Layout() {
     };
 
     return (
-        <div className="flex h-[100dvh] bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 font-sans">
+        <div className="flex h-[100dvh] bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-sans">
             {/* Mobile Sidebar Overlay */}
             <div
                 className={`fixed inset-0 bg-black/50 z-40 lg:hidden transition-opacity duration-300 ease-in-out ${isMenuOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
@@ -97,35 +100,38 @@ export function Layout() {
                 onClose={closeMenu}
                 onToggle={toggleMenu}
                 replaceOnNavigate={menuHistory.isActive}
-                theme={theme}
-                setTheme={setTheme}
             />
 
             <main
                 data-scroll-container
-                className={`flex-1 relative w-full z-0 isolate overflow-auto transition-[padding] duration-300 ease-in-out ${isMenuOpen ? 'lg:pl-[360px] lg:max-2xl:pl-[272px]' : 'lg:pl-16'} ${isMenuOpen ? 'lg:overflow-auto overflow-hidden touch-none lg:touch-auto' : ''}`}
+                className={`flex-1 relative w-full z-0 isolate overflow-auto transition-[padding] duration-300 ease-in-out ${isMenuOpen ? 'lg:pl-60' : 'lg:pl-16'} ${isMenuOpen ? 'lg:overflow-auto overflow-hidden touch-none lg:touch-auto' : ''}`}
             >
                 <div ref={pageTopRef} className="pointer-events-none absolute left-0 top-80 h-px w-px" aria-hidden="true" />
-                <div className="sticky top-0 z-30 bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800">
-                    <div className="px-4 lg:px-8">
-                        <div className="flex items-center gap-4 h-16">
-                            {/* Mobile hamburger button */}
-                            <button
-                                onClick={toggleMenu}
-                                className="lg:hidden p-2 rounded-lg bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 shadow-sm transition-colors border border-gray-200 dark:border-gray-700"
-                                aria-label={t('components.layout.openMenu')}
-                            >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="4" x2="20" y1="12" y2="12" /><line x1="4" x2="20" y1="6" y2="6" /><line x1="4" x2="20" y1="18" y2="18" /></svg>
-                            </button>
-                            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-                                {getPageTitle()}
-                            </h1>
+                <header className={`sticky top-0 z-30 flex min-h-14 items-center gap-x-3 gap-y-2 border-b border-gray-200 bg-white px-4 py-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800 ${isDashboard ? 'max-[380px]:gap-x-1.5 max-[380px]:px-2 md:flex-wrap' : 'flex-wrap'}`}>
+                    <button
+                        onClick={toggleMenu}
+                        className="-ml-2 rounded-lg p-2 hover:bg-gray-100 lg:hidden dark:hover:bg-gray-700"
+                        aria-label={t('components.layout.openMenu')}
+                        aria-expanded={isMenuOpen}
+                    >
+                        <Menu size={20} />
+                    </button>
+                    <h1 className={`min-w-0 text-xl font-semibold tracking-tight sm:text-2xl ${isDashboard ? 'leading-tight max-[380px]:text-lg/5' : 'truncate'}`}>
+                        {getPageTitle()}
+                    </h1>
+                    {isDashboard && (
+                        <div className="ml-auto flex shrink-0 items-center gap-3 max-[380px]:gap-1.5">
+                            <div className="flex flex-col items-center gap-0.5 md:flex-row md:gap-3">
+                                <LapiStatus />
+                                <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />
+                            </div>
+                            <RefreshControls />
                         </div>
-                    </div>
-                </div>
-                
-                <div className="p-4 lg:p-8">
-                    <Outlet />
+                    )}
+                    <div ref={setActions} className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 empty:hidden" />
+                </header>
+                <div className="p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3">
+                    <Outlet context={actions} />
                 </div>
                 <BackToTop visibilityTargetRef={pageTopRef} />
             </main>

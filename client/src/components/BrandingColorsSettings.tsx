@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
 import {
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_NEUTRAL_TONE,
   DEFAULT_BRANDING_THEME,
   MIN_ACCENT_CONTRAST,
   NEUTRAL_TONES,
@@ -195,7 +196,7 @@ export function BrandingColorsSettings({
                   <option value="">
                     {inheritsLight
                       ? t("pages.settings.sameAsLightMode")
-                      : t("pages.settings.defaultNeutralTone", { tone: t("pages.settings.neutralTones.gray") })}
+                      : t("pages.settings.defaultNeutralTone", { tone: t(`pages.settings.neutralTones.${DEFAULT_NEUTRAL_TONE}`) })}
                   </option>
                   {NEUTRAL_TONES.map((tone) => (
                     <option key={tone} value={tone}>{t(`pages.settings.neutralTones.${tone}`)}</option>

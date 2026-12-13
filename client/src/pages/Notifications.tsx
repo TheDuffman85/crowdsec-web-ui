@@ -1,3 +1,4 @@
+import { SummaryGrid, SummaryItem } from '../components/ui/SummaryGrid';
 import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Sortable from 'sortablejs';
@@ -1022,7 +1023,7 @@ export function Notifications() {
   const pendingSingleNotificationId = pendingDeleteAction?.kind === 'single' ? pendingDeleteAction.id : null;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {toast && <ToastBanner toast={toast} onClose={() => setToast(null)} />}
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/40 dark:bg-red-950/40 dark:text-red-300">
@@ -1030,29 +1031,29 @@ export function Notifications() {
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-3 sm:gap-4 lg:gap-6">
-        <SummaryCard icon={<Bell className="h-6 w-6" />} label={t('pages.notifications.unreadNotifications')} value={String(unreadCount)} />
-        <SummaryCard
-          icon={<Send className="h-6 w-6" />}
+      <SummaryGrid compact>
+        <SummaryItem icon={<Bell className="text-gray-500 dark:text-gray-400" />} label={t('pages.notifications.unreadNotifications')} value={String(unreadCount)} />
+        <SummaryItem
+          icon={<Send className="text-gray-500 dark:text-gray-400" />}
           label={t('pages.notifications.destinations')}
           value={String(channels.length)}
-          sublabel={t('pages.notifications.activeCount', { count: channels.filter((channel) => channel.enabled).length })}
+          detail={t('pages.notifications.activeCount', { count: channels.filter((channel) => channel.enabled).length })}
         />
-        <SummaryCard
-          icon={<CheckCheck className="h-6 w-6" />}
+        <SummaryItem
+          icon={<CheckCheck className="text-gray-500 dark:text-gray-400" />}
           label={t('pages.notifications.rules')}
           value={String(rules.length)}
-          sublabel={t('pages.notifications.activeCount', { count: rules.filter((rule) => rule.enabled).length })}
+          detail={t('pages.notifications.activeCount', { count: rules.filter((rule) => rule.enabled).length })}
         />
-      </div>
+      </SummaryGrid>
 
       <Card>
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle>{t('pages.notifications.recentNotifications')}</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 dark:border-gray-700 dark:text-gray-200">
+        <CardContent className="p-0">
+          <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 bg-gray-50 px-4 py-2 dark:border-gray-700 dark:bg-gray-900/40">
+            <label className="mr-auto inline-flex items-center gap-3 py-2 text-sm text-gray-700 dark:text-gray-200">
               <input
                 ref={selectAllNotificationsRef}
                 type="checkbox"
@@ -1079,7 +1080,7 @@ export function Notifications() {
                   type="button"
                   onClick={() => setPendingDeleteAction({ kind: 'selected', ids: selectedNotificationIds })}
                   disabled={selectedNotificationIds.length === 0 || tableBusy}
-                  className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-md border border-red-300 px-3 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:border-gray-300 disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-900/20 dark:disabled:border-gray-600 dark:disabled:text-gray-400 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4" />
                   {t('pages.notifications.deleteSelected')}
@@ -1088,7 +1089,7 @@ export function Notifications() {
                   type="button"
                   onClick={() => setPendingDeleteAction({ kind: 'read' })}
                   disabled={readNotificationCount === 0 || tableBusy}
-                  className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-100 px-3 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-700 dark:bg-gray-700 dark:text-red-300 dark:hover:bg-red-900/20"
+                  className="inline-flex items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-red-300 dark:hover:bg-red-900/20"
                 >
                   <Trash2 className="h-4 w-4" />
                   {t('pages.notifications.deleteAllRead')}
@@ -1096,7 +1097,7 @@ export function Notifications() {
               </>
             )}
             <span
-              className={`ml-auto inline-flex items-center gap-2 text-xs text-gray-500 transition-opacity dark:text-gray-400 ${backgroundLoading ? 'opacity-100' : 'opacity-0'}`}
+              className={`order-first items-center gap-2 text-xs text-gray-500 dark:text-gray-400 ${backgroundLoading ? 'inline-flex' : 'hidden'}`}
               aria-live="polite"
             >
               <span className="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true" />
@@ -1105,14 +1106,14 @@ export function Notifications() {
           </div>
 
           {notifications.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.noNotifications')}</p>
+            <p className="p-5 text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.noNotifications')}</p>
           ) : (
             <div
               ref={notificationScrollRef}
-              className="max-h-[32rem] overflow-y-auto pr-1 [scrollbar-gutter:stable]"
+              className="max-h-[32rem] overflow-y-auto [scrollbar-gutter:stable]"
               aria-busy={tableBusy}
             >
-              <div className="space-y-4">
+              <div className="divide-y divide-gray-200 dark:divide-gray-700">
                 {notifications.map((item, index) => (
                   <NotificationRow
                     key={item.id}
@@ -1132,7 +1133,7 @@ export function Notifications() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-6 xl:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-2">
         <ResourceCard
           title={t('pages.notifications.destinations')}
           actionLabel={t('pages.notifications.addDestination')}
@@ -1142,7 +1143,7 @@ export function Notifications() {
           {channels.length === 0
             ? <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.noDestinations')}</p>
             : (
-              <SortableList className="space-y-4" itemCount={canManageSettings ? orderedChannels.length : 0} onMove={reorderChannels}>
+              <SortableList className="divide-y divide-gray-200 dark:divide-gray-700" itemCount={canManageSettings ? orderedChannels.length : 0} onMove={reorderChannels}>
                 {orderedChannels.map((channel) => (
                   <ChannelRow
                     key={channel.id}
@@ -1169,7 +1170,7 @@ export function Notifications() {
           {rules.length === 0
             ? <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.noRules')}</p>
             : (
-              <SortableList className="space-y-4" itemCount={canManageSettings ? orderedRules.length : 0} onMove={reorderRules}>
+              <SortableList className="divide-y divide-gray-200 dark:divide-gray-700" itemCount={canManageSettings ? orderedRules.length : 0} onMove={reorderRules}>
                 {orderedRules.map((rule) => (
                   <RuleRow
                     key={rule.id}
@@ -1282,21 +1283,6 @@ export function Notifications() {
   );
 }
 
-function SummaryCard({ icon, label, value, sublabel }: { icon: ReactNode; label: string; value: string; sublabel?: string }) {
-  return (
-    <Card>
-      <CardContent className="flex flex-col items-center gap-2 p-3 text-center sm:flex-row sm:items-center sm:gap-3 sm:p-4 sm:text-left lg:gap-4 lg:p-6">
-        <div className="rounded-full bg-blue-100 p-2 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">{icon}</div>
-        <div className="min-w-0">
-          <p className="text-xs text-gray-500 dark:text-gray-400 sm:text-sm">{label}</p>
-          <p className="text-xl font-bold leading-none sm:text-2xl lg:text-3xl">{value}</p>
-          {sublabel && <p className="text-xs text-gray-500 dark:text-gray-400">{sublabel}</p>}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
 function ResourceCard({
   title,
   actionLabel,
@@ -1312,7 +1298,7 @@ function ResourceCard({
 }) {
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-4">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle>{title}</CardTitle>
         {canManageSettings && (
           <button onClick={onAction} className="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg bg-primary-600 px-3 text-sm font-medium text-white hover:bg-primary-700">
@@ -1321,7 +1307,7 @@ function ResourceCard({
           </button>
         )}
       </CardHeader>
-      <CardContent className="space-y-4">{children}</CardContent>
+      <CardContent className="p-0 [&>p]:p-5">{children}</CardContent>
     </Card>
   );
 }
@@ -1420,7 +1406,7 @@ function NotificationRow({
   return (
     <div
       ref={rowRef}
-      className={`rounded-xl border p-4 ${item.read_at ? 'border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800' : 'border-blue-200 bg-blue-50/70 dark:border-blue-900/40 dark:bg-blue-950/20'}`}
+      className={`px-4 py-3 wrap-anywhere ${selected ? 'bg-primary-100 dark:bg-primary-900/50' : item.read_at ? 'hover:bg-gray-50 dark:hover:bg-gray-700/30' : 'bg-primary-50 shadow-[inset_3px_0_var(--color-primary-500)] dark:bg-primary-950/35'}`}
     >
       <div className="flex gap-3">
         {dragHandle}
@@ -1451,7 +1437,7 @@ function NotificationRow({
               ))}
             </div>
           </div>
-          <div className="flex flex-wrap gap-2 md:self-start">
+          <div className="flex shrink-0 flex-wrap gap-1 md:self-start">
             {!item.read_at && <ActionIconButton label={t('pages.notifications.markRead')} icon={<Check className="h-4 w-4" />} onClick={onMarkRead} variant="accent" />}
             {canDelete && <ActionIconButton label={t('pages.notifications.deleteNotification')} icon={<Trash2 className="h-4 w-4" />} onClick={onDelete} variant="danger" />}
           </div>
@@ -1484,7 +1470,7 @@ function ChannelRow({
   const { formatDateTime } = useDateTime();
 
   return (
-    <div className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+    <div className="px-3 py-4 hover:bg-gray-50 dark:hover:bg-gray-700/30">
       <div className="flex gap-3">
         {dragHandle}
         <div className="flex min-w-0 flex-1 flex-col gap-3 md:flex-row md:items-start md:justify-between">
@@ -1501,7 +1487,7 @@ function ChannelRow({
           )}
         </div>
         {canManageSettings && (
-          <div className="flex flex-wrap gap-2 md:self-start">
+          <div className="flex shrink-0 flex-wrap gap-1 md:self-start">
             <ActionIconButton label={t('pages.notifications.sendTest')} icon={<SendHorizontal className="h-4 w-4" />} onClick={onTest} disabled={testing || !channel.enabled} />
             <ActionIconButton label={t('pages.notifications.editDestination')} icon={<SquarePen className="h-4 w-4" />} onClick={onEdit} />
             <ActionIconButton label={t('pages.notifications.deleteDestination')} icon={<Trash2 className="h-4 w-4" />} onClick={onDelete} variant="danger" />
@@ -1537,7 +1523,7 @@ function RuleRow({
   const { t } = useI18n();
 
   return (
-    <div className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+    <div className="px-3 py-4 hover:bg-gray-50 dark:hover:bg-gray-700/30">
       <div className="flex gap-3">
         {dragHandle}
         <div className="flex min-w-0 flex-1 flex-col gap-3 md:flex-row md:items-start md:justify-between">
@@ -1554,7 +1540,7 @@ function RuleRow({
           </p>
         </div>
         {canManageSettings && (
-          <div className="flex flex-wrap gap-2 md:self-start">
+          <div className="flex shrink-0 flex-wrap gap-1 md:self-start">
             <ActionIconButton label={t('pages.notifications.sendRuleTest')} icon={<SendHorizontal className="h-4 w-4" />} onClick={onTest} disabled={!hasDestinations || testing} />
             <ActionIconButton label={t('pages.notifications.editRule')} icon={<SquarePen className="h-4 w-4" />} onClick={onEdit} />
             <ActionIconButton label={t('pages.notifications.deleteRule')} icon={<Trash2 className="h-4 w-4" />} onClick={onDelete} variant="danger" />

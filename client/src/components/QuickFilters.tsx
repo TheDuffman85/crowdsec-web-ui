@@ -57,6 +57,8 @@ interface QuickFiltersProps {
     dateRange: SearchDateRange;
     onDateRangeChange: (range: SearchDateRange) => void;
     onClearAll: () => void;
+    /** A custom query may be active even when the drawer cannot represent it. */
+    onResetQuery?: () => void;
     lookbackHours?: number;
     simulation?: QuickFilterSimulation;
     getSelection?: (field: FacetField, selection: SearchFacetSelection) => SearchFacetSelection;
@@ -81,6 +83,7 @@ export function QuickFilters({
     dateRange,
     onDateRangeChange,
     onClearAll,
+    onResetQuery,
     lookbackHours = 168,
     simulation,
     getSelection,
@@ -190,6 +193,9 @@ export function QuickFilters({
         />
     );
 
+    const canClearFacets = !disabledReason && activeCount > 0;
+    const clearAction = canClearFacets ? onClearAll : onResetQuery;
+    const clearLabel = t(canClearFacets ? 'components.quickFilters.clearAll' : 'common.resetAllFilters');
     const trigger = (
         <button
             ref={triggerRef}
@@ -209,14 +215,12 @@ export function QuickFilters({
         >
             <Filter size={18} aria-hidden="true" />
             {disabledReason && <CircleAlert size={16} aria-hidden="true" />}
-            {!disabledReason && activeCount > 0 && (
-                <>
-                    <span className="min-w-5 rounded-full bg-primary-600 px-1.5 text-xs text-white">
-                        {activeCount}
-                    </span>
-                    <span className="h-5 w-2 shrink-0" aria-hidden="true" />
-                </>
+            {canClearFacets && (
+                <span className="min-w-5 rounded-full bg-primary-600 px-1.5 text-xs text-white">
+                    {activeCount}
+                </span>
             )}
+            {clearAction && <span className="h-5 w-2 shrink-0" aria-hidden="true" />}
         </button>
     );
 
@@ -224,13 +228,13 @@ export function QuickFilters({
         <>
             <div className="relative inline-flex shrink-0">
                 {trigger}
-                {!disabledReason && activeCount > 0 && (
+                {clearAction && (
                     <button
                         type="button"
-                        onClick={onClearAll}
+                        onClick={clearAction}
                         className="absolute inset-y-0 right-0 inline-flex w-7 items-center justify-center rounded-r-md text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 focus-visible:z-10 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-gray-100"
-                        aria-label={t('components.quickFilters.clearAll')}
-                        title={t('components.quickFilters.clearAll')}
+                        aria-label={clearLabel}
+                        title={clearLabel}
                     >
                         <X size={16} aria-hidden="true" />
                     </button>
@@ -292,7 +296,7 @@ export function QuickFilterDisabledNotice({ reason }: { reason: string }) {
     );
 }
 
-interface FacetGroupsProps extends Omit<QuickFiltersProps, 'busy' | 'onClearAll'> {
+interface FacetGroupsProps extends Omit<QuickFiltersProps, 'busy' | 'onClearAll' | 'onResetQuery'> {
     openFields: Set<QuickFilterSectionId>;
     enabled: boolean;
     onToggleField: (field: QuickFilterSectionId) => void;

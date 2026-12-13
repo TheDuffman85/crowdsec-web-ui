@@ -604,7 +604,7 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 ### Personal settings
 
-Every user has a **Settings → Profile** tab with their language, font, and Statistics, Metrics and Allowlists sidebar visibility, plus their own password, TOTP, and passkeys and, while OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). The display preferences are saved for the account and follow the user to other browsers; without dashboard authentication they apply to the whole instance. **Profile** remains editable in read-only mode, including when dashboard authentication is disabled. Read-only users only see **Profile**, because they cannot change anything else; **General**, **Authentication** (password login and OIDC), **Users**, **Branding**, and **Export** are shown to administrators.
+Every user has a **Settings → Profile** tab with their language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility, plus their own password, TOTP, and passkeys and, while OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). Display preferences follow the account across browsers. With dashboard authentication disabled, the browser stores the font and theme locally. **Profile** remains editable in read-only mode, including when dashboard authentication is disabled. Read-only users only see **Profile**, because they cannot change anything else; **General**, **Authentication** (password login and OIDC), **Users**, **Branding**, and **Export** are shown to administrators.
 
 ### Users
 
@@ -658,7 +658,7 @@ https://<crowdsec-web-ui-host>/api/auth/oidc/callback
 - Saved Settings override YAML. Scopes must include `openid`; add provider-specific scopes such as `groups` only when required.
 - Admin-group matches have full access; read-only-group matches can view data and keep permitted preferences; unmatched users follow `auth.oidc.unmatchedRole` (`deny` by default).
 - Set an unmatched fallback role only when every user who can sign in should receive it.
-- `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, font, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
+- `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
 - Identities use stable issuer and subject claims. Username collisions with local accounts remain separate.
 - Sessions have a 24-hour absolute lifetime. OIDC-only users cannot add local passkeys; password-backed local accounts retain passkey support.
 - Existing OIDC rows migrate on their next successful SSO login.
@@ -959,8 +959,12 @@ AppSec, bot-detection and latency sections appear only when CrowdSec emits those
 
 ### Display Preferences
 
+Choose **System**, **Light mode**, or **Dark mode** in **Settings → Profile → Preferences → Theme** and select **Save**. System follows the device’s appearance.
+
 - `crowdsec.simulationsEnabled: true` fetches non-remediating simulation alerts/decisions and shows badges, filters, and dashboard counts. Default: `false`.
 - Alerts and Decisions column layouts persist per browser profile in local storage.
+- On phones, Decisions and ungrouped Alerts open in **Compact view**. Toggle the rows icon beside the result count to see the full table and its row actions. Opening **Table columns** also switches to the full table.
+- When manual refresh is enabled, use **Refresh** in the page header for a delta refresh. The adjacent menu offers a latest-window refresh or a full historical refresh.
 - Drag the edge of a column header on Alerts, Decisions or Statistics to resize the column, with the mouse or by touch. Double-click or double-tap the edge to fit the content. With the edge focused, the arrow keys resize the column and Enter fits it. **Reset widths** returns to the automatic widths: on Alerts and Decisions in the **Table columns** dialog, on Statistics above the resized table.
 - `ID`, `Machine`, and `Origin` are hidden by default. `Machine` prefers `machine_alias`, then `machine_id`; multiple alert decision origins display as `Mixed`.
 - Hidden columns remain searchable through fields such as `id:`, `machine:`, and `origin:`.
@@ -980,13 +984,15 @@ Administrators can replace the application name, logo, and colors from **Setting
 
 ### Quick Filters
 
-Dashboard, Alerts, and Decisions share one count-aware Quick Filters drawer. Its trigger shows the number of active selections, and the clear control in the drawer header resets all stored quick filters.
+Search starts collapsed on Dashboard, Alerts, and Decisions. The magnifying glass highlights when a query is active. Open it to edit or clear the query. Closing the field keeps the query applied.
+
+The **Filters** button opens a shared drawer and shows the number of active selections. Use the × beside the count to clear quick filters.
 
 Instance and machine options use stable IDs for filtering while displaying their configured names or aliases. Country, instance, and machine searches match the displayed label as well as the stored value. Alerts with several origins or targets contribute to each distinct facet option instead of exposing a combined bucket.
 
 - Filter selections, date range, and simulation mode persist in local storage for the current browser profile and are restored when navigating between the three pages.
 - Changing a structured search field updates the matching quick-filter selection, and changing a quick filter updates the structured search. A field supplied explicitly in a page URL takes precedence over its stored value; stored values fill fields that are absent.
-- The world map can also show allowlist entries that are active now as green dots, with a red ring when an allowlisted address still has alerts or active decisions, and instances with a configured `location` as blue dots. These layers follow the instance selection only, and the legend in the map's lower left corner turns them on and off.
+- The world map can also show allowlist entries that are active now as green dots, with a red ring when an allowlisted address still has alerts or active decisions, and instances with a configured `location` as blue dots. These layers follow the instance selection only. Use the controls in the map header to turn them on and off.
 - Dashboard top countries, scenarios, AS numbers, targets, the world map, and the Activity History range update the same shared state. Changes made in the drawer update those widgets in return.
 - Filtered Dashboard alert and active-decision counts use the same indexed predicates as the Alerts and Decisions lists. The alert card links with the alert-compatible query, while the decision card links with the decision-compatible query.
 - The drawer follows each table's configured column order. Filters for hidden columns are grouped under **Hidden columns**.
@@ -996,7 +1002,9 @@ Instance and machine options use stable IDs for filtering while displaying their
 
 Dashboard applies the shared fields `Country`, `Scenario`, `Kind`, `AS`, `IP / Range`, `Target`, `ID`, `Instance`, `Region`, `City`, `Machine`, and `Origin`. Filters that depend on decision-only or alert-list-only data are retained in **Unavailable** instead of being silently discarded.
 
-Active decisions are deduplicated by instance, value, and simulation mode. When filters exclude the globally preferred decision, the best matching decision is promoted so enabling **Hide duplicates** cannot make an otherwise matching duplicate group disappear.
+On Decisions, **Inactive** and **Duplicates** are off by default. Turn either button on to include those rows. When you open decisions from an alert, all matching duplicates are included and the Duplicates button is hidden.
+
+Active decisions are deduplicated by instance, value, and simulation mode. When filters exclude the globally preferred decision, the best matching decision is promoted so the group stays visible.
 
 ### Saved and Recent Filters
 
