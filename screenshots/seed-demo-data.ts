@@ -1,8 +1,9 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
-import { removeStatisticsDatabase, seedStatisticsArchive } from '../scripts/load-test-statistics';
+import { removeStatisticsDatabase, seedStatisticsArchive, statisticsAlertShape } from '../scripts/load-test-statistics';
 import { hashPassword } from '../server/app-auth';
 import { CACHE_DATABASE_FILE, CrowdsecDatabase, STATE_DATABASE_FILE } from '../server/database';
+import { parseGoDuration } from '../server/utils/duration';
 
 const dbDir = process.env.DB_DIR || path.join(process.env.TMPDIR || '/tmp', 'crowdsec-web-ui-screenshots');
 const configPath = path.join(dbDir, 'screenshot-config.yaml');
@@ -28,7 +29,6 @@ const demoUserId = database.createAuthUser({
 
 const now = new Date();
 const iso = (minutesAgo: number) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
-const futureIso = (hoursFromNow: number) => new Date(now.getTime() + hoursFromNow * 3_600_000).toISOString();
 const pastIso = (hoursAgo: number) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
 
 for (const [id, name, query] of [
@@ -74,7 +74,6 @@ type DemoAlertOptions = {
     value: string;
     origin: string;
     duration: string;
-    stopAt: string;
     simulated?: boolean;
   }>;
 };
@@ -100,7 +99,7 @@ function insertAlert(options: DemoAlertOptions) {
     type: decision.type,
     value: decision.value,
     duration: decision.duration,
-    stop_at: decision.stopAt,
+    stop_at: new Date(Date.parse(createdAt) + parseGoDuration(decision.duration)).toISOString(),
     created_at: createdAt,
     origin: decision.origin,
     scenario: options.scenario,
@@ -191,14 +190,14 @@ insertAlert({
   longitude: 4.9041,
   eventsCount: 46,
   decisions: [
-    { id: '4201', type: 'ban', value: '45.146.164.110', origin: 'crowdsec', duration: '4h', stopAt: futureIso(4) },
+    { id: '4201', type: 'ban', value: '45.146.164.110', origin: 'crowdsec', duration: '4h' },
   ],
 });
 
 insertAlert({
   instanceId: 'branch',
   id: 1041,
-  minutesAgo: 0,
+  minutesAgo: 1,
   scenario: 'crowdsecurity/http-probing',
   reason: 'HTTP probing',
   ip: '91.240.118.172',
@@ -212,14 +211,14 @@ insertAlert({
   longitude: 8.6821,
   eventsCount: 28,
   decisions: [
-    { id: '4202', type: 'ban', value: '91.240.118.172', origin: 'crowdsec', duration: '2h', stopAt: futureIso(2) },
+    { id: '4202', type: 'ban', value: '91.240.118.172', origin: 'crowdsec', duration: '2h' },
   ],
 });
 
 insertAlert({
   instanceId: 'edge',
   id: 1040,
-  minutesAgo: 0,
+  minutesAgo: 2,
   scenario: 'crowdsecurity/appsec-vpatch',
   reason: 'Virtual patch match',
   ip: '198.51.100.24',
@@ -233,13 +232,13 @@ insertAlert({
   longitude: -122.4194,
   eventsCount: 9,
   decisions: [
-    { id: '4203', type: 'captcha', value: '198.51.100.24', origin: 'crowdsec', duration: '1h', stopAt: futureIso(1) },
+    { id: '4203', type: 'captcha', value: '198.51.100.24', origin: 'crowdsec', duration: '1h' },
   ],
 });
 
 insertAlert({
   id: 1039,
-  minutesAgo: 0,
+  minutesAgo: 3,
   scenario: 'crowdsecurity/community-blocklist',
   reason: 'Community blocklist',
   ip: '203.0.113.77',
@@ -253,14 +252,14 @@ insertAlert({
   longitude: 2.3522,
   eventsCount: 1,
   decisions: [
-    { id: '4204', type: 'ban', value: '203.0.113.77', origin: 'CAPI', duration: '24h', stopAt: futureIso(24) },
+    { id: '4204', type: 'ban', value: '203.0.113.77', origin: 'CAPI', duration: '24h' },
   ],
 });
 
 insertAlert({
   instanceId: 'edge',
   id: 1038,
-  minutesAgo: 0,
+  minutesAgo: 4,
   scenario: 'crowdsecurity/ssh-bf',
   reason: 'SSH brute force simulation',
   ip: '192.0.2.44',
@@ -275,9 +274,29 @@ insertAlert({
   eventsCount: 14,
   simulated: true,
   decisions: [
-    { id: '4205', type: 'ban', value: '192.0.2.44', origin: 'manual', duration: '30m', stopAt: futureIso(0.5), simulated: true },
+    { id: '4205', type: 'ban', value: '192.0.2.44', origin: 'manual', duration: '30m', simulated: true },
   ],
 });
+
+// Spread recent traffic across the dashboard's six-hour window and world map.
+const locations: Record<string, [number, number]> = {
+  AU: [-33.87, 151.21], BR: [-23.55, -46.63], DE: [50.11, 8.68], FR: [48.86, 2.35],
+  GB: [51.51, -0.13], IN: [19.08, 72.88], JP: [35.68, 139.69], NL: [52.37, 4.90],
+  SG: [1.35, 103.82], US: [37.77, -122.42],
+};
+const recentMinutes = [7, 11, 16, 23, 28, 39, 43, 52, 68, 85, 97, 112, 121, 127, 132, 141, 160, 184, 209, 213, 242, 264, 277, 306, 342];
+for (const [index, minutesAgo] of recentMinutes.entries()) {
+  const alert = statisticsAlertShape(index, Date.parse(iso(minutesAgo)), now.getTime(), 1);
+  const [latitude, longitude] = locations[alert.country];
+  const ip = `192.0.2.${100 + index}`;
+  insertAlert({
+    ...alert, id: 1037 - index, minutesAgo, ip, latitude, longitude, origin: 'crowdsec',
+    decisions: alert.bans ? [{
+      id: String(4199 - index), type: alert.decisionType, value: ip, origin: 'crowdsec',
+      duration: '6h', simulated: alert.simulated,
+    }] : [],
+  });
+}
 
 database.insertDecision({
   $id: '4206',
@@ -396,13 +415,13 @@ database.insertNotification({
   $rule_type: 'application-update',
   $severity: 'info',
   $title: 'CrowdSec Web UI update available',
-  $message: 'Version 2026.06.06 is available for the configured container image.',
+  $message: 'Version 2026.12.5 is available for the configured container image.',
   $read_at: iso(29),
-  $metadata_json: JSON.stringify({ local_version: '2026.06.05', remote_version: '2026.06.06' }),
+  $metadata_json: JSON.stringify({ local_version: '2026.12.4', remote_version: '2026.12.5' }),
   $deliveries_json: JSON.stringify([
     { channel_id: 'channel-email', channel_name: 'Security Email', status: 'delivered' },
   ]),
-  $dedupe_key: 'app-update:2026.06.06',
+  $dedupe_key: 'app-update:2026.12.5',
 });
 
 database.setMeta('refresh_interval_ms', '300000');
@@ -418,7 +437,7 @@ for (const [index, { instanceId, dailyAlerts }] of [
 ].entries()) {
   seedStatisticsArchive({
     dbDir, instanceId, seed: index + 1, sourceSeed: 1, nowMs: now.getTime(),
-    historyDays: 30, cacheStartMs: Date.parse(pastIso(1)), dailyAlerts, retentionDays: 90,
+    historyDays: 30, cacheStartMs: Date.parse(pastIso(6)), dailyAlerts, retentionDays: 90,
     log: (message) => console.log(`${instanceId}: ${message}`),
   });
 }

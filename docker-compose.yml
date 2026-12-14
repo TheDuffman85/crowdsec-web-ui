@@ -55,6 +55,7 @@ services:
       # CONFIG_AUTH_OIDC_SCOPE: openid profile email
       # CONFIG_AUTH_OIDC_GROUPS_CLAIM: groups
       # CONFIG_AUTH_OIDC_ADMIN_GROUPS: '[admins]'
+      # CONFIG_AUTH_OIDC_OPERATOR_GROUPS: '[operators]'
       # CONFIG_AUTH_OIDC_READ_ONLY_GROUPS: '[auditors]'
       # CONFIG_AUTH_OIDC_UNMATCHED_ROLE: deny
       # CONFIG_AUTH_OIDC_END_SESSION: "true"

@@ -15,6 +15,12 @@ const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 const PENDING_DELETION_CONCURRENCY = 4;
 /** How many of one alert's decisions are expired at once when a request does not leave them to the queue. */
 const IMMEDIATE_DECISION_EXPIRY_CONCURRENCY = 8;
+/**
+ * How long a decision delete waits for its cache removal before it answers. The removal shares the
+ * database queue with the sync, which holds that queue for a whole refresh, LAPI requests included:
+ * waiting that out could outlast a reverse proxy's timeout although LAPI has deleted the decision.
+ */
+const CACHE_REMOVAL_RESPONSE_WAIT_MS = 2_000;
 
 type HonoContext = any;
 type PendingAlertDeletionRow = ReturnType<CrowdsecDatabase['getPendingAlertDeletions']>[number];
@@ -62,6 +68,7 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
     lapiClients,
     normalizeAlertDetail,
     prepareOnDemandRefresh,
+    publishCacheChange,
     queryWorker,
     runNotificationEvaluation,
     syncWorker,
@@ -201,8 +208,15 @@ function createDeleteResult(overrides: Partial<BulkDeleteResult> = {}): BulkDele
   };
 }
 
+// The ID-based deletions below serve single-instance setups. Their IDs are the configured instance's
+// upstream IDs, so cached rows are resolved within that instance: the cache may still hold rows with
+// the same IDs from an instance that was removed from the configuration.
+function singleInstanceId(): string {
+  return config.instances[0].id;
+}
+
 function getLinkedDecisionIds(alert: CachedAlertRecord): string[] {
-  const cachedIds = getDecisionIdsForAlertIds([alert.id]);
+  const cachedIds = database.getDecisionIdsByAlertId(alert.id, singleInstanceId());
   // Uncached alerts are fetched from LAPI and still carry their decision list.
   try {
     const record = JSON.parse(alert.raw_data) as AlertRecord;
@@ -213,7 +227,7 @@ function getLinkedDecisionIds(alert: CachedAlertRecord): string[] {
 }
 
 async function getAlertForDeletion(id: string): Promise<CachedAlertRecord | null> {
-  const snapshot = database.getAlertDecisionSnapshot(id);
+  const snapshot = database.getAlertDecisionSnapshot(id, singleInstanceId());
   if (!snapshot) {
     try {
       const alert = await lapiClient.getAlertById(id) as AlertRecord;
@@ -251,10 +265,19 @@ function parsePendingDecisionIds(value: string): string[] {
   }
 }
 
-// Legacy queue keys are primary-instance upstream IDs; new keys include the instance.
+// Queue keys are the instance and its upstream ID. Startup gives keys from earlier versions, which
+// name no instance, the one they were queued for; a key that still names none is never processed.
 function getPendingDeletionInstanceId(queueKey: string): string {
   const separator = queueKey.indexOf('\u0000');
-  return separator < 0 ? config.instances[0].id : queueKey.slice(0, separator);
+  return separator < 0 ? '' : queueKey.slice(0, separator);
+}
+
+/** A queue key for logs: the upstream ID, with its instance once more than one is configured. */
+function describePendingDeletionKey(queueKey: string): string {
+  const separator = queueKey.indexOf('\u0000');
+  if (separator < 0) return queueKey;
+  const upstreamId = queueKey.slice(separator + 1);
+  return config.instances.length > 1 ? `${queueKey.slice(0, separator)}:${upstreamId}` : upstreamId;
 }
 
 function clearPendingAlertDeletionTimeout(): void {
@@ -372,16 +395,22 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         const expirationError = `Maximum deletion queue age of ${maxAge} exceeded${row.last_error ? `; last error: ${row.last_error}` : ''}`;
         writes.push(() => database.expireAlertDeletion(row.alert_id, completedAt, expirationError));
         console.error(
-          `[deletion-queue] Stopped retrying alert ${row.alert_id} after ${maxAge}; its tombstone remains active.${row.last_error ? ` Last error: ${row.last_error}` : ''}`,
+          `[deletion-queue] Stopped retrying alert ${describePendingDeletionKey(row.alert_id)} after ${maxAge}; its tombstone remains active.${row.last_error ? ` Last error: ${row.last_error}` : ''}`,
         );
         return;
       }
 
       const separator = row.alert_id.indexOf('\u0000');
+      if (separator < 0) {
+        const stoppedAt = new Date().toISOString();
+        writes.push(() => database.expireAlertDeletion(row.alert_id, stoppedAt, 'Queued without an instance; not deleted'));
+        console.error(`[deletion-queue] Stopped alert deletion ${row.alert_id}: it names no instance.`);
+        return;
+      }
       const instanceId = getPendingDeletionInstanceId(row.alert_id);
-      const upstreamId = separator < 0 ? row.alert_id : row.alert_id.slice(separator + 1);
+      const upstreamId = row.alert_id.slice(separator + 1);
       const instance = config.instances.find((candidate) => candidate.id === instanceId);
-      const client: LapiClient | undefined = lapiClients?.get(instanceId) ?? (separator < 0 ? lapiClient : undefined);
+      const client: LapiClient | undefined = lapiClients?.get(instanceId);
       if (!instance || !client) {
         const attemptedAt = new Date().toISOString();
         writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, `Instance ${instanceId} is not configured`));
@@ -409,7 +438,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
           }
           const attemptedAt = new Date().toISOString();
           writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, typedError.message || 'Decision deletion failed'));
-          console.error(`[deletion-queue] Alert ${row.alert_id} decision deletion failed and remains queued: ${typedError.message}`);
+          console.error(`[deletion-queue] Alert ${describePendingDeletionKey(row.alert_id)} decision deletion failed and remains queued: ${typedError.message}`);
           return;
         }
       }
@@ -423,7 +452,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         const completedAt = new Date().toISOString();
         writes.push(() => database.completeAlertDeletion(row.alert_id, completedAt));
         const decisionCount = parsePendingDecisionIds(row.decision_ids_json).length;
-        console.log(`[deletion-queue] Deleted alert ${row.alert_id} and ${decisionCount} linked decision(s).`);
+        console.log(`[deletion-queue] Deleted alert ${describePendingDeletionKey(row.alert_id)} and ${decisionCount} linked decision(s).`);
       } catch (error) {
         const typedError = error as AnyError;
         if (typedError.response?.status === 401 && await client.login('pending alert deletion')) {
@@ -431,7 +460,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         }
         const attemptedAt = new Date().toISOString();
         writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, typedError.message || 'Alert deletion failed'));
-        console.error(`[deletion-queue] Alert ${row.alert_id} deletion failed and remains queued: ${typedError.message}`);
+        console.error(`[deletion-queue] Alert ${describePendingDeletionKey(row.alert_id)} deletion failed and remains queued: ${typedError.message}`);
       }
     };
 
@@ -492,10 +521,15 @@ async function queueAlertsForDeletion(linkedDecisionIdsByAlert: Map<string, stri
   const requestedAt = new Date().toISOString();
   await syncWorker.runExclusive(() => {
     const queue = database.transaction<Map<string, string[]>>((entries) => {
+      const internalIds: number[] = [];
+      const instanceId = singleInstanceId();
       for (const [alertId, decisionIds] of entries) {
-        database.queueAlertDeletion(alertId, decisionIds, requestedAt);
+        // Keyed with the instance, so that the queue still targets it if the configuration changes.
+        database.queueAlertDeletion(`${instanceId}\u0000${alertId}`, decisionIds, requestedAt);
+        const internalId = database.getAlertInternalId(instanceId, alertId);
+        if (internalId !== null) internalIds.push(internalId);
       }
-      database.deleteCachedAlerts(Array.from(entries.keys()));
+      database.deleteCachedAlerts(internalIds);
     });
     try {
       queue(linkedDecisionIdsByAlert);
@@ -666,23 +700,47 @@ async function deleteAlertsByIds(ids: string[]): Promise<BulkDeleteResult> {
   return result;
 }
 
-function getDecisionIdsForAlertIds(alertIds: string[]): string[] {
-  const ids: string[] = [];
-  const chunkSize = 900;
-  for (let offset = 0; offset < alertIds.length; offset += chunkSize) {
-    const chunk = alertIds.slice(offset, offset + chunkSize);
-    if (chunk.length === 0) continue;
-    const placeholders = chunk.map(() => '?').join(',');
-    const rows = database.db.prepare(`SELECT id FROM decisions WHERE alert_id IN (${placeholders})`).all(...chunk) as Array<{ id: string | number }>;
-    // One imported-blocklist alert can own many thousands of decisions; avoid spreading them into a call.
-    for (const row of rows) ids.push(String(row.id));
-  }
-  return ids;
+/**
+ * Removes decisions that LAPI has already deleted from the cache, then refreshes the dashboard
+ * statistics and runs `afterRemoval`. Resolves true once they are removed, or false when the
+ * removal is still queued after CACHE_REMOVAL_RESPONSE_WAIT_MS, behind a running sync: it then
+ * finishes in the background and publishes a cache change so open pages drop the rows. Queued
+ * behind the sync, it runs after the sync has committed, so the sync cannot restore the rows.
+ * Rejects when the removal fails within the wait.
+ */
+function removeDeletedDecisionsFromCache(
+  remove: () => void,
+  instanceIds: string[],
+  afterRemoval?: () => void,
+): Promise<boolean> {
+  const removal = syncWorker.runExclusive(() => {
+    database.transaction<void>(remove)(undefined);
+    database.refreshDecisionDuplicateFlags(new Date().toISOString());
+  }).then(() => {
+    invalidateDashboardStatsCache();
+    afterRemoval?.();
+  });
+  return new Promise<boolean>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      console.log('Waiting for the running sync to remove deleted decisions from the local cache...');
+      resolve(false);
+      removal.then(
+        () => publishCacheChange(instanceIds),
+        (error: AnyError) => console.error(`Failed to remove deleted decisions from the local cache: ${error.message}`),
+      );
+    }, CACHE_REMOVAL_RESPONSE_WAIT_MS);
+    removal.then(
+      () => { clearTimeout(timeout); resolve(true); },
+      (error: unknown) => { clearTimeout(timeout); reject(error); },
+    );
+  });
 }
 
+/** Deletes decisions of the single configured instance from LAPI, then from the cache. */
 async function deleteDecisionsByIds(ids: string[]): Promise<BulkDeleteResult> {
   const result = createDeleteResult({ requested_decisions: ids.length });
   const deletedDecisionIds: string[] = [];
+  let permissionError: AnyError | null = null;
 
   for (const id of ids) {
     try {
@@ -691,38 +749,33 @@ async function deleteDecisionsByIds(ids: string[]): Promise<BulkDeleteResult> {
     } catch (error) {
       const typedError = error as AnyError;
       if (isPermissionError(typedError)) {
-        throw typedError;
+        permissionError = typedError;
+        break;
       }
       result.failed.push(toFailure('decision', id, typedError));
     }
   }
 
   if (deletedDecisionIds.length > 0) {
-    await syncWorker.runExclusive(() => {
-      const removeDecisions = database.transaction<string[]>((decisionIds) => {
-        for (const id of decisionIds) {
-          database.deleteDecision(id);
-        }
-      });
-      removeDecisions(deletedDecisionIds);
-      database.refreshDecisionDuplicateFlags(new Date().toISOString());
-    });
-    invalidateDashboardStatsCache();
+    const instanceId = singleInstanceId();
+    const removal = removeDeletedDecisionsFromCache(
+      () => {
+        for (const id of deletedDecisionIds) database.deleteDecisionByInstanceId(instanceId, id);
+      },
+      [instanceId],
+      () => void runNotificationEvaluation('bulk decision delete'),
+    );
+    // The decisions LAPI deleted before the permission error still leave the cache.
+    if (permissionError) {
+      removal.catch((error: AnyError) => console.error(`Failed to remove deleted decisions from the local cache: ${error.message}`));
+    } else {
+      await removal;
+    }
   }
+  if (permissionError) throw permissionError;
 
   result.deleted_decisions = deletedDecisionIds.length;
   return result;
-}
-
-async function deleteDecisionsByIdsInChunks(ids: string[]): Promise<BulkDeleteResult> {
-  const aggregate = createDeleteResult({ requested_decisions: ids.length });
-  const chunkSize = 100;
-  for (let offset = 0; offset < ids.length; offset += chunkSize) {
-    const result = await deleteDecisionsByIds(ids.slice(offset, offset + chunkSize));
-    aggregate.deleted_decisions += result.deleted_decisions;
-    aggregate.failed.push(...result.failed);
-  }
-  return aggregate;
 }
 
 /**
@@ -752,15 +805,17 @@ async function expireDecisionsByValueOnInstance(instanceId: string, value: strin
   return expired;
 }
 
+/** Answers a failed LAPI request; a 401 signs `client` in again and replays the request once. */
 async function handleApiError(
   error: AnyError,
   context: HonoContext,
   action: string,
   replayCallback: (() => Promise<Response>) | null,
+  client: LapiClient = lapiClient,
 ): Promise<Response> {
   if (error.response?.status === 401) {
     console.log(`Received 401 during ${action}, attempting re-login...`);
-    const success = await lapiClient.login(`401 recovery: ${action}`);
+    const success = await client.login(`401 recovery: ${action}`);
     if (success && replayCallback) {
       try {
         return await replayCallback();
@@ -801,7 +856,8 @@ async function handleApiError(
     processPendingAlertDeletions,
     deleteAlertsByIds,
     deleteAlertsByRefs,
-    deleteDecisionsByIdsInChunks,
+    deleteDecisionsByIds,
+    removeDeletedDecisionsFromCache,
     expireDecisionsByValueOnInstance,
     handleApiError,
   };

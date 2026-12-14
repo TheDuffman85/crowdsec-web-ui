@@ -45,6 +45,20 @@ describe('configuration overrides', () => {
     expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, [envName]: 'nope' })).toThrow(`ui.${setting} must be a boolean`);
   });
 
+  test('keeps the sync warning off by default and reads it from YAML and environment overrides', () => {
+    const configFile = createMissingConfigPath();
+    expect(createRuntimeConfigImpl({}, { defaultConfigFile: configFile }).syncWarningVisible).toBe(false);
+    writeFileSync(configFile, `${readFileSync(configFile, 'utf8')}\nui:\n  syncWarningVisible: true\n`);
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile }).syncWarningVisible).toBe(true);
+    const overridden = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_UI_SYNC_WARNING_VISIBLE: 'false' });
+    expect(overridden.syncWarningVisible).toBe(false);
+    expect(overridden.configEnvironmentOverrides).toContainEqual({
+      name: 'CONFIG_UI_SYNC_WARNING_VISIBLE', path: ['ui', 'syncWarningVisible'],
+    });
+    expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_UI_SYNC_WARNING_VISIBLE: 'nope' }))
+      .toThrow('ui.syncWarningVisible must be a boolean');
+  });
+
   const clientIds = [
     ['123456', '123456'],
     ['123456789012345678901', '123456789012345678901'],
@@ -116,6 +130,7 @@ describe('configuration overrides', () => {
       CONFIG_SERVER_PORT: '4200',
       CONFIG_UI_READ_ONLY: 'true',
       CONFIG_AUTH_OIDC_ADMIN_GROUPS: '[crowdsec_admins]',
+      CONFIG_AUTH_OIDC_OPERATOR_GROUPS: '[crowdsec_operators]',
       CONFIG_AUTH_OIDC_READ_ONLY_GROUPS: '[crowdsec_users]',
       CONFIG_AUTH_OIDC_CLIENT_SECRET: '00123456',
     });
@@ -126,6 +141,7 @@ describe('configuration overrides', () => {
       oidcClientId: '123456789012345678901',
       oidcClientSecret: '00123456',
       oidcAdminGroups: ['crowdsec_admins'],
+      oidcOperatorGroups: ['crowdsec_operators'],
       oidcReadOnlyGroups: ['crowdsec_users'],
     });
   });
@@ -215,6 +231,32 @@ describe('configuration overrides', () => {
       expect(log).toHaveBeenCalledWith(
         `Applied CONFIG_ overrides and persisted application configuration to ${generatedConfigFile}.`,
       );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test('rejects an over-long maintenance timeout override before writing any configuration', () => {
+    const maxMessage = /storage\.maintenanceTimeout must be at most 2147483647ms/i;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      // First start: the generated file must not be created.
+      const generatedConfigFile = createMissingConfigPath();
+      expect(() => createRuntimeConfigImpl(
+        { CONFIG_STORAGE_MAINTENANCE_TIMEOUT: '25d' },
+        { defaultConfigFile: generatedConfigFile },
+      )).toThrow(maxMessage);
+      expect(existsSync(generatedConfigFile)).toBe(false);
+
+      // Persisted overrides: the existing file must stay as it was.
+      createRuntimeConfigImpl({ CONFIG_SERVER_PORT: '4100' }, { defaultConfigFile: generatedConfigFile });
+      const before = readFileSync(generatedConfigFile, 'utf8');
+      expect(() => createRuntimeConfigImpl({
+        CONFIG_PERSIST_OVERRIDES: 'true',
+        CONFIG_STORAGE_MAINTENANCE_TIMEOUT: '25d',
+      }, { defaultConfigFile: generatedConfigFile })).toThrow(maxMessage);
+      expect(readFileSync(generatedConfigFile, 'utf8')).toBe(before);
+      expect(createRuntimeConfigImpl({}, { defaultConfigFile: generatedConfigFile }).dbMaintenanceTimeoutMs).toBe(3_600_000);
     } finally {
       log.mockRestore();
     }

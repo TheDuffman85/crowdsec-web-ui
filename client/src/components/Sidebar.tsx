@@ -13,9 +13,11 @@ import { useI18n } from "../lib/i18n";
 import { DropdownSelect } from "./ui/DropdownSelect";
 import { InstanceIcon } from "./InstanceIcon";
 import { AppLogo } from "./AppLogo";
+import { AppVersion } from "./AppVersion";
 import { useBranding } from "../contexts/useBranding";
 import { compileAlertSearch, compileDecisionSearch } from "../../../shared/search";
 import { LastRefresh } from "./RefreshControls";
+import { userRoleLabelKey } from "../lib/roles";
 
 const METRICS_SIDEBAR_PREFERENCE_EVENT = 'metrics-sidebar-preference-changed';
 const ALLOWLISTS_SIDEBAR_PREFERENCE_EVENT = 'allowlists-sidebar-preference-changed';
@@ -388,7 +390,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                         <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-semibold text-white">{user.username}</p>
                             <p className={`text-xs ${user.role === 'read-only' ? 'text-amber-400' : 'text-gray-400'}`}>
-                                {t(user.role === 'read-only' ? 'pages.settings.userRoleReadOnly' : 'pages.settings.userRoleAdmin')}
+                                {t(userRoleLabelKey(user.role))}
                             </p>
                         </div>
                         <button
@@ -403,27 +405,13 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                     </div>
                 )}
 
-                <p className="text-[11px] text-gray-400 flex flex-wrap justify-between items-center gap-1">
+                <p className={`text-[11px] text-gray-400 flex flex-wrap items-center gap-1 ${!loadTestProfile && import.meta.env.VITE_VERSION ? 'justify-center' : 'justify-between'}`}>
                     {loadTestProfile ? (
                         <span>
                             {t('components.sidebar.loadTest')}: <span className="font-mono">{loadTestProfile}</span>
                         </span>
                     ) : import.meta.env.VITE_VERSION ? (
-                        <>
-                            <a
-                                href={
-                                    import.meta.env.VITE_BRANCH === 'dev'
-                                        ? `${import.meta.env.VITE_REPO_URL}/commit/${import.meta.env.VITE_COMMIT_HASH}`
-                                        : `${import.meta.env.VITE_REPO_URL}/releases/tag/${import.meta.env.VITE_VERSION}`
-                                }
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="hover:text-primary-300 transition-colors font-mono"
-                            >
-                                {import.meta.env.VITE_BRANCH === 'dev' ? 'dev-' : 'v'}{import.meta.env.VITE_VERSION}
-                            </a>
-                            <span>{import.meta.env.VITE_BUILD_DATE}</span>
-                        </>
+                        <AppVersion />
                     ) : (
                         <>
                             <span>{t('components.sidebar.development')}</span>

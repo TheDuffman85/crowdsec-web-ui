@@ -2,6 +2,7 @@ import type {
   AlertDecision,
   AlertRecord,
   LapiStatus,
+  SyncState,
   SyncStatus,
 } from '../../shared/contracts';
 import type { SearchNode } from '../../shared/search';
@@ -45,6 +46,8 @@ interface SyncHistorySummary {
   cachedDecisions: number;
   changed: boolean;
   syncedThrough: string;
+  /** End of the newest lookback window that synced completely, or null when none did. */
+  committedThrough: string | null;
 }
 
 interface WindowSyncSummary {
@@ -154,6 +157,9 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
   let retentionCleanupBatchSize = RETENTION_CLEANUP_MIN_BATCH_SIZE;
   // Retries scheduled since the last complete bootstrap; sets the backoff.
   let bootstrapRetryAttempts = 0;
+  // Instances whose historical sync has started in this process. The others
+  // run on a preloaded cache whose history was never checked here.
+  const historyStartedInstances = new Set<string>();
   let notificationEvaluation: Promise<void> | null = null;
   let notificationEvaluationRerunRequested = false;
   let latestNotificationEvaluationSource = '';
@@ -196,6 +202,7 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
     hydrateAlertWithDecisions,
     initialHistorySyncs,
     instanceLastUpdates,
+    instanceCoverage,
     instanceNetworkWaiters,
     instanceSyncStatuses,
     invalidateDashboardStatsCache,
@@ -240,6 +247,49 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
 
 function updateSyncStatus(updates: Partial<SyncStatus>): void {
   Object.assign(syncStatus, updates);
+}
+
+/**
+ * Settles an instance's sync status after a refresh, so health checks and the
+ * sync warning see it. A refresh that failed is failed; one that committed its
+ * delta but could not reconcile an older window is partial. A clean refresh
+ * restores the state of the instance's own history: complete only while that
+ * history is complete. An instance whose history never ran here (a preloaded
+ * cache) follows the cache's completeness.
+ */
+function settleRefreshStatus(instanceId: string, error: unknown, reconcileError: unknown = null): void {
+  const status = instanceSyncStatuses.get(instanceId);
+  if (!status) return;
+  const completedAt = new Date().toISOString();
+  const problem = error || reconcileError;
+  if (problem) {
+    const message = problem instanceof Error ? problem.message : String(problem);
+    Object.assign(status, { state: error ? 'failed' : 'partial', errors: [message], completedAt });
+    return;
+  }
+  const complete = historyStartedInstances.has(instanceId)
+    ? syncWatermarkEligible.has(instanceId)
+    : cache.isComplete;
+  const historyState: SyncState = complete ? 'complete' : 'partial';
+  // An unchanged state keeps the history's own errors, such as its failed windows.
+  if (status.state !== historyState) Object.assign(status, { state: historyState, errors: [], completedAt });
+}
+
+/**
+ * Settles the primary instance's status after one of its refreshes. A
+ * historical sync owns the status while it runs, and isSyncing is left alone
+ * because it opens the sync overlay.
+ */
+function recordPrimaryRefreshResult(error: unknown, reconcileError: unknown = null): void {
+  if (syncStatus.isSyncing || syncStatus.state === 'syncing') return;
+  settleRefreshStatus(primaryInstance.id, error, reconcileError);
+}
+
+/** Coverage after a historical sync: the newest window it synced completely, never earlier than before it. */
+function historyCoverage(previous: string | null | undefined, summary: SyncHistorySummary): string | null {
+  const committed = summary.committedThrough;
+  if (!committed) return previous ?? null;
+  return previous && Date.parse(previous) > Date.parse(committed) ? previous : committed;
 }
 
 // Rules are read before notifications are recorded, so overlapping evaluations could send the
@@ -1558,6 +1608,7 @@ async function syncHistory(
     state: 'syncing',
     errors: [],
   });
+  historyStartedInstances.add(runtime.instanceId);
 
   const now = Date.now();
   // A resumed sync only fetches the range after the persisted watermark; the
@@ -1571,6 +1622,8 @@ async function syncHistory(
   let totalAlerts = 0;
   let totalDecisions = 0;
   let successfulWindows = 0;
+  // Windows run oldest first, so the last one without errors is the newest synced.
+  let committedThrough: number | null = null;
   const historicalErrors: string[] = [];
   let changed = false;
 
@@ -1621,6 +1674,7 @@ async function syncHistory(
     successfulWindows += result.successfulWindows;
     historicalErrors.push(...result.errors);
     changed = result.changed || changed;
+    if (result.errors.length === 0) committedThrough = currentEnd;
 
     currentStart = currentEnd;
     await delay(100);
@@ -1679,6 +1733,7 @@ async function syncHistory(
     cachedDecisions,
     changed,
     syncedThrough: new Date(now).toISOString(),
+    committedThrough: committedThrough === null ? null : new Date(committedThrough).toISOString(),
   };
 }
 
@@ -1780,7 +1835,7 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
       let duplicateFlagsRefreshed = false;
       if (deferIndexUpdates && freshBulkImport) {
         const duplicateRefreshStartedAt = Date.now();
-        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true });
         duplicateFlagsRefreshed = true;
         console.log(`Decision duplicate index refreshed in ${formatElapsedTime(Date.now() - duplicateRefreshStartedAt)}.`);
       }
@@ -1799,11 +1854,13 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
       }
       if (!duplicateFlagsRefreshed) {
         const duplicateRefreshStartedAt = Date.now();
-        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true });
         console.log(`Decision duplicate index refreshed in ${formatElapsedTime(Date.now() - duplicateRefreshStartedAt)}.`);
       }
       cache.lastUpdate = syncSummary.syncedThrough;
-      instanceLastUpdates.set(primaryInstance.id, syncSummary.syncedThrough);
+      // A failed import committed nothing new, so neither the cursor nor the coverage moves.
+      if (syncSummary.state !== 'failed') instanceLastUpdates.set(primaryInstance.id, syncSummary.syncedThrough);
+      instanceCoverage.set(primaryInstance.id, historyCoverage(instanceCoverage.get(primaryInstance.id), syncSummary));
       cache.isInitialized = syncSummary.state !== 'failed';
       cache.isComplete = syncSummary.state === 'complete';
       if (syncSummary.state === 'complete') {
@@ -1977,6 +2034,7 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
             cachedDecisions: database.countDecisions(runtime.instanceId),
             changed: false,
             syncedThrough: new Date().toISOString(),
+            committedThrough: null,
           };
         }
       })));
@@ -1990,7 +2048,7 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
         await syncWorker.rebuildSearchIndexes();
         indexesRebuilt = true;
       }
-      await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+      await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true });
 
       const anyUsable = summaries.some((summary) => summary.state !== 'failed');
       cache.isInitialized = anyUsable || (retryingSubset && initializedBefore);
@@ -2011,6 +2069,7 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
         const runtime = runtimes[index];
         const summary = summaries[index];
         if (summary.state !== 'failed') instanceLastUpdates.set(runtime.instanceId, summary.syncedThrough);
+        instanceCoverage.set(runtime.instanceId, historyCoverage(instanceCoverage.get(runtime.instanceId), summary));
         runtime.client.updateStatus(summary.state === 'complete', summary.errors[0] ? { message: summary.errors[0] } : null);
         if (summary.state !== 'failed') {
           runtime.status.progress = 99;
@@ -2095,6 +2154,10 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
         cachedDecisions: database.countDecisions(),
         changed: summaries.some((summary) => summary.changed),
         syncedThrough: cache.lastUpdate || completedAt,
+        // The combined cache is only covered as far as its least covered instance.
+        committedThrough: summaries.every((summary) => summary.committedThrough)
+          ? summaries.map((summary) => summary.committedThrough!).sort()[0] ?? null
+          : null,
       };
       console.log(`All instance histories finalized in ${formatElapsedTime(Date.now() - startedAt)}.`);
       return result;
@@ -2229,8 +2292,10 @@ async function updateCacheDelta(
       // after this timestamp is intentionally picked up by the next overlap.
       cache.lastUpdate = new Date(deltaStartedAt).toISOString();
       instanceLastUpdates.set(primaryInstance.id, cache.lastUpdate);
+      instanceCoverage.set(primaryInstance.id, cache.lastUpdate);
       const reconcileError = reconcileSummary.lastError || (reconcileSummary.errors[0] ? new Error(reconcileSummary.errors[0]) : null);
       lapiClient.updateStatus(reconcileSummary.errors.length === 0, reconcileError);
+      recordPrimaryRefreshResult(null, reconcileError);
       const completedReconcileWindows = reconcileSummary.successfulWindows + (headWindow ? 1 : 0);
       console.log(
         `Delta update complete: ${deltaSummary.alerts} alerts and ${deltaSummary.decisions} decisions synced; ${completedReconcileWindows} reconciliation window${completedReconcileWindows === 1 ? '' : 's'} completed`,
@@ -2246,6 +2311,7 @@ async function updateCacheDelta(
     if (!removalPublished) publishCleanupChanges(removed);
     console.error('Failed to update cache delta:', error.message);
     lapiClient.updateStatus(false, error);
+    recordPrimaryRefreshResult(error);
     if (options.throwOnError) throw error;
   }
 }
@@ -2278,6 +2344,7 @@ async function refreshLatestWindow(): Promise<void> {
     }).catch((error) => {
       state.setReconcileWindowState(reconcileStateBeforeRefresh);
       publishCleanupChanges(removed);
+      recordPrimaryRefreshResult(error);
       throw error;
     });
     let publishedRevision: string | null = null;
@@ -2286,7 +2353,9 @@ async function refreshLatestWindow(): Promise<void> {
       prepareDashboardStatsAfterRefreshInBackground(dataChanged, undefined, 'latest-window refresh');
       cache.lastUpdate = new Date(now).toISOString();
       instanceLastUpdates.set(primaryInstance.id, cache.lastUpdate);
+      instanceCoverage.set(primaryInstance.id, cache.lastUpdate);
       lapiClient.updateStatus(true, null);
+      recordPrimaryRefreshResult(null);
       state.cacheRefreshCompletedAt = new Date().toISOString();
       publishedRevision = state.cacheRefreshCompletedAt;
       console.log(`Latest-window refresh complete: ${summary.alerts} alerts and ${summary.decisions} decisions synced.`);
@@ -2376,7 +2445,8 @@ function publishCleanupChanges(removed: CleanupResult): void {
   if (removed.alerts === 0 && removed.decisions === 0) return;
   prepareDashboardStatsAfterRefreshInBackground(true, undefined, 'retention cleanup');
   state.cacheRefreshCompletedAt = new Date().toISOString();
-  publishCacheUpdate(state.cacheRefreshCompletedAt);
+  // Cleanup removes old rows of every instance.
+  publishCacheUpdate(state.cacheRefreshCompletedAt, config.instances.map((instance) => instance.id));
 }
 
 async function maybeRunIncrementalVacuum(): Promise<void> {
@@ -2842,6 +2912,7 @@ async function ensureAuth(context: HonoContext, next: HonoNext): Promise<Respons
     planDueReconcileWindows,
     recordReconcileWindowSuccess,
     runPlannedReconcileWindows,
+    settleRefreshStatus,
     finishReconcilePlan,
     syncHistory,
     updateCacheDelta,

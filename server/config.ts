@@ -26,7 +26,7 @@ import { hasLegacyConnectionEnvironment, loadInstancesConfig, type CrowdsecInsta
 
 export type AlertFilterMode = 'default' | 'new' | 'legacy';
 export type TimeFormat = 'browser' | '12h' | '24h';
-export type OidcUnmatchedRole = 'deny' | 'admin' | 'read-only';
+export type OidcUnmatchedRole = 'deny' | 'admin' | 'operator' | 'read-only';
 export const DEFAULT_OIDC_SCOPE = 'openid profile email';
 
 // OIDC settings editable in Settings, with the environment name the application config translates to
@@ -38,6 +38,7 @@ const OIDC_SETTING_ENV = [
   ['oidcScope', 'AUTH_OIDC_SCOPE', 'auth.oidc.scope'],
   ['oidcGroupsClaim', 'AUTH_OIDC_GROUPS_CLAIM', 'auth.oidc.groupsClaim'],
   ['oidcAdminGroups', 'AUTH_OIDC_ADMIN_GROUPS', 'auth.oidc.adminGroups'],
+  ['oidcOperatorGroups', 'AUTH_OIDC_OPERATOR_GROUPS', 'auth.oidc.operatorGroups'],
   ['oidcReadOnlyGroups', 'AUTH_OIDC_READ_ONLY_GROUPS', 'auth.oidc.readOnlyGroups'],
   ['oidcUnmatchedRole', 'AUTH_OIDC_UNMATCHED_ROLE', 'auth.oidc.unmatchedRole'],
   ['oidcEndSession', 'AUTH_OIDC_END_SESSION', 'auth.oidc.endSession'],
@@ -82,6 +83,7 @@ export interface DashboardAuthConfig {
   oidcScope: string;
   oidcGroupsClaim: string;
   oidcAdminGroups: string[];
+  oidcOperatorGroups: string[];
   oidcReadOnlyGroups: string[];
   oidcUnmatchedRole: OidcUnmatchedRole;
   /** null when unset; the default then depends on the install, see createDashboardAuth. */
@@ -127,6 +129,8 @@ export interface RuntimeConfig {
   metricsSidebarVisibleManaged: boolean;
   statisticsSidebarVisible: boolean;
   statisticsSidebarVisibleManaged: boolean;
+  /** Warn on the data pages when an instance's last sync ended partial or failed. */
+  syncWarningVisible: boolean;
   /** CONFIG_ variables applied on top of the config file at startup. */
   configEnvironmentOverrides: ConfigEnvironmentOverride[];
   idleRefreshIntervalMs: number;
@@ -167,6 +171,8 @@ export interface RuntimeConfig {
   sqliteJournalSizeLimitBytes: number;
   dbQueryTimeoutMs: number;
   dbAnalyticsQueryTimeoutMs: number;
+  /** Limit for whole-cache index rebuilds after a bulk import. */
+  dbMaintenanceTimeoutMs: number;
   notificationSecretKey?: string;
   notificationAllowPrivateAddresses: boolean;
   notificationDebugPayloads: boolean;
@@ -268,8 +274,8 @@ export function parseOptionalBooleanEnv(value: string | undefined): boolean | nu
 export function parseOidcUnmatchedRole(value: string | undefined): OidcUnmatchedRole {
   const normalized = value?.trim().toLowerCase();
   if (!normalized) return 'deny';
-  if (normalized === 'deny' || normalized === 'admin' || normalized === 'read-only') return normalized;
-  throw new Error('Invalid AUTH_OIDC_UNMATCHED_ROLE value. Must be one of: deny, admin, read-only.');
+  if (normalized === 'deny' || normalized === 'admin' || normalized === 'operator' || normalized === 'read-only') return normalized;
+  throw new Error('Invalid AUTH_OIDC_UNMATCHED_ROLE value. Must be one of: deny, admin, operator, read-only.');
 }
 
 export function parseOidcScope(value: string | undefined): string {
@@ -330,6 +336,7 @@ function parseDashboardAuthConfig(env: NodeJS.ProcessEnv): DashboardAuthConfig {
     oidcScope: parseOidcScope(resolveRenamedEnv(env, 'AUTH_OIDC_SCOPE', 'CROWDSEC_AUTH_OIDC_SCOPE')),
     oidcGroupsClaim: resolveRenamedEnv(env, 'AUTH_OIDC_GROUPS_CLAIM', 'CROWDSEC_AUTH_OIDC_GROUPS_CLAIM')?.trim() || 'groups',
     oidcAdminGroups: parseCsvEnv(resolveRenamedEnv(env, 'AUTH_OIDC_ADMIN_GROUPS', 'CROWDSEC_AUTH_OIDC_ADMIN_GROUPS')),
+    oidcOperatorGroups: parseCsvEnv(env.AUTH_OIDC_OPERATOR_GROUPS),
     oidcReadOnlyGroups: parseCsvEnv(resolveRenamedEnv(env, 'AUTH_OIDC_READ_ONLY_GROUPS', 'CROWDSEC_AUTH_OIDC_READ_ONLY_GROUPS')),
     oidcUnmatchedRole: parseOidcUnmatchedRole(resolveRenamedEnv(env, 'AUTH_OIDC_UNMATCHED_ROLE', 'CROWDSEC_AUTH_OIDC_UNMATCHED_ROLE')),
     oidcEndSession: parseOptionalBooleanEnv(env.AUTH_OIDC_END_SESSION),
@@ -502,6 +509,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     metricsSidebarVisibleManaged: hasEnv(env, 'UI_METRICS_SIDEBAR_VISIBLE'),
     statisticsSidebarVisible: parseBooleanEnv(env.UI_STATISTICS_SIDEBAR_VISIBLE, true),
     statisticsSidebarVisibleManaged: hasEnv(env, 'UI_STATISTICS_SIDEBAR_VISIBLE'),
+    syncWarningVisible: parseBooleanEnv(env.UI_SYNC_WARNING_VISIBLE, false),
     configEnvironmentOverrides: [],
     idleRefreshIntervalMs: parseRefreshInterval(env.CROWDSEC_IDLE_REFRESH_INTERVAL || '10m'),
     idleThresholdMs: parseRefreshInterval(env.CROWDSEC_IDLE_THRESHOLD || '2m'),
@@ -544,6 +552,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     sqliteJournalSizeLimitBytes: 128 * 1024 * 1024,
     dbQueryTimeoutMs: parsePositiveIntervalEnv(env.DB_QUERY_TIMEOUT, '30s'),
     dbAnalyticsQueryTimeoutMs: parsePositiveIntervalEnv(env.DB_ANALYTICS_QUERY_TIMEOUT, '60s'),
+    dbMaintenanceTimeoutMs: parsePositiveIntervalEnv(env.DB_MAINTENANCE_TIMEOUT, '1h'),
     notificationSecretKey,
     notificationAllowPrivateAddresses: parseBooleanEnv(env.NOTIFICATION_ALLOW_PRIVATE_ADDRESSES, true),
     notificationDebugPayloads: parseBooleanEnv(env.NOTIFICATION_DEBUG_PAYLOADS, false),

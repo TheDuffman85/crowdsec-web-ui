@@ -8,13 +8,30 @@ The browser UI authenticates with the HTTP-only `crowdsec_web_ui_session` cookie
 
 Protected application routes also ensure the backend can authenticate to CrowdSec LAPI. If LAPI login fails, they return `502`.
 
-`ui.readOnly: true` or a read-only user role blocks enforcement and management writes. Blocked requests return:
+`ui.readOnly: true` or a read-only user role blocks enforcement and management writes. The operator role may delete single decisions (`DELETE /api/decisions/:id` and `DELETE /api/instances/:instanceId/decisions/:id`) and is otherwise blocked like a read-only user. `/api/config` reports the session's access in `permissions` (`mode`, `can_manage_enforcement`, `can_delete_decision`, `can_manage_settings`). Blocked requests return:
 
 ```json
 { "error": "Read-only mode is enabled", "code": "READ_ONLY" }
 ```
 
 Read-only mode still allows user preferences and notification read-state writes.
+
+### Instance scope
+
+With several CrowdSec instances, an operator or read-only account can be limited to some of them (`instanceScope` in the user API below). Administrators always see every instance. For a limited session:
+
+- `/api/config` and `/api/instances` list only its instances, and their status, sync and metrics fields cover only those.
+- List, facet, session, statistics, dashboard, map, allowlist, metrics, and manual-lookup routes return only rows of its instances, including for `instance=all`.
+- A request naming another instance, by query parameter or in the path, returns `404` with the same body as an unknown instance (`400` `Unknown instance` for `/api/statistics`).
+- The public `/api/health/lapi` is not scoped: it lists every configured instance, with its ID, name, and connection status, to any caller.
+- `/api/notifications` lists only notifications about its instances (`metadata.instance_id`, or `metadata.instance_ids` when all of them are its own); notifications without an instance are left out. Marking others as read returns `404`, and `bulk-read` skips them. `/api/notifications/settings` returns no channels or rules.
+- The cache-update WebSocket sends only updates that concern its instances, with `instance_ids` reduced to them. The scope is read when the socket connects.
+
+An account whose scope names only instances that are no longer configured receives `403` from every protected API, and `/api/auth/status` reports `noInstanceAccess: true`:
+
+```json
+{ "error": "No CrowdSec instance is assigned to this account", "code": "NO_INSTANCE_ACCESS" }
+```
 
 ## Common Behavior
 
@@ -87,7 +104,7 @@ Names are limited to 80 characters, queries to 4096 characters, and named filter
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | GET | `/api/health` | Public liveness check. Always returns `200` with `{ "status": "ok", "lapi": { "status": "healthy" \| "partial" \| "offline", "connected": boolean } }`. `connected` is `true` only when every configured LAPI instance is connected. |
-| GET | `/api/health/lapi` | Public LAPI readiness check. Returns `200` when every instance is connected and `503` otherwise, with `{ "status", "connected", "instances": [{ "id", "name", "connected", "last_check", "offline_since" }] }`. Optional `instance=<id>` checks one instance; an unknown ID returns `404`. |
+| GET | `/api/health/lapi` | Public LAPI readiness check. Returns `200` when every instance is connected and `503` otherwise, with `{ "status", "connected", "instances": [{ "id", "name", "connected", "last_check", "offline_since", "sync_state", "synced_through" }] }`. `sync_state` is the result of the instance's latest cache sync (`idle` before the first one, `syncing`, `complete`, `partial`, or `failed`), and `synced_through` is the end of the latest LAPI window committed to the cache, or `null`. Neither affects the status code. Optional `instance=<id>` checks one instance; an unknown ID returns `404`. |
 
 Both health routes read the connection state the server already tracks from LAPI login, machine heartbeats, and synchronization; they never contact LAPI themselves and do not count as user activity for idle mode. LAPI error messages are not included. Instances report as not connected until their first successful check.
 
@@ -103,11 +120,11 @@ These routes are mounted below `/api/auth`. Auth setup/login routes are availabl
 | POST | `/api/auth/logout` | Clear the session cookie. SSO sessions may return a provider `redirectUrl` for RP-initiated logout. |
 | GET | `/api/auth/me` | Current authenticated session user. |
 | GET | `/api/auth/settings` | Auth settings visible to the current user. Non-admin sessions only receive their own `hasPassword`, `passkeysAvailable`, `totpEnabled`, and `authMethod`; administrators also receive the OIDC settings metadata and password-login state. `passwordLoginManaged` is `true` when `auth.passwordLogin.enabled` is set; `passwordLoginFallback` is `true` when the configuration disables password login but it stays enabled because neither OIDC nor an administrator passkey is configured. `oidcAutoLogin` is the saved auto-login setting; `oidcAutoLoginActive` is `false` while it lacks a configured OIDC provider or disabled password login. `managedSettings` maps each field that the application config locks, such as `oidcClientId` or `disablePasswordLogin`, to `{ path, env? }`: its config path and, when a `CONFIG_*` variable sets it, that variable's name. |
-| PUT | `/api/auth/settings` | Admin-only auth settings update. Can disable password login and configure OIDC issuer, client ID, client secret, scopes, groups claim, admin groups, read-only groups, unmatched-user policy, whether logout also ends the identity provider session, back-channel logout, OIDC auto-login, and linking by username (`oidcAutoLinkUsername`). Returns `409` with `code: "MANAGED_BY_CONFIG"` when the body changes password login or an OIDC field that the application config sets. |
+| PUT | `/api/auth/settings` | Admin-only auth settings update. Can disable password login and configure OIDC issuer, client ID, client secret, scopes, groups claim, admin groups, operator groups (`oidcOperatorGroups`), read-only groups, unmatched-user policy, whether logout also ends the identity provider session, back-channel logout, OIDC auto-login, and linking by username (`oidcAutoLinkUsername`). Returns `409` with `code: "MANAGED_BY_CONFIG"` when the body changes password login or an OIDC field that the application config sets. |
 | POST | `/api/auth/change-password` | Change the current user's password. The user must be logged in with password auth. The new password must differ from the current one. Clears a pending password change. |
-| GET | `/api/auth/users` | Admin-only list of users with `id`, `username`, `role`, `source` (`local` or `oidc`), `disabled`, `passwordChangeRequired`, `totpEnabled`, `passkeyCount`, `oidcLink` (the linked SSO identity and its role, which is `null` after the provider denied it, or `null`), `createdAt`, `lastLoginAt` and `lastLoginMethod` (`password`, `passkey`, or `oidc`; both `null` until a sign-in is recorded), and `current` (the signed-in user). |
-| POST | `/api/auth/users` | Admin-only. Create a local user with `username`, `password`, `role` (`admin` or `read-only`), and optional `requirePasswordChange` (default `true`). Returns `201`, or `409` when the username exists. |
-| PATCH | `/api/auth/users/:id` | Admin-only. Change a local user's `role` and/or `disabled` state. Disabling ends the user's sessions. |
+| GET | `/api/auth/users` | Admin-only list of users with `id`, `username`, `role`, `source` (`local` or `oidc`), `disabled`, `passwordChangeRequired`, `totpEnabled`, `passkeyCount`, `oidcLink` (the linked SSO identity and its role, which is `null` after the provider denied it, or `null`), `createdAt`, `lastLoginAt` and `lastLoginMethod` (`password`, `passkey`, or `oidc`; both `null` until a sign-in is recorded), and `current` (the signed-in user), and `instanceScope` (the instance IDs a local account is limited to, or `null` for every instance). |
+| POST | `/api/auth/users` | Admin-only. Create a local user with `username`, `password`, `role` (`admin`, `operator`, or `read-only`), optional `requirePasswordChange` (default `true`), and optional `instanceScope` (a list of configured instance IDs, or `null` for every instance; the default). Returns `201`, or `409` when the username exists. |
+| PATCH | `/api/auth/users/:id` | Admin-only. Change a local user's `role`, `disabled` state, and/or `instanceScope` (a list of configured instance IDs, or `null` for every instance). Disabling ends the user's sessions. A new scope applies from the user's next request. `instanceScope` returns `400` for an unknown instance or an empty list. A list stays a limit even when it names every configured instance; only `null` gives the account instances added later and the notifications and settings reserved for unlimited accounts. |
 | POST | `/api/auth/users/:id/password` | Admin-only. Set a local user's password with `password` and optional `requirePasswordChange` (default `true`). Ends the user's sessions. |
 | POST | `/api/auth/users/:id/reset-mfa` | Admin-only. Remove a local user's TOTP enrollment and passkeys and end their sessions. |
 | POST | `/api/auth/users/:id/unlink-oidc` | Admin-only. Remove the user's linked SSO identity and end their sessions. Returns `400` for your own account and when this would remove the last administrator access. |
@@ -165,6 +182,20 @@ Names are limited to 60 characters. Logos may be PNG, JPEG, GIF, WebP, or SVG im
 
 Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. Sending all values as `null` restores the default colors.
 
+## External Links
+
+Links configured under **Settings → Links** that open alerts and decisions in other tools. See [External links](CONFIGURATION.md#external-links) for the placeholders.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/external-links` | Return `{ links }` in their configured order. Every signed-in user can read them. Users limited to some instances only receive links for those instances, and `instance_ids` lists only those instances. |
+| POST | `/api/external-links` | Create a link. Body: `{ "name": "Grafana", "url": "https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}", "description": null, "applies_to": "all", "time_padding_minutes": 15, "instance_ids": null }`. `description`, `applies_to` (`all`, `alerts`, or `decisions`; default `all`), `time_padding_minutes` (default `15`), and `instance_ids` (`null` for every instance) are optional. Returns `201` with the link. At most 50 links. Blocked in read-only mode. |
+| PUT | `/api/external-links/:id` | Replace a link. Same body as `POST`. Blocked in read-only mode. |
+| DELETE | `/api/external-links/:id` | Delete a link. Blocked in read-only mode. |
+| PUT | `/api/external-links/order` | Reorder the links. Body: `{ "ids": ["...", "..."] }` naming every link once; `409` when the list does not match the stored links. Blocked in read-only mode. |
+
+Each link has `id`, `name`, `url`, `description`, `applies_to`, `time_padding_minutes`, `instance_ids`, `created_at`, and `updated_at`. An invalid link returns `400` with `{ "error", "code", "values" }`, where `code` is one of `nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`, `schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, `descriptionTooLong`, `invalidAppliesTo`, `invalidTimePadding`, `instancesRequired`, or `unknownInstance`.
+
 ## Alerts
 
 | Method | Endpoint | Description |
@@ -188,7 +219,7 @@ Alert records expose the most frequent event target as `target` and the total nu
 
 Set `include_decisions=false` to omit decision hydration from paginated lists or single-instance alert details. Bulk deletion accepts `ids` in single-instance deployments or instance-qualified `refs` as described above.
 
-`GET /api/alerts/sessions` accepts `page`, `page_size`, and the filters of the paginated alert endpoint. Filters apply first, then matching alerts from one instance, IP or range, and simulation state join a session until more than 30 minutes separate two consecutive alerts. Alerts with any other source stay in sessions of their own. Each row has `key`, `alert_count`, `first_seen`, `last_seen`, `scenario_groups` (per kind, with up to 25 of the most frequent scenarios), `scenario_count`, `targets` (the three most frequent), `target_count`, `decision_alert_ids` (the newest 500 of its alerts that have decisions, for the `alert_id` decision filter), and `latest`, the session's newest alert with `decision_summary` totals for the session. When a session has more than 2,000 alerts those totals cover its newest 2,000 and `decision_summary_partial` is `true`. `pagination` carries `page`, `page_size`, `has_more`, `total_alerts`, and `unfiltered_total_alerts`; there is deliberately no session total, because counting sessions requires reading every matching alert.
+`GET /api/alerts/sessions` accepts `page`, `page_size`, and the filters of the paginated alert endpoint. Filters apply first, then matching alerts from one instance, IP or range, and simulation state join a session until more than 30 minutes separate two consecutive alerts. Alerts with any other source stay in sessions of their own. Each row has `key`, `alert_count`, `first_seen`, `last_seen` (when its newest alert started), `ended_at` (when the last of its alerts ended, which an older, longer alert can make later than `last_seen`), `machine` (the machine that raised every alert, or `null` when they differ or none is known), `scenario_groups` (per kind, with up to 25 of the most frequent scenarios), `scenario_count`, `targets` (the three most frequent), `target_count`, `decision_alert_ids` (the newest 500 of its alerts that have decisions, for the `alert_id` decision filter), and `latest`, the session's newest alert with `decision_summary` totals for the session. When a session has more than 2,000 alerts those totals cover its newest 2,000 and `decision_summary_partial` is `true`. `pagination` carries `page`, `page_size`, `has_more`, `total_alerts`, and `unfiltered_total_alerts`; there is deliberately no session total, because counting sessions requires reading every matching alert.
 
 Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|target|machine|origin|decision`. The `decision` facet returns `active`, `expired`, and an empty value for alerts without decisions. Facets accept the same filters as the paginated alert endpoint, plus optional case-insensitive `search`, `offset` (clamped to `0–500`), and `limit` (default `10`, maximum `50`). A facet value can include a `label`; the browser displays that label while applying `value` as the exact `=` predicate. Instance and machine facets therefore retain stable IDs while showing configured names or aliases, and `search` matches both values and labels. Multi-origin and multi-target alerts contribute once to each distinct origin or target bucket. The requested field's own predicates are removed so counts remain disjunctive. Facet requests return `400` for unsupported fields and `504` when their isolated five-second query budget is exhausted.
 
@@ -202,8 +233,8 @@ Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|
 | POST | `/api/decisions/bulk-add` | Add the same manual decision for up to 500 IPs or ranges in one LAPI request per target instance. Body: `{ "values": ["1.2.3.4", "198.51.100.0/24"], "duration": "4h" }` plus the optional fields of `POST /api/decisions` except `ip`. Duplicates are ignored. Allowlisted values are skipped instead of refusing the request: the response lists them in `allowlisted` (each with its matching instances) next to `added`, `results`, `succeeded`, and `failed`; resend them with `bypass_allowlist: true` to add them anyway. Blocked in read-only mode. |
 | POST | `/api/decisions/manual-lookup` | Find the active manual decisions (origins `cscli`, `cscli-import`, and `console`; this Web UI adds decisions as `cscli`) for up to 500 IPs or ranges. Body: `{ "values": ["1.2.3.4"] }`. Returns `{ "decisions": [{ "value": "1.2.3.4", "instance_id": "default", "stop_at": "..." }] }` with one entry per value and instance and the latest expiry. Values match exactly; a range decision does not cover the IPs inside it. Simulated decisions are ignored. The Statistics page uses it to mark values that already received a decision. |
 | POST | `/api/decisions/bulk-delete` | Delete multiple decisions by numeric ID. Body: `{ "ids": [10, "11"] }`. Blocked in read-only mode. |
-| DELETE | `/api/decisions/:id` | Delete one decision from CrowdSec LAPI and local cache. `:id` must be numeric. Blocked in read-only mode. |
-| DELETE | `/api/instances/:instanceId/decisions/:id` | Delete one decision from a specific instance and its local cache. Blocked in read-only mode. |
+| DELETE | `/api/decisions/:id` | Delete one decision from CrowdSec LAPI and local cache. `:id` must be numeric. Allowed for administrators and operators; blocked in read-only mode. |
+| DELETE | `/api/instances/:instanceId/decisions/:id` | Delete one decision from a specific instance and its local cache. Allowed for administrators and operators; blocked in read-only mode. |
 
 Supported decision query parameters: `instance`, `include_expired`, `page`, `page_size`, `q`, `alert_id`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `hide_duplicates`, `tz_offset`, `browser_tz`.
 
@@ -289,7 +320,7 @@ Entry pages contain the `allowlist` summary, `data`, and the same `pagination` o
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | POST | `/api/cleanup/by-ip` | Delete cached/LAPI alerts and decisions for one IP address or range. Body: `{ "ip": "1.2.3.4" }`; optional `scope` and `instance_id` select targets. Blocked in read-only mode. |
-| POST | `/api/cache/refresh` | Run a manual refresh with `{ "mode": "delta" \| "latest" \| "full" }`. Requires manual refresh to be enabled; returns `409` when another refresh is running. |
+| POST | `/api/cache/refresh` | Run a manual refresh with `{ "mode": "delta" \| "latest" \| "full" }`. Requires manual refresh to be enabled; returns `409` when another refresh is running. `delta` and `latest` refresh each instance the account can see in that mode, publish completion even when nothing changed, evaluate notification rules afterwards, and return `502` naming each instance that failed. `full` rebuilds every instance; an account limited to some instances gets a generic error when it fails. |
 | POST | `/api/cache/clear` | Clear synced alert/decision data and run a bootstrap sync. Blocked in read-only mode. |
 
 Alert deletion, bulk deletion, and cleanup responses use:

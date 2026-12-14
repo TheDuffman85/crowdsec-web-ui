@@ -17,6 +17,7 @@ import type { LapiAllowlist, LapiClient } from '../lapi';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import type { DatabaseSyncWorker } from '../sync-worker-client';
 import { getPageRequest } from './request-parsing';
+import type { InstanceAccess } from './instance-access';
 
 type HonoContext = any;
 type HonoMiddleware = (context: HonoContext, next: () => Promise<void>) => Promise<Response | void>;
@@ -401,15 +402,18 @@ export function registerAllowlistRoutes(options: {
   ensurePublishedRevisionRead: HonoMiddleware;
   allowlistService: AllowlistService;
   isValidIpOrRange: (value: string) => boolean;
+  instanceAccess: InstanceAccess;
 }): void {
-  const { app, basePath, ensureAuth, ensurePublishedRevisionRead, allowlistService, isValidIpOrRange } = options;
+  const { app, basePath, ensureAuth, ensurePublishedRevisionRead, allowlistService, isValidIpOrRange, instanceAccess } = options;
+  // Limited users only reach the allowlists of their instances; a hidden one is unknown to them.
+  const resolveScope = (context: HonoContext) => instanceAccess.resolve(context, context.req.query('instance'));
   const unknownScope = (context: HonoContext, scope: string | undefined) => (
     context.json({ error: `Unknown CrowdSec instance scope "${scope}"` }, 404)
   );
 
   // Syncing writes the cache, so it must finish before the published-revision read starts.
   const ensureScopeSynced: HonoMiddleware = async (context, next) => {
-    const instances = allowlistService.resolveScope(context.req.query('instance'));
+    const instances = resolveScope(context);
     if (instances) await allowlistService.ensureSynced(instances);
     await next();
   };
@@ -417,7 +421,7 @@ export function registerAllowlistRoutes(options: {
   // Allowlists are read-only through LAPI, so read-only users may view them too.
   app.get(`${basePath}/api/allowlists`, ensureAuth, ensureScopeSynced, ensurePublishedRevisionRead, async (context) => {
     const scope = context.req.query('instance');
-    const instances = allowlistService.resolveScope(scope);
+    const instances = resolveScope(context);
     if (!instances) return unknownScope(context, scope);
     return context.json(await allowlistService.listAllowlists(instances, context.req.query('q') || ''));
   });
@@ -426,14 +430,14 @@ export function registerAllowlistRoutes(options: {
     const value = context.req.query('value')?.trim() || '';
     if (!isValidIpOrRange(value)) return context.json({ error: 'A valid IP address or range is required' }, 400);
     const scope = context.req.query('instance');
-    const instances = allowlistService.resolveScope(scope);
+    const instances = resolveScope(context);
     if (!instances) return unknownScope(context, scope);
     return context.json(await allowlistService.checkValue(instances, value));
   });
 
   app.get(`${basePath}/api/allowlists/:name/entries`, ensureAuth, ensureScopeSynced, ensurePublishedRevisionRead, async (context) => {
     const scope = context.req.query('instance');
-    const instances = allowlistService.resolveScope(scope);
+    const instances = resolveScope(context);
     if (!instances) return unknownScope(context, scope);
     const page = getPageRequest(context) ?? { page: 1, pageSize: 50 };
     const response = await allowlistService.listEntries(instances, context.req.param('name'), page, context.req.query('q') || '');

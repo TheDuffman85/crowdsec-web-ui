@@ -39,6 +39,7 @@
 #   journalSizeLimit: 128MiB # Retained cache WAL size after checkpoints; use unlimited to disable trimming.
 #   queryTimeout: 30s # Raise for very large databases or slow storage.
 #   analyticsQueryTimeout: 60s # Timeout for dashboard statistics queries.
+#   maintenanceTimeout: 1h # Index rebuild after a full sync; raise for very large caches.
 
 # ui:
 #   timeZone: browser # Or an IANA zone such as Europe/Berlin or UTC.
@@ -51,6 +52,8 @@
 #   statisticsSidebarVisible: true
 #   # Show the Metrics sidebar link. Omit to manage it from Settings.
 #   metricsSidebarVisible: true
+#   # Warn on the data pages when an instance's last sync did not complete.
+#   syncWarningVisible: false
 
 # updates:
 #   enabled: true
@@ -76,6 +79,7 @@
 #     scope: openid profile email
 #     groupsClaim: groups
 #     adminGroups: []
+#     operatorGroups: []
 #     readOnlyGroups: []
 #     unmatchedRole: deny
 #     endSession: false # Requires the post-logout redirect URI to be registered with the provider.

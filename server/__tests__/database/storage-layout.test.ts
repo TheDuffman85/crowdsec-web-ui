@@ -100,7 +100,8 @@ function createLegacyInstall(dataDir: string): void {
       ('language', 'de'),
       ('refresh_interval_ms', '30000'),
       ('dashboard_change_epoch', '7'),
-      ('sync_timestamp_format_version', '2');
+      ('sync_timestamp_format_version', '2'),
+      ('multi_instance_primary_id', 'default');
     INSERT INTO alerts (id, created_at, raw_data) VALUES (1, '2026-01-01T00:00:00.000Z', '{}');
     INSERT INTO auth_users (id, username, password_hash, totp_secret, totp_enabled, role, auth_provider, created_at, updated_at)
       VALUES (7, 'admin', 'hash', 'secret', 1, 'admin', 'password', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00-01:00');
@@ -112,6 +113,9 @@ function createLegacyInstall(dataDir: string): void {
       VALUES ('rule-legacy', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'Legacy threshold', 'alert-threshold', 1, 'warning', 60, '["channel-1"]', '{"window_minutes":60,"alert_threshold":10}');
     INSERT INTO pending_alert_deletions (alert_id, decision_ids_json, requested_at, attempt_count, last_error)
       VALUES ('default' || char(0) || '101', '["5001"]', '2026-01-03T00:00:00.000Z', 2, 'LAPI unavailable');
+    -- Queued by a version that did not key deletions by instance: the primary's alert.
+    INSERT INTO pending_alert_deletions (alert_id, decision_ids_json, requested_at, attempt_count, last_error)
+      VALUES ('102', '["5002"]', '2026-01-03T00:00:01.000Z', 0, NULL);
     INSERT INTO notifications (id, created_at, updated_at, rule_id, rule_name, rule_type, severity, title, message, read_at, metadata_json, deliveries_json, dedupe_key)
       VALUES ('notif-legacy', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', 'rule-legacy', 'Legacy threshold', 'alert-threshold', 'warning',
         'Threshold exceeded', '10 alerts matched.', NULL, '{"matched_alerts":10}', '[{"attempted_at":"2024-12-31T19:00:00-05:00"}]',
@@ -124,6 +128,34 @@ function createLegacyInstall(dataDir: string): void {
 }
 
 describe('CrowdsecDatabase storage layout', () => {
+  test('gives an ongoing outage kept without an instance the primary recorded in crowdsec.db', () => {
+    const dataDir = createDataDir();
+    const legacy = createLegacyDatabase(path.join(dataDir, 'crowdsec.db'));
+    legacy.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE notification_incidents (
+        rule_id TEXT NOT NULL,
+        incident_key TEXT NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        resolved_at TEXT,
+        PRIMARY KEY (rule_id, incident_key)
+      );
+      INSERT INTO meta (key, value) VALUES ('multi_instance_primary_id', 'edge');
+      -- Resolved history under the new key, from a time with several instances, gives way.
+      INSERT INTO notification_incidents VALUES
+        ('rule-lapi', 'edge:lapi-availability:offline', '2026-01-01T00:00:00.000Z', '2026-01-01T01:00:00.000Z', '2026-01-01T01:00:00.000Z'),
+        ('rule-lapi', 'lapi-availability:offline', '2026-02-01T00:00:00.000Z', '2026-02-01T00:05:00.000Z', NULL);
+    `);
+    legacy.close();
+
+    const db = new CrowdsecDatabase({ dataDir });
+    expect(db.listNotificationIncidentsByRule('rule-lapi')).toEqual([
+      expect.objectContaining({ incident_key: 'edge:lapi-availability:offline', first_seen_at: '2026-02-01T00:00:00.000Z', resolved_at: null }),
+    ]);
+    db.close();
+  });
+
   test('migrates durable data from crowdsec.db into a fresh state.db and starts with an empty cache', () => {
     const dataDir = createDataDir();
     createLegacyInstall(dataDir);
@@ -198,6 +230,11 @@ describe('CrowdsecDatabase storage layout', () => {
       decision_ids_json: '["5001"]',
       attempt_count: 2,
       last_error: 'LAPI unavailable',
+    }), expect.objectContaining({
+      // The primary is recorded only in crowdsec.db, whose cache part is not kept, so it is given here.
+      alert_id: 'default\u0000102',
+      decision_ids_json: '["5002"]',
+      completed_at: null,
     })]);
     expect(db.insertAlert({ $id: 101, $uuid: 'alert-101', $created_at: '2026-01-03T00:00:00.000Z', $message: 'deleted' })).toBe(false);
 

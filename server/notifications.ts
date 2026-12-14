@@ -30,6 +30,7 @@ import type {
 } from '../shared/contracts';
 import { CrowdsecDatabase } from './database';
 import type { MqttPublishConfig } from './notifications/mqtt-client';
+import { lapiAvailabilityIncidentPrefix } from './notifications/incident-keys';
 import {
   getNotificationProvider,
   type NotificationProviderPayload,
@@ -70,6 +71,8 @@ export interface NotificationServiceOptions {
   crowdsecUpdateChecker?: CrowdsecUpdateChecker;
   getLapiStatus?: () => LapiStatus;
   getLapiStatuses?: () => Array<{ instanceId: string; instanceName: string; status: LapiStatus }>;
+  /** The instance `getLapiStatus` reports on, so that its notifications reach users scoped to it. */
+  lapiInstance?: { id: string; name: string };
   outboundGuard: NotificationOutboundGuard;
   hostname?: string;
   secretStore: NotificationSecretStore;
@@ -111,7 +114,10 @@ interface NotificationDeliveryError extends Error {
 
 export interface NotificationService {
   listSettings: () => NotificationSettingsResponse;
-  listNotifications: (page?: number, pageSize?: number) => NotificationListResponse;
+  /** `instanceIds` limits the list to notifications about those instances; leave it out for all. */
+  listNotifications: (page?: number, pageSize?: number, instanceIds?: string[]) => NotificationListResponse;
+  /** Of `ids`, those a user limited to `instanceIds` may see. */
+  visibleNotificationIds: (ids: string[], instanceIds: string[]) => string[];
   createChannel: (input: UpsertNotificationChannelRequest) => Promise<NotificationChannel>;
   updateChannel: (id: string, input: UpsertNotificationChannelRequest) => Promise<NotificationChannel>;
   deleteChannel: (id: string) => Promise<void>;
@@ -142,6 +148,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   const crowdsecUpdateChecker = options.crowdsecUpdateChecker;
   const getLapiStatus = options.getLapiStatus;
   const getLapiStatuses = options.getLapiStatuses;
+  const lapiInstance = options.lapiInstance ?? { id: 'default', name: 'CrowdSec' };
   const outboundGuard = options.outboundGuard;
   const secretStore = options.secretStore;
   const debugPayloads = options.debugPayloads === true;
@@ -152,6 +159,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   return {
     listSettings,
     listNotifications,
+    visibleNotificationIds,
     createChannel,
     updateChannel,
     deleteChannel,
@@ -173,11 +181,18 @@ export function createNotificationService(options: NotificationServiceOptions): 
     return { channels: loadChannels(true), rules: loadRules() };
   }
 
-  function listNotifications(page = 1, pageSize = 50): NotificationListResponse {
-    const total = database.countNotifications();
+  function visibleNotificationIds(ids: string[], instanceIds: string[]): string[] {
+    return database.listScopedNotificationIds(instanceIds, ids);
+  }
+
+  function listNotifications(page = 1, pageSize = 50, instanceIds?: string[]): NotificationListResponse {
+    const total = instanceIds ? database.countScopedNotifications(instanceIds) : database.countNotifications();
     const safePage = Math.max(1, page);
     const safePageSize = Math.max(1, pageSize);
-    const data = database.listNotificationsPage(safePage, safePageSize).map((row) => ({
+    const rows = instanceIds
+      ? database.listScopedNotificationsPage(safePage, safePageSize, instanceIds)
+      : database.listNotificationsPage(safePage, safePageSize);
+    const data = rows.map((row) => ({
       id: String(row.id),
       rule_id: String(row.rule_id),
       rule_name: String(row.rule_name),
@@ -200,8 +215,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
         total_pages: Math.ceil(total / safePageSize),
         unfiltered_total: total,
       },
-      selectable_ids: database.listNotificationIds(),
-      unread_count: database.countUnreadNotifications(),
+      selectable_ids: instanceIds ? database.listScopedNotificationIds(instanceIds) : database.listNotificationIds(),
+      unread_count: instanceIds ? database.countScopedNotifications(instanceIds, true) : database.countUnreadNotifications(),
     };
   }
 
@@ -805,7 +820,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
         window_minutes: config.window_minutes,
         filters: toMetaRecord(config.filters),
       },
-    }, [...currentAlertCounts.keys()])];
+    // Both windows feed the counts in the message, so the notification belongs to every instance in
+    // either: an account limited to some instances must not see counts from the others.
+    }, [...currentAlertCounts.keys(), ...previousAlertCounts.keys()])];
   }
 
   async function evaluateAlertThresholdRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
@@ -1055,22 +1072,27 @@ export function createNotificationService(options: NotificationServiceOptions): 
     const config = normalizeRuleConfig('lapi-availability', rule.config);
     const candidates: NotificationCandidate[] = [];
     const activeIncidents = loadActiveIncidents(rule.id);
-    const statuses = getLapiStatuses?.() || [{ instanceId: 'default', instanceName: 'CrowdSec', status: getLapiStatus!() }];
+    const statuses = getLapiStatuses?.() || [{ instanceId: lapiInstance.id, instanceName: lapiInstance.name, status: getLapiStatus!() }];
     for (const { instanceId, instanceName, status } of statuses) {
-      const incidentPrefix = getLapiStatuses ? `${encodeURIComponent(instanceId)}:lapi-availability` : 'lapi-availability';
+      const incidentPrefix = lapiAvailabilityIncidentPrefix(instanceId);
       const activeOutageIncident = activeIncidents.get(`${incidentPrefix}:offline`);
-      if (!status.isConnected && status.offline_since) {
-        const outageDurationSeconds = Math.max(0, Math.floor((now.getTime() - new Date(status.offline_since).getTime()) / 1_000));
-        if (outageDurationSeconds >= config.outage_threshold_seconds) {
+      if (!status.isConnected) {
+        // An outage already reported lasts until the instance is seen connected again, dated from its
+        // incident: after a restart the client dates it from its own first failed check instead, and
+        // can report no time at all before that check.
+        const offlineSince = activeOutageIncident?.firstSeenAt ?? status.offline_since;
+        if (!offlineSince) continue;
+        const outageDurationSeconds = Math.max(0, Math.floor((now.getTime() - new Date(offlineSince).getTime()) / 1_000));
+        if (activeOutageIncident || outageDurationSeconds >= config.outage_threshold_seconds) {
           candidates.push(withInstanceContext({
             dedupeKey: `${incidentPrefix}:offline`,
             title: t('server.notifications.lapiUnavailable.title', { ruleName: rule.name }),
             message: t('server.notifications.lapiUnavailable.message', { seconds: outageDurationSeconds }),
-            incidentStartedAt: status.offline_since,
+            incidentStartedAt: offlineSince,
             metadata: {
               instance_id: instanceId,
               instance_name: instanceName,
-              offline_since: status.offline_since,
+              offline_since: offlineSince,
               last_check: status.lastCheck,
               last_error: status.lastError,
               outage_threshold_seconds: config.outage_threshold_seconds,
@@ -1118,14 +1140,15 @@ export function createNotificationService(options: NotificationServiceOptions): 
     return [...counts.values()].reduce((total, count) => total + count, 0);
   }
 
+  /**
+   * Records the instances a notification is about. The metadata is written with a single configured
+   * instance too: accounts limited to instances only see notifications that name theirs. The title
+   * names the instances only when several are configured.
+   */
   function withInstanceContext(
     candidate: NotificationCandidate,
     instances: Array<string | { id: string; name: string }>,
   ): NotificationCandidate {
-    if (!instanceAware) {
-      return candidate;
-    }
-
     const namesById = new Map<string, string>();
     for (const instance of instances) {
       const id = typeof instance === 'string' ? instance : instance.id;
@@ -1148,7 +1171,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
     return {
       ...candidate,
-      title: `[${names.join(', ')}] ${candidate.title}`,
+      title: instanceAware ? `[${names.join(', ')}] ${candidate.title}` : candidate.title,
       metadata,
     };
   }

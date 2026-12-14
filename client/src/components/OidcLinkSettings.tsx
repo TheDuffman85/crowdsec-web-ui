@@ -7,9 +7,9 @@ import { Badge } from "./ui/Badge";
 import { apiUrl, withBasePath } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
 import { useI18n } from "../lib/i18n";
+import { userRoleLabelKey, type UserRole } from "../lib/roles";
 import { useDateTime } from "../lib/dateTime";
 
-type UserRole = 'admin' | 'read-only';
 
 interface OidcLinkStatus {
     /** OIDC is configured and this account has local credentials to link it to. */
@@ -237,7 +237,7 @@ export function OidcLinkSettings({ inputClass, labelClass, showToast }: OidcLink
     if (!status || (!status.available && !status.link)) return null;
 
     const { link } = status;
-    const roleLabel = (role: UserRole) => role === 'admin' ? t("pages.settings.userRoleAdmin") : t("pages.settings.userRoleReadOnly");
+    const roleLabel = (role: UserRole) => t(userRoleLabelKey(role));
     const loginUrl = `${window.location.origin}${withBasePath('/login?local=1')}`;
 
     const startLink = async () => {

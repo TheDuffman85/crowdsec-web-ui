@@ -23,10 +23,10 @@ export function LapiStatus() {
         : total > 1 ? t('pages.dashboard.allLapisOnline') : t('common.online');
 
     return (
-        <div className={`flex items-center gap-1 whitespace-nowrap rounded-full bg-current/10 px-2 py-1 text-xs font-medium sm:px-2.5 sm:text-sm ${color.badge}`}>
+        <div title={`LAPI ${status}`} className={`flex items-center gap-1 whitespace-nowrap rounded-full bg-current/10 px-2 py-1 text-xs font-medium sm:px-2.5 sm:text-sm ${color.badge}`}>
             <span className={`mr-0.5 size-1.5 rounded-full sm:size-2 ${color.dot}`} aria-hidden="true" />
             <span>LAPI</span>
-            <span className={total > 1 ? 'sr-only' : undefined}>{status}</span>
+            <span className={total > 1 ? 'sr-only' : 'max-sm:sr-only'}>{status}</span>
             {total > 1 && (
                 <>
                     <span className="max-sm:sr-only">{t('pages.dashboard.lapisOnlineCount', { online, total })}</span>

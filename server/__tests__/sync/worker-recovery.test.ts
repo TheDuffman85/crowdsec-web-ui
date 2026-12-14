@@ -8,7 +8,7 @@ import { CrowdsecDatabase } from '../../database';
 import { DatabaseSyncWorker } from '../../sync-worker-client';
 
 type Request = { id: number; request: { type: string } };
-type Response = { id: number; error?: string };
+type Response = { id: number; error?: string; phase?: string };
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
@@ -17,10 +17,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function createWorker(timeoutMs = 5_000) {
+async function createWorker(timeoutMs = 5_000, maintenanceTimeoutMs?: number) {
   const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-recovery-'));
   const database = new CrowdsecDatabase({ cachePath: path.join(dir, 'test.db') });
-  const client = new DatabaseSyncWorker({ dbPath: database.cachePath, timeoutMs });
+  const client = new DatabaseSyncWorker({ dbPath: database.cachePath, timeoutMs, maintenanceTimeoutMs });
   const threads = new Set<Worker>();
   cleanups.push(async () => {
     const exits = [...threads].filter((thread) => !thread.exited).map((thread) => (
@@ -54,6 +54,8 @@ async function createWorker(timeoutMs = 5_000) {
 
 // Delay acknowledgements after the real worker has executed the SQL. This
 // exercises uncertain transaction state without depending on slow hardware.
+// Phase messages arrive while the request still runs, so they pass through:
+// only the final response proves the SQL has finished.
 function dropReply(thread: Worker, requestType: string) {
   const requests: string[] = [];
   const typesById = new Map<number, string>();
@@ -69,7 +71,7 @@ function dropReply(thread: Worker, requestType: string) {
   const onMessage = thread.listeners('message')[0] as (message: Response) => void;
   thread.off('message', onMessage);
   thread.on('message', (message: Response) => {
-    if (typesById.get(message.id) === requestType) received();
+    if (typesById.get(message.id) === requestType && message.phase === undefined) received();
     else onMessage(message);
   });
   return { requests, replyDropped };
@@ -228,3 +230,112 @@ test('terminates executing native SQL, rolls back its transaction, and releases 
   await client.runTransaction(() => client.setMeta('after_failure', 'committed'));
   expect(database.getMeta('after_failure')?.value).toBe('committed');
 });
+
+test('gives a full index rebuild its own limit and names the phase it timed out in', async () => {
+  const { database, client, captureThread } = await createWorker(60_000, 3_000);
+  database.insertDecision({
+    $id: 'decision-1',
+    $uuid: 'decision-uuid-1',
+    $alert_id: 1,
+    $created_at: '2026-12-01T00:00:00.000Z',
+    $stop_at: '2026-12-31T00:00:00.000Z',
+    $value: '192.0.2.1',
+    $type: 'ban',
+    $origin: 'lists',
+    $scenario: 'blocklist-import',
+    $raw_data: JSON.stringify({ id: 'decision-1', value: '192.0.2.1' }),
+  });
+  // Stall only the last step of the rebuild: mapping decision search rows.
+  database.db.exec(`
+    CREATE TRIGGER slow_mapping BEFORE INSERT ON decision_fts_rows BEGIN
+      SELECT (WITH RECURSIVE c(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM c WHERE v < 1000000000000)
+        SELECT COUNT(*) FROM c);
+    END;
+  `);
+
+  await expect(client.rebuildSearchIndexes()).rejects.toThrow(
+    /3000ms timeout \(rebuild-search-indexes; phase "search index row mapping for decisions" running for \d+s\)/,
+  );
+
+  database.db.exec('DROP TRIGGER slow_mapping');
+  await captureThread();
+  await client.rebuildSearchIndexes();
+  expect(database.db.prepare('SELECT COUNT(*) AS count FROM decision_fts_rows').get()).toEqual({ count: 1 });
+}, 15_000);
+
+test('logs a stalled maintenance phase while it is still running', async () => {
+  const { database, client, thread } = await createWorker(60_000, 10 * 60_000);
+  database.insertDecision({
+    $id: 'decision-1',
+    $uuid: 'decision-uuid-1',
+    $alert_id: 1,
+    $created_at: '2026-12-01T00:00:00.000Z',
+    $stop_at: '2026-12-31T00:00:00.000Z',
+    $value: '192.0.2.1',
+    $raw_data: JSON.stringify({ id: 'decision-1', value: '192.0.2.1' }),
+  });
+  database.db.exec(`
+    CREATE TRIGGER slow_mapping BEFORE INSERT ON decision_fts_rows BEGIN
+      SELECT (WITH RECURSIVE c(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM c WHERE v < 1000000000000)
+        SELECT COUNT(*) FROM c);
+    END;
+  `);
+  const stalledPhase = 'search index row mapping for decisions';
+  let phaseReached!: () => void;
+  const reached = new Promise<void>((resolve) => { phaseReached = resolve; });
+  thread.on('message', (message: { phase?: string }) => {
+    if (message.phase === stalledPhase) phaseReached();
+  });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const stillRunning = () => log.mock.calls.filter(([line]) => (
+    String(line).includes(`${stalledPhase} still running`)
+  )).length;
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const failed = expect(client.rebuildSearchIndexes()).rejects.toThrow(stalledPhase);
+  await reached;
+  await vi.advanceTimersByTimeAsync(59_000);
+  expect(stillRunning()).toBe(0);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(stillRunning()).toBe(1);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(stillRunning()).toBe(2);
+  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  await failed;
+  // The deadline clears the phase timer along with the request.
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(stillRunning()).toBe(2);
+  database.db.exec('DROP TRIGGER slow_mapping');
+}, 15_000);
+
+test('names the phase when clearing the search index or flagging duplicates times out', async () => {
+  const { database, client, captureThread } = await createWorker(60_000, 3_000);
+  for (const id of ['decision-1', 'decision-2']) {
+    database.insertDecision({
+      $id: id,
+      $uuid: `${id}-uuid`,
+      $alert_id: 1,
+      $created_at: '2026-12-01T00:00:00.000Z',
+      $stop_at: id === 'decision-1' ? '2099-12-30T00:00:00.000Z' : '2099-12-31T00:00:00.000Z',
+      $value: '192.0.2.1',
+      $raw_data: JSON.stringify({ id, value: '192.0.2.1' }),
+    });
+  }
+  const stall = (name: string, event: string) => database.db.exec(`
+    CREATE TRIGGER ${name} ${event} BEGIN
+      SELECT (WITH RECURSIVE c(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM c WHERE v < 1000000000000)
+        SELECT COUNT(*) FROM c);
+    END;
+  `);
+
+  stall('slow_clear', 'BEFORE DELETE ON decision_fts_rows');
+  await expect(client.beginDeferredSearchIndexUpdates(false, true))
+    .rejects.toThrow(/3000ms timeout \(begin-deferred-search-indexes; phase "clearing search index"/);
+  database.db.exec('DROP TRIGGER slow_clear');
+
+  await captureThread();
+  stall('slow_flags', 'BEFORE UPDATE OF is_duplicate ON decisions');
+  await expect(client.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true }))
+    .rejects.toThrow(/3000ms timeout \(refresh-duplicate-flags; phase "flagging duplicates/);
+  database.db.exec('DROP TRIGGER slow_flags');
+}, 20_000);

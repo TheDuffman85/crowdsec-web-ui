@@ -58,7 +58,7 @@ pnpm run geoip:data
 
 The default local path is `./data/config.yaml`; use `CONFIG_FILE` only to select another existing file. For mTLS, replace password authentication with `type: mtls`, `certFile`, and `keyFile`.
 
-See the [configuration reference](README.md#configuration) for all fields, environment overrides, and secret formats.
+See the [configuration reference](CONFIGURATION.md) for all fields, environment overrides, and secret formats.
 
 ## Run and Build
 
@@ -129,11 +129,11 @@ These values apply when building a local production bundle or container image.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DOCKER_IMAGE_REF` | `theduffman85/crowdsec-web-ui` | Image checked for updates; accepts `owner/repo` or a registry-prefixed reference such as `ghcr.io/owner/repo`. |
-| `VITE_VERSION` | `0.0.0` | UI version and update-comparison value. |
-| `VITE_BRANCH` | `main` | UI branch label; `dev` enables development-build update comparisons. |
-| `VITE_COMMIT_HASH` | Empty | Commit shown in the sidebar and used by update logic. |
-| `VITE_BUILD_DATE` | Generated at build time | Build timestamp shown in the UI. |
-| `VITE_REPO_URL` | `https://github.com/TheDuffman85/crowdsec-web-ui` | Repository used for release and commit links. |
+| `VITE_VERSION` | `0.0.0` | UI version and update-comparison value. A UI build on the `dev` branch without it uses the build time (`YYYYMMDDHHMM`), shown as `dev-YYYYMMDDHHMM`. |
+| `VITE_BRANCH` | `main` | UI branch label; `dev` enables development-build update comparisons. A UI build without it uses the current git branch. |
+| `VITE_COMMIT_HASH` | Empty | Commit shown in the sidebar and used by update logic. A UI build without it uses the current git commit. |
+| `VITE_BUILD_DATE` | Build day (`YYYY-MM-DD`) | Build date shown as the tooltip of the version. |
+| `VITE_REPO_URL` | GitHub `origin` remote, else `https://github.com/TheDuffman85/crowdsec-web-ui` | Repository used for release and commit links. |
 
 ## Development and Test Environment
 
@@ -224,6 +224,7 @@ CrowdSec Web UI keeps normalized alert and decision history in SQLite.
 - Timed-out history requests retry with smaller windows down to `crowdsec.sync.alertSyncMinChunk`.
 - Failed bootstrap work retries in the background, starting after `crowdsec.sync.bootstrapRetryDelay` and doubling the delay after each failed attempt up to 15 minutes (with up to 20% jitter); a complete bootstrap resets the backoff. Partially imported caches remain available and are marked partial. With several instances, a retry re-synchronizes only the instances whose history is incomplete; the others stay current through their regular refresh.
 - Ending a deferred search-index import rebuilds the full-text index only if the deferral cleared it or a write skipped it, so a retry that imports nothing does not rewrite the index.
+- Sync worker requests time out after 10 minutes, and routine duplicate refreshes after 2. Work that scales with the whole cache uses `storage.maintenanceTimeout` (default `1h`): an unscoped index rebuild, clearing the search index, and the duplicate pass after a cache load. Report phases for such work from the worker with the `MaintenancePhaseListener`, so a timeout names the step it stopped in. A step still running after a minute is logged then and every 5 minutes after, and its duration is logged when it finishes.
 
 ### Refresh recovery
 

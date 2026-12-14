@@ -7,6 +7,11 @@ const AUTH_TIMEOUT_MS = 5_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
 type AliveWebSocket = WebSocket & { isAlive: boolean };
+/**
+ * For connections of users limited to some instances: the instances they may hear about, as
+ * `/api/config` listed them when they connected. Other connections are not in the map.
+ */
+const visibleInstances = new WeakMap<WebSocket, Set<string>>();
 
 export interface CacheUpdateWebSocketController {
   close: () => void;
@@ -24,7 +29,8 @@ export function attachCacheUpdateWebSocket(
   const socketPath = `${controller.config.basePath}/api/cache-updates`;
   const webSocketServer = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
-  webSocketServer.on('connection', (socket) => {
+  webSocketServer.on('connection', (socket, _request, instanceIds?: Set<string> | null) => {
+    if (instanceIds) visibleInstances.set(socket, instanceIds);
     // Protocol errors must only close the offending connection.
     socket.on('error', () => socket.terminate());
     const aliveSocket = socket as AliveWebSocket;
@@ -42,7 +48,17 @@ export function attachCacheUpdateWebSocket(
   const unsubscribe = controller.subscribeCacheUpdates((updatedAt, instanceIds) => {
     const payload = JSON.stringify({ type: 'cache-updated', updated_at: updatedAt, instance_ids: instanceIds });
     for (const socket of webSocketServer.clients) {
-      if (socket.readyState === WebSocket.OPEN) socket.send(payload);
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      const visible = visibleInstances.get(socket);
+      // An update without instances concerns everyone; others reach only users who see one of them.
+      if (!visible || instanceIds.length === 0) {
+        socket.send(payload);
+        continue;
+      }
+      const visibleIds = instanceIds.filter((id) => visible.has(id));
+      if (visibleIds.length > 0) {
+        socket.send(JSON.stringify({ type: 'cache-updated', updated_at: updatedAt, instance_ids: visibleIds }));
+      }
     }
   });
 
@@ -72,14 +88,14 @@ export function attachCacheUpdateWebSocket(
       return;
     }
 
-    void authorizeUpgrade(request, controller, host).then((authorized) => {
-      if (!authorized || socket.destroyed) {
+    void authorizeUpgrade(request, controller, host).then((authorization) => {
+      if (!authorization.authorized || socket.destroyed) {
         if (!socket.destroyed) rejectUpgrade(socket, 401, 'Unauthorized');
         return;
       }
       webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
         socket.off('error', onSocketError);
-        webSocketServer.emit('connection', webSocket, request);
+        webSocketServer.emit('connection', webSocket, request, authorization.instanceIds);
       });
     }).catch(() => {
       if (!socket.destroyed) rejectUpgrade(socket, 401, 'Unauthorized');
@@ -117,7 +133,13 @@ function isSameOrigin(request: IncomingMessage, host: string): boolean {
   }
 }
 
-async function authorizeUpgrade(request: IncomingMessage, controller: AppController, host: string): Promise<boolean> {
+interface UpgradeAuthorization {
+  authorized: boolean;
+  /** The instances the user may see, or null when that is every configured one. */
+  instanceIds: Set<string> | null;
+}
+
+async function authorizeUpgrade(request: IncomingMessage, controller: AppController, host: string): Promise<UpgradeAuthorization> {
   const headers = new Headers();
   for (const name of ['authorization', 'cookie', 'user-agent', 'x-forwarded-for', 'x-forwarded-proto', 'x-real-ip']) {
     const value = request.headers[name];
@@ -138,7 +160,12 @@ async function authorizeUpgrade(request: IncomingMessage, controller: AppControl
         timeout.unref();
       }),
     ]);
-    return response.ok;
+    if (!response.ok) return { authorized: false, instanceIds: null };
+    const body = await response.json().catch(() => null) as { instances?: Array<{ id?: unknown }> } | null;
+    if (!Array.isArray(body?.instances)) return { authorized: false, instanceIds: null };
+    const instanceIds = new Set(body.instances.flatMap((instance) => typeof instance?.id === 'string' ? [instance.id] : []));
+    const unrestricted = controller.config.instances.every((instance) => instanceIds.has(instance.id));
+    return { authorized: true, instanceIds: unrestricted ? null : instanceIds };
   } finally {
     if (timeout) clearTimeout(timeout);
   }

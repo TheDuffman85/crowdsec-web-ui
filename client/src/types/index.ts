@@ -161,6 +161,8 @@ export interface RefreshContextValue {
   isSyncing: boolean;
   manualRefreshEnabled?: boolean;
   lapiConnections?: Record<string, boolean> | null;
+  /** Whether the data pages warn about an incomplete last sync (`ui.syncWarningVisible`). */
+  syncWarningVisible?: boolean;
   refreshNow?: (mode: ManualRefreshMode) => Promise<void>;
 }
 

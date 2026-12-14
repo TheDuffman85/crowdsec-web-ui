@@ -9,6 +9,35 @@ import { decisionFromRow } from '../../normalized-record';
 import { createLegacyDatabase, createTestDatabase, createTestDatabasePath, tempDirs } from './harness';
 
 describe('CrowdsecDatabase notifications and runtime', () => {
+  test('renames unresolved incidents over resolved history but keeps unresolved ones under the new key', () => {
+    const db = createTestDatabase();
+    const incident = (ruleId: string, key: string, firstSeenAt: string, resolvedAt: string | null) => db.upsertNotificationIncident({
+      $rule_id: ruleId, $incident_key: key, $first_seen_at: firstSeenAt, $last_seen_at: firstSeenAt, $resolved_at: resolvedAt,
+    });
+    const legacy = 'lapi-availability:offline';
+    const current = 'default:lapi-availability:offline';
+    // Resolved history under the new key, from an earlier run with several instances.
+    incident('history', current, '2026-01-01T00:00:00.000Z', '2026-01-01T01:00:00.000Z');
+    incident('history', legacy, '2026-02-01T00:00:00.000Z', null);
+    // An unresolved incident already under the new key wins.
+    incident('active', current, '2026-03-01T00:00:00.000Z', null);
+    incident('active', legacy, '2026-03-02T00:00:00.000Z', null);
+    // Resolved legacy incidents stay as they are.
+    incident('resolved', legacy, '2026-04-01T00:00:00.000Z', '2026-04-01T01:00:00.000Z');
+
+    expect(db.renameActiveNotificationIncidents(legacy, current)).toBe(1);
+
+    const incidents = (ruleId: string) => db.listNotificationIncidentsByRule(ruleId)
+      .map((row) => ({ key: row.incident_key, first_seen_at: row.first_seen_at, resolved_at: row.resolved_at }));
+    expect(incidents('history')).toEqual([{ key: current, first_seen_at: '2026-02-01T00:00:00.000Z', resolved_at: null }]);
+    expect(incidents('active')).toEqual(expect.arrayContaining([
+      { key: current, first_seen_at: '2026-03-01T00:00:00.000Z', resolved_at: null },
+      { key: legacy, first_seen_at: '2026-03-02T00:00:00.000Z', resolved_at: null },
+    ]));
+    expect(incidents('resolved')).toEqual([{ key: legacy, first_seen_at: '2026-04-01T00:00:00.000Z', resolved_at: '2026-04-01T01:00:00.000Z' }]);
+    db.close();
+  });
+
   test('stores notification channels, rules, notifications, and cve cache', () => {
     const db = createTestDatabase();
 

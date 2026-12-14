@@ -479,7 +479,15 @@ describe('createApp API responses', () => {
     expect(await lapiHealth.json()).toEqual({
       status: 'healthy',
       connected: true,
-      instances: [{ id: 'default', name: 'CrowdSec', connected: true, last_check: expect.any(String), offline_since: null }],
+      instances: [{
+        id: 'default',
+        name: 'CrowdSec',
+        connected: true,
+        last_check: expect.any(String),
+        offline_since: null,
+        sync_state: 'idle',
+        synced_through: null,
+      }],
     });
 
     const configResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/config'));
@@ -500,9 +508,11 @@ describe('createApp API responses', () => {
         origin_features_enabled: true,
         metrics_enabled: false,
         metrics_sidebar_visible: true,
+        sync_warning_visible: false,
         permissions: {
           mode: 'admin',
           can_manage_enforcement: true,
+          can_delete_decision: true,
           can_manage_settings: true,
         },
       }),
@@ -832,6 +842,7 @@ describe('createApp API responses', () => {
         permissions: {
           mode: 'read-only',
           can_manage_enforcement: false,
+          can_delete_decision: false,
           can_manage_settings: false,
         },
       }),

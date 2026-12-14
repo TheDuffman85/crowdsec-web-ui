@@ -116,6 +116,66 @@ describe('notification threshold incidents', () => {
     database.close();
   });
 
+  test('single-instance notifications name their instance for accounts limited to it', async () => {
+    const { database, service } = createService({ instances: [{ id: 'edge', name: 'Edge' }] });
+    await service.createRule({
+      name: 'Threshold',
+      type: 'alert-threshold',
+      enabled: true,
+      severity: 'warning',
+      channel_ids: [],
+      config: { window_minutes: 60, alert_threshold: 1, filters: {} },
+    });
+
+    insertAlert(database, createAlert(1, '2026-03-28T11:55:00.000Z', { instance_id: 'edge' }));
+    await service.evaluateRules(new Date('2026-03-28T12:00:00.000Z'));
+
+    // The title names instances only when several are configured; the metadata always does.
+    expect(service.listNotifications().data).toEqual([
+      expect.objectContaining({
+        title: 'Threshold: threshold exceeded',
+        metadata: expect.objectContaining({ instance_id: 'edge', instance_name: 'Edge' }),
+      }),
+    ]);
+    expect(service.listNotifications(1, 50, ['edge']).data).toHaveLength(1);
+
+    database.close();
+  });
+
+  test('multi-instance spike rules belong to the instances of both windows', async () => {
+    const instances = [
+      { id: 'primary', name: 'Primary' },
+      { id: 'edge', name: 'Edge' },
+    ];
+    const { database, service } = createService({ instanceAware: true, instances });
+    await service.createRule({
+      name: 'Spike',
+      type: 'alert-spike',
+      enabled: true,
+      severity: 'critical',
+      channel_ids: [],
+      config: { window_minutes: 60, percent_increase: 100, minimum_current_alerts: 2, filters: {} },
+    });
+
+    // Only primary contributes to the previous window, only edge to the current one.
+    insertAlert(database, createAlert(1, '2026-03-28T10:30:00.000Z', { instance_id: 'primary' }));
+    insertAlert(database, createAlert(2, '2026-03-28T11:10:00.000Z', { instance_id: 'edge' }));
+    insertAlert(database, createAlert(3, '2026-03-28T11:20:00.000Z', { instance_id: 'edge' }));
+    insertAlert(database, createAlert(4, '2026-03-28T11:30:00.000Z', { instance_id: 'edge' }));
+    await service.evaluateRules(new Date('2026-03-28T12:00:00.000Z'));
+
+    expect(service.listNotifications().data).toEqual([
+      expect.objectContaining({
+        metadata: expect.objectContaining({ previous_count: 1, current_count: 3, instance_ids: ['primary', 'edge'] }),
+      }),
+    ]);
+    // The message counts primary's alert, so an account limited to edge does not get it.
+    expect(service.listNotifications(1, 50, ['edge']).data).toEqual([]);
+    expect(service.listNotifications(1, 50, ['primary', 'edge']).data).toHaveLength(1);
+
+    database.close();
+  });
+
   test('spike rules stay deduplicated while active, then fire again after clearing', async () => {
     const { database, service } = createService();
     const rule = await service.createRule({

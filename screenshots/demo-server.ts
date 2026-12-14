@@ -67,8 +67,9 @@ const config = createRuntimeConfig({
   CROWDSEC_HEARTBEAT_INTERVAL: '0',
   CROWDSEC_BOOTSTRAP_RETRY_ENABLED: 'false',
   CROWDSEC_SIMULATIONS_ENABLED: 'true',
+  CROWDSEC_MANUAL_REFRESH_ENABLED: 'true',
   CROWDSEC_PROMETHEUS_URL: process.env.CROWDSEC_PROMETHEUS_URL || 'http://screenshot-demo.local/metrics',
-  VITE_VERSION: process.env.VITE_VERSION || '2026.06.05',
+  VITE_VERSION: process.env.VITE_VERSION || '2026.12.4',
   VITE_BRANCH: process.env.VITE_BRANCH || 'main',
   VITE_COMMIT_HASH: process.env.VITE_COMMIT_HASH || 'screenshot',
 }, { defaultConfigFile: configFile });
@@ -185,10 +186,10 @@ const fakeLapiClients = new Map(config.instances.map((instance) => [
 
 const updateChecker = async () => ({
   update_available: true,
-  local_version: '2026.06.05',
-  remote_version: '2026.06.06',
+  local_version: '2026.12.4',
+  remote_version: '2026.12.5',
   tag: 'latest',
-  release_url: 'https://github.com/TheDuffman85/crowdsec-web-ui/releases/tag/v2026.06.06',
+  release_url: 'https://github.com/TheDuffman85/crowdsec-web-ui/releases/tag/2026.12.5',
   checked_at: new Date().toISOString(),
 });
 

@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import { Hono } from 'hono';
-import type { LapiStatus } from '../../../shared/contracts';
+import type { LapiHealthSync, LapiStatus } from '../../../shared/contracts';
 import { healthPaths, registerHealthRoutes } from '../../app/health-routes';
 
 const CHECKED_AT = '2026-11-30T10:00:00.000Z';
 const OFFLINE_SINCE = '2026-11-30T09:55:00.000Z';
+const SYNCED_THROUGH = '2026-11-30T09:59:30.000Z';
+const SYNCED: LapiHealthSync = { sync_state: 'complete', synced_through: SYNCED_THROUGH };
 
 function status(isConnected: boolean): LapiStatus {
   return {
@@ -15,7 +17,11 @@ function status(isConnected: boolean): LapiStatus {
   };
 }
 
-function createHealthApp(connected: Record<string, boolean | null>, basePath = '') {
+function createHealthApp(
+  connected: Record<string, boolean | null>,
+  basePath = '',
+  sync: Record<string, LapiHealthSync> = {},
+) {
   const app = new Hono();
   const instances = Object.keys(connected).map((id) => ({ id, name: id.toUpperCase() }));
   const statuses = new Map(Object.entries(connected).map(([id, value]) => [id, value === null
@@ -26,6 +32,7 @@ function createHealthApp(connected: Record<string, boolean | null>, basePath = '
     basePath,
     instances,
     lapiClients: new Map([...statuses].map(([id, value]) => [id, { getStatus: () => value }])),
+    syncHealth: () => new Map(Object.entries(sync)),
   });
   return app;
 }
@@ -45,15 +52,15 @@ describe('health routes', () => {
   });
 
   test('readiness returns 200 only when every instance is connected', async () => {
-    const healthy = await createHealthApp({ eu: true, us: true }).request('/api/health/lapi');
+    const healthy = await createHealthApp({ eu: true, us: true }, '', { eu: SYNCED, us: SYNCED }).request('/api/health/lapi');
     expect(healthy.status).toBe(200);
     expect(healthy.headers.get('Cache-Control')).toBe('no-store');
     expect(await healthy.json()).toEqual({
       status: 'healthy',
       connected: true,
       instances: [
-        { id: 'eu', name: 'EU', connected: true, last_check: CHECKED_AT, offline_since: null },
-        { id: 'us', name: 'US', connected: true, last_check: CHECKED_AT, offline_since: null },
+        { id: 'eu', name: 'EU', connected: true, last_check: CHECKED_AT, offline_since: null, ...SYNCED },
+        { id: 'us', name: 'US', connected: true, last_check: CHECKED_AT, offline_since: null, ...SYNCED },
       ],
     });
 
@@ -79,8 +86,37 @@ describe('health routes', () => {
     expect(await response.json()).toEqual({
       status: 'offline',
       connected: false,
-      instances: [{ id: 'eu', name: 'EU', connected: false, last_check: null, offline_since: null }],
+      instances: [{
+        id: 'eu',
+        name: 'EU',
+        connected: false,
+        last_check: null,
+        offline_since: null,
+        sync_state: 'idle',
+        synced_through: null,
+      }],
     });
+  });
+
+  test('readiness reports sync state without letting it change the connectivity result', async () => {
+    const app = createHealthApp({ eu: true, us: true }, '', {
+      eu: { sync_state: 'partial', synced_through: SYNCED_THROUGH },
+      us: { sync_state: 'failed', synced_through: null },
+    });
+
+    const response = await app.request('/api/health/lapi');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'healthy',
+      connected: true,
+      instances: [
+        { id: 'eu', connected: true, sync_state: 'partial', synced_through: SYNCED_THROUGH },
+        { id: 'us', connected: true, sync_state: 'failed', synced_through: null },
+      ],
+    });
+
+    const liveness = await app.request('/api/health');
+    expect(await liveness.json()).toEqual({ status: 'ok', lapi: { status: 'healthy', connected: true } });
   });
 
   test('readiness can be scoped to one instance', async () => {

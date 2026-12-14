@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId, useRef } from "react";
 import { ChevronDown, Clock, RefreshCw } from "lucide-react";
 import { useRefresh } from "../contexts/useRefresh";
 import { useI18n } from "../lib/i18n";
@@ -9,19 +9,23 @@ import { useOptionalToast } from "../contexts/useToast";
 import { Modal } from "./ui/Modal";
 import type { ManualRefreshMode } from "../types";
 
-export function LastRefresh({ className, compactOnMobile }: { className: string; compactOnMobile?: boolean }) {
+function useLastRefreshTime() {
     const { lastUpdated } = useRefresh();
     const { t } = useI18n();
     const { formatTime } = useDateTime();
+    return lastUpdated
+        ? formatTime(lastUpdated, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        : t('components.sidebar.lastRefreshNever');
+}
+
+export function LastRefresh({ className, compactOnMobile }: { className: string; compactOnMobile?: boolean }) {
+    const { t } = useI18n();
+    const time = useLastRefreshTime();
     return (
         <span className={className}>
             {compactOnMobile && <Clock size={12} className="shrink-0 md:hidden" aria-hidden="true" />}
             <span className={compactOnMobile ? 'max-md:sr-only' : undefined}>{t('components.sidebar.lastRefresh')}</span>
-            <span className={compactOnMobile ? 'md:font-mono' : 'font-mono'}>
-                {lastUpdated
-                    ? formatTime(lastUpdated, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                    : t('components.sidebar.lastRefreshNever')}
-            </span>
+            <span className={compactOnMobile ? 'md:font-mono' : 'font-mono'}>{time}</span>
         </span>
     );
 }
@@ -29,6 +33,8 @@ export function LastRefresh({ className, compactOnMobile }: { className: string;
 export function RefreshControls() {
     const { isSyncing, refreshNow, manualRefreshEnabled = false } = useRefresh();
     const { t } = useI18n();
+    const lastRefreshTime = useLastRefreshTime();
+    const lastRefreshId = useId();
     const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [confirmFullRefresh, setConfirmFullRefresh] = useState(false);
@@ -86,12 +92,17 @@ export function RefreshControls() {
                     type="button"
                     onClick={() => void runRefresh('delta')}
                     disabled={refreshBusy}
-                    className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-l-md text-sm font-medium sm:px-3 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:cursor-wait disabled:opacity-60 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
+                    className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-l-md px-2.5 text-sm font-medium sm:px-3 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:cursor-wait disabled:opacity-60 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
                     aria-label={t('components.sidebar.refresh.deltaNow')}
-                    title={t('components.sidebar.refresh.deltaNow')}
+                    aria-describedby={lastRefreshId}
+                    title={`${t('components.sidebar.refresh.deltaNow')} · ${t('components.sidebar.lastRefresh')} ${lastRefreshTime}`}
                 >
-                    <RefreshCw size={16} className={refreshing && !isSyncing ? 'motion-safe:animate-spin' : undefined} />
+                    <RefreshCw size={16} className={`shrink-0 ${refreshing && !isSyncing ? 'motion-safe:animate-spin' : ''}`} />
                     <span className="hidden sm:inline">{t('components.sidebar.refresh')}</span>
+                    <span id={lastRefreshId} className="font-mono text-xs font-normal text-gray-500 dark:text-gray-400">
+                        <span className="sr-only">{t('components.sidebar.lastRefresh')} </span>
+                        {lastRefreshTime}
+                    </span>
                 </button>
                 <button
                     type="button"

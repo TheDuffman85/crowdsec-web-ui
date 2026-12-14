@@ -13,9 +13,14 @@ vi.mock('../Sidebar', () => ({
 
 let connections: Record<string, boolean> = {};
 let manualRefreshEnabled = true;
+let syncWarningVisible = false;
 const lastUpdated = new Date(2026, 0, 1, 15, 4, 5);
 vi.mock('../../contexts/useRefresh', () => ({
-  useRefresh: () => ({ lapiConnections: connections, manualRefreshEnabled, lastUpdated }),
+  useRefresh: () => ({ lapiConnections: connections, manualRefreshEnabled, syncWarningVisible, lastUpdated }),
+}));
+
+vi.mock('../../contexts/useSyncStatus', () => ({
+  useSyncStatus: () => ({ isSyncing: false, progress: 100, message: '', startedAt: null, completedAt: null, state: 'partial' }),
 }));
 
 vi.mock('../BackToTop', () => ({ BackToTop: () => null }));
@@ -45,6 +50,7 @@ describe('Layout sidebar state', () => {
   beforeEach(() => {
     connections = {};
     manualRefreshEnabled = true;
+    syncWarningVisible = false;
     localStorage.clear();
   });
 
@@ -63,6 +69,17 @@ describe('Layout sidebar state', () => {
     expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
     expect(screen.getByText(status)).toBeInTheDocument();
     expect(screen.getByText(count)).toBeInTheDocument();
+  });
+
+  test.each([
+    { enabled: false, shown: false },
+    { enabled: true, shown: true },
+  ])('shows the incomplete sync warning only when enabled ($enabled)', ({ enabled, shown }) => {
+    syncWarningVisible = enabled;
+    renderLayout();
+    const warning = screen.queryByText(/The last sync did not complete/);
+    if (shown) expect(warning).toBeInTheDocument();
+    else expect(warning).not.toBeInTheDocument();
   });
 
   test('shows only the selected instance LAPI status', () => {

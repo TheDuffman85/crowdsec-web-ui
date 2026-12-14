@@ -18,6 +18,7 @@ import {
 import { canonicalIpValue, isLocalIpValue, parseIpValue, type IpGeolocator, type ParsedIpValue } from '../ip-geolocation';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import { QueryWorkerTimeoutError } from '../query-worker-client';
+import type { InstanceAccess } from './instance-access';
 
 type HonoContext = any;
 type HonoMiddleware = (context: HonoContext, next: () => Promise<void>) => Promise<Response | void>;
@@ -448,11 +449,12 @@ export function registerMapLayerRoutes(options: {
   ensureAuth: HonoMiddleware;
   ensurePublishedRevisionRead: HonoMiddleware;
   mapLayerService: MapLayerService;
+  instanceAccess: InstanceAccess;
 }): void {
-  const { app, basePath, ensureAuth, ensurePublishedRevisionRead, mapLayerService } = options;
+  const { app, basePath, ensureAuth, ensurePublishedRevisionRead, mapLayerService, instanceAccess } = options;
   app.get(`${basePath}/api/dashboard/map-layers`, ensureAuth, ensurePublishedRevisionRead, async (context) => {
     const scope = context.req.query('instance');
-    const instances = mapLayerService.resolveScope(scope);
+    const instances = instanceAccess.resolve(context, scope);
     if (!instances) return context.json({ error: `Unknown CrowdSec instance scope "${scope}"` }, 404);
     try {
       return context.json(await mapLayerService.getMapLayers(instances));

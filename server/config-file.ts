@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isMap, isSeq, parse as parseYaml, parseDocument as parseYamlDocument, stringify as stringifyYaml } from 'yaml';
 import type { RuntimeConfig } from './config';
 import { validateStatisticsSettings, type StatisticsSettings } from '../shared/statistics';
+import { parseDurationMs } from '../shared/duration';
 import { ConfigurationEnvironmentError } from './config-error';
 import { parseInstancesConfig, parseManualDecisionScenarios, type CrowdsecInstanceConfig } from './instances-config';
 
@@ -145,6 +146,20 @@ function setDuration(env: NodeJS.ProcessEnv, input: UnknownRecord, key: string, 
   setString(env, input, key, envName, label);
 }
 
+// Node.js runs a setTimeout with a longer delay after 1ms instead.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/** Rejects a duration used as a timer delay that Node.js cannot schedule. */
+function assertTimerDuration(input: UnknownRecord, key: string, label: string): void {
+  if (typeof input[key] !== 'string') return;
+  const ms = parseDurationMs(input[key].trim());
+  if (ms !== null && ms > MAX_TIMER_DELAY_MS) {
+    throw new Error(
+      `Configuration error: ${label}.${key} must be at most ${MAX_TIMER_DELAY_MS}ms (about 24 days), the longest timer Node.js supports.`,
+    );
+  }
+}
+
 function setBoolean(env: NodeJS.ProcessEnv, input: UnknownRecord, key: string, envName: string, label: string): void {
   if (input[key] !== undefined) env[envName] = String(boolean(input[key], `${label}.${key}`));
 }
@@ -204,7 +219,7 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   const storage = section(root, 'storage');
   knownKeys(storage, [
     'dataDir', 'cacheDir', 'geonamesDir', 'ipGeoDir', 'walEnabled', 'incrementalVacuumEnabled', 'journalSizeLimit',
-    'queryTimeout', 'analyticsQueryTimeout',
+    'queryTimeout', 'analyticsQueryTimeout', 'maintenanceTimeout',
   ], 'storage');
   setString(env, storage, 'dataDir', 'DB_DIR', 'storage');
   setString(env, storage, 'cacheDir', 'DB_CACHE_DIR', 'storage');
@@ -213,6 +228,8 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   setString(env, storage, 'ipGeoDir', 'IPGEO_DIR', 'storage', true);
   setDuration(env, storage, 'queryTimeout', 'DB_QUERY_TIMEOUT', 'storage', false);
   setDuration(env, storage, 'analyticsQueryTimeout', 'DB_ANALYTICS_QUERY_TIMEOUT', 'storage', false);
+  assertTimerDuration(storage, 'maintenanceTimeout', 'storage');
+  setDuration(env, storage, 'maintenanceTimeout', 'DB_MAINTENANCE_TIMEOUT', 'storage', false);
   const sqliteWalEnabled = storage.walEnabled === undefined
     ? true
     : boolean(storage.walEnabled, 'storage.walEnabled');
@@ -224,7 +241,7 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     : parseByteSize(storage.journalSizeLimit, 'storage.journalSizeLimit');
 
   const ui = section(root, 'ui');
-  knownKeys(ui, ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible'], 'ui');
+  knownKeys(ui, ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'syncWarningVisible'], 'ui');
   if (ui.timeZone !== undefined && ui.timeZone !== null && ui.timeZone !== 'browser') {
     env.TZ = string(ui.timeZone, 'ui.timeZone');
   }
@@ -234,6 +251,7 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   setBoolean(env, ui, 'allowlistsSidebarVisible', 'UI_ALLOWLISTS_SIDEBAR_VISIBLE', 'ui');
   setBoolean(env, ui, 'metricsSidebarVisible', 'UI_METRICS_SIDEBAR_VISIBLE', 'ui');
   setBoolean(env, ui, 'statisticsSidebarVisible', 'UI_STATISTICS_SIDEBAR_VISIBLE', 'ui');
+  setBoolean(env, ui, 'syncWarningVisible', 'UI_SYNC_WARNING_VISIBLE', 'ui');
 
   const auth = section(root, 'auth');
   knownKeys(auth, ['enabled', 'sessionSecret', 'totpSecret', 'totpSeed', 'passwordLogin', 'oidc'], 'auth');
@@ -245,13 +263,14 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   knownKeys(passwordLogin, ['enabled'], 'auth.passwordLogin');
   setBoolean(env, passwordLogin, 'enabled', 'AUTH_PASSWORD_LOGIN_ENABLED', 'auth.passwordLogin');
   const oidc = auth.oidc === undefined ? {} : record(auth.oidc, 'auth.oidc');
-  knownKeys(oidc, ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername'], 'auth.oidc');
+  knownKeys(oidc, ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername'], 'auth.oidc');
   setString(env, oidc, 'issuerUrl', 'AUTH_OIDC_ISSUER_URL', 'auth.oidc');
   setString(env, oidc, 'clientId', 'AUTH_OIDC_CLIENT_ID', 'auth.oidc');
   applySecretReference(oidc.clientSecret, 'auth.oidc.clientSecret', env, sourceEnv, 'AUTH_OIDC_CLIENT_SECRET');
   setString(env, oidc, 'scope', 'AUTH_OIDC_SCOPE', 'auth.oidc');
   setString(env, oidc, 'groupsClaim', 'AUTH_OIDC_GROUPS_CLAIM', 'auth.oidc');
   setArray(env, oidc, 'adminGroups', 'AUTH_OIDC_ADMIN_GROUPS', 'auth.oidc');
+  setArray(env, oidc, 'operatorGroups', 'AUTH_OIDC_OPERATOR_GROUPS', 'auth.oidc');
   setArray(env, oidc, 'readOnlyGroups', 'AUTH_OIDC_READ_ONLY_GROUPS', 'auth.oidc');
   setString(env, oidc, 'unmatchedRole', 'AUTH_OIDC_UNMATCHED_ROLE', 'auth.oidc');
   setBoolean(env, oidc, 'endSession', 'AUTH_OIDC_END_SESSION', 'auth.oidc');
@@ -378,13 +397,13 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['server', ['port', 'basePath', 'hostname']],
   ['storage', [
     'dataDir', 'cacheDir', 'geonamesDir', 'ipGeoDir', 'walEnabled', 'incrementalVacuumEnabled', 'journalSizeLimit',
-    'queryTimeout', 'analyticsQueryTimeout',
+    'queryTimeout', 'analyticsQueryTimeout', 'maintenanceTimeout',
   ]],
-  ['ui', ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible']],
+  ['ui', ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'syncWarningVisible']],
   ['updates', ['enabled']],
   ['auth', ['enabled', 'sessionSecret', 'totpSecret', 'totpSeed', 'passwordLogin', 'oidc']],
   ['auth.passwordLogin', ['enabled']],
-  ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
+  ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
   ['notifications', ['secretKey', 'allowPrivateAddresses', 'debugPayloads']],
   ['audit', ['enabled', 'logFile']],
   ['crowdsec', ['simulationsEnabled', 'alertFilters', 'manualDecisions', 'sync']],
@@ -586,11 +605,13 @@ export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: Runtim
       journalSizeLimit: formatByteSize(config.sqliteJournalSizeLimitBytes),
       queryTimeout: duration(config.dbQueryTimeoutMs),
       analyticsQueryTimeout: duration(config.dbAnalyticsQueryTimeoutMs),
+      maintenanceTimeout: duration(config.dbMaintenanceTimeoutMs),
     },
     ui: {
       timeZone: config.timeZone || 'browser', timeFormat: config.timeFormat, dateFormat: config.dateFormat,
       readOnly: config.readOnly, allowlistsSidebarVisible: config.allowlistsSidebarVisible,
       metricsSidebarVisible: config.metricsSidebarVisible, statisticsSidebarVisible: config.statisticsSidebarVisible,
+      syncWarningVisible: config.syncWarningVisible,
     },
     auth: {
       enabled: config.dashboardAuth.enabled === null ? 'auto' : config.dashboardAuth.enabled,
@@ -607,6 +628,7 @@ export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: Runtim
         scope: config.dashboardAuth.oidcScope,
         groupsClaim: config.dashboardAuth.oidcGroupsClaim,
         adminGroups: config.dashboardAuth.oidcAdminGroups,
+        operatorGroups: config.dashboardAuth.oidcOperatorGroups,
         readOnlyGroups: config.dashboardAuth.oidcReadOnlyGroups,
         unmatchedRole: config.dashboardAuth.oidcUnmatchedRole,
         ...(config.dashboardAuth.oidcEndSession !== null ? { endSession: config.dashboardAuth.oidcEndSession } : {}),
@@ -702,6 +724,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_STORAGE_JOURNAL_SIZE_LIMIT', ['storage', 'journalSizeLimit']],
   ['CONFIG_STORAGE_QUERY_TIMEOUT', ['storage', 'queryTimeout']],
   ['CONFIG_STORAGE_ANALYTICS_QUERY_TIMEOUT', ['storage', 'analyticsQueryTimeout']],
+  ['CONFIG_STORAGE_MAINTENANCE_TIMEOUT', ['storage', 'maintenanceTimeout']],
   ['CONFIG_UI_TIME_ZONE', ['ui', 'timeZone']],
   ['CONFIG_UI_TIME_FORMAT', ['ui', 'timeFormat']],
   ['CONFIG_UI_DATE_FORMAT', ['ui', 'dateFormat']],
@@ -709,6 +732,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_UI_ALLOWLISTS_SIDEBAR_VISIBLE', ['ui', 'allowlistsSidebarVisible']],
   ['CONFIG_UI_METRICS_SIDEBAR_VISIBLE', ['ui', 'metricsSidebarVisible']],
   ['CONFIG_UI_STATISTICS_SIDEBAR_VISIBLE', ['ui', 'statisticsSidebarVisible']],
+  ['CONFIG_UI_SYNC_WARNING_VISIBLE', ['ui', 'syncWarningVisible']],
   ['CONFIG_AUTH_ENABLED', ['auth', 'enabled']],
   ['CONFIG_AUTH_PASSWORD_LOGIN_ENABLED', ['auth', 'passwordLogin', 'enabled']],
   ['CONFIG_AUTH_OIDC_ISSUER_URL', ['auth', 'oidc', 'issuerUrl']],
@@ -716,6 +740,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_AUTH_OIDC_SCOPE', ['auth', 'oidc', 'scope']],
   ['CONFIG_AUTH_OIDC_GROUPS_CLAIM', ['auth', 'oidc', 'groupsClaim']],
   ['CONFIG_AUTH_OIDC_ADMIN_GROUPS', ['auth', 'oidc', 'adminGroups']],
+  ['CONFIG_AUTH_OIDC_OPERATOR_GROUPS', ['auth', 'oidc', 'operatorGroups']],
   ['CONFIG_AUTH_OIDC_READ_ONLY_GROUPS', ['auth', 'oidc', 'readOnlyGroups']],
   ['CONFIG_AUTH_OIDC_UNMATCHED_ROLE', ['auth', 'oidc', 'unmatchedRole']],
   ['CONFIG_AUTH_OIDC_END_SESSION', ['auth', 'oidc', 'endSession']],
@@ -770,6 +795,7 @@ const CONFIG_SECRET_ENV = [
 
 const CONFIG_ARRAY_ENV = [
   ['CONFIG_AUTH_OIDC_ADMIN_GROUPS', ['auth', 'oidc', 'adminGroups']],
+  ['CONFIG_AUTH_OIDC_OPERATOR_GROUPS', ['auth', 'oidc', 'operatorGroups']],
   ['CONFIG_AUTH_OIDC_READ_ONLY_GROUPS', ['auth', 'oidc', 'readOnlyGroups']],
   ['CONFIG_CROWDSEC_ALERT_FILTERS_INCLUDE_ORIGINS', ['crowdsec', 'alertFilters', 'includeOrigins']],
   ['CONFIG_CROWDSEC_ALERT_FILTERS_EXCLUDE_ORIGINS', ['crowdsec', 'alertFilters', 'excludeOrigins']],

@@ -25,6 +25,8 @@ import { AlertSessionScenarioGroup } from "../components/AlertSessionScenarioGro
 import { TimeDisplay } from "../components/TimeDisplay";
 import { TargetDisplay } from "../components/TargetDisplay";
 import { EventCard } from "../components/EventCard";
+import { ExternalLinksMenu } from "../components/ExternalLinksMenu";
+import { alertExternalLinkRecord, resolveExternalLinks, useExternalLinks } from "../lib/externalLinks";
 import { ContextSummary } from "../components/ContextSummary";
 import { Collapsible } from "../components/ui/Collapsible";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
@@ -533,14 +535,20 @@ export function Alerts() {
         [],
     );
     const visibleAlertColumnCount = visibleAlertColumns.length;
-    const alertTableColSpan = compact ? 1 + Number(canManageEnforcement) : visibleAlertColumnCount + (canManageEnforcement ? 2 : 0) + (groupedView ? 1 : 0);
+    const externalLinks = useExternalLinks('alert');
+    const hasExternalLinks = externalLinks.length > 0;
+    // External links are offered to every role, so the actions column also shows for viewers when there are any.
+    const showAlertActions = !compact && (canManageEnforcement || hasExternalLinks);
+    const alertTableColSpan = compact
+        ? 1 + Number(canManageEnforcement)
+        : visibleAlertColumnCount + Number(canManageEnforcement) + Number(showAlertActions) + (groupedView ? 1 : 0);
     const alertTableRef = useRef<HTMLTableElement>(null);
     // Include horizontal cell padding in the select and actions widths.
     const alertColumnWidths = useTableColumnWidths('alerts', alertTableRef, [
         ...(canManageEnforcement ? [{ id: 'select', fixedWidth: 40 }] : []),
         ...(groupedView ? [{ id: 'session', defaultWidth: 240 }] : []),
         ...visibleAlertColumns.map((id): TableLayoutColumn => ({ id })),
-        ...(canManageEnforcement ? [{ id: 'actions', fixedWidth: 136 }] : []),
+        ...(showAlertActions ? [{ id: 'actions', fixedWidth: (canManageEnforcement ? 136 : 48) + (hasExternalLinks ? 40 : 0) }] : []),
     ]);
     const isAlertColumnVisible = useCallback((columnId: TableColumnId) => (
         visibleAlertColumns.includes(columnId)
@@ -1279,6 +1287,10 @@ export function Alerts() {
         : [];
 
     const selectedAlertId = selectedAlert ? String(selectedAlert.id) : null;
+    const selectedAlertLinks = useMemo(
+        () => (selectedAlert ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(selectedAlert)) : []),
+        [externalLinks, selectedAlert],
+    );
     const hasMoreModalDecisions = modalDecisionsPage < modalDecisionsTotalPages;
 
     const loadModalDecisions = useCallback(async (
@@ -2076,11 +2088,18 @@ export function Alerts() {
     const renderAlertActionsCell = (alert: AlertListItem, session?: AlertSession, cellClassName = STICKY_ACTIONS_CELL_CLASS_NAME) => {
         const sourceValue = getAlertSourceValue(alert.source);
         const deleteLabel = session ? t('pages.alerts.deleteSession') : t('pages.alerts.deleteAlert');
+        const rowLinks = hasExternalLinks ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(alert, session)) : [];
 
         return (
             <td className={`px-6 py-4 whitespace-nowrap text-right text-sm font-medium ${cellClassName}`}>
                 <div className="flex items-center justify-end gap-2">
-                    {getAlertDecisionIp(alert) && (
+                    <ExternalLinksMenu
+                        links={rowLinks}
+                        subject={session
+                            ? t('components.externalLinks.subjectSession', { source: sourceValue ?? alert.id })
+                            : t('components.externalLinks.subjectAlert', { id: alert.id })}
+                    />
+                    {canManageEnforcement && getAlertDecisionIp(alert) && (
                         <button
                             onClick={(event) => {
                                 event.stopPropagation();
@@ -2093,7 +2112,7 @@ export function Alerts() {
                             <Gavel size={16} aria-hidden="true" />
                         </button>
                     )}
-                    {sourceValue && (
+                    {canManageEnforcement && sourceValue && (
                         <button
                             onClick={(e) => {
                                 e.stopPropagation();
@@ -2107,14 +2126,16 @@ export function Alerts() {
                             <ShieldBan size={16} aria-hidden="true" />
                         </button>
                     )}
-                    <button
-                        onClick={(e) => (session ? requestSessionDelete(session, e) : requestDelete(alert, e))}
-                        className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-md relative z-10 cursor-pointer"
-                        title={deleteLabel}
-                        aria-label={deleteLabel}
-                    >
-                        <Trash2 size={16} />
-                    </button>
+                    {canManageEnforcement && (
+                        <button
+                            onClick={(e) => (session ? requestSessionDelete(session, e) : requestDelete(alert, e))}
+                            className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors p-2 rounded-md relative z-10 cursor-pointer"
+                            title={deleteLabel}
+                            aria-label={deleteLabel}
+                        >
+                            <Trash2 size={16} />
+                        </button>
+                    )}
                 </div>
             </td>
         );
@@ -2321,6 +2342,10 @@ export function Alerts() {
         if (simulationsEnabled && isSimulatedAlert(alert)) {
             details.push({ id: 'simulation', content: <Badge variant="warning">{t('pages.dashboard.simulation')}</Badge> });
         }
+        const compactLinks = hasExternalLinks ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(alert, groupedSession)) : [];
+        const compactLinksSubject = groupedSession
+            ? t('components.externalLinks.subjectSession', { source: sourceValue ?? alert.id })
+            : t('components.externalLinks.subjectAlert', { id: alert.id });
 
         return (
             <CompactRow
@@ -2329,7 +2354,12 @@ export function Alerts() {
                 sub={renderSlot(compactAlertSlots.start[1])}
                 details={details}
                 footerStart={sessionToggle}
-                actions={decisionLinks}
+                actions={compactLinks.length > 0 ? (
+                    <>
+                        {decisionLinks}
+                        <ExternalLinksMenu links={compactLinks} subject={compactLinksSubject} />
+                    </>
+                ) : decisionLinks}
                 onOpen={groupedSession ? undefined : () => void handleAlertClick(alert)}
                 openLabel={t('pages.alerts.alertDetailsId', { id: alert.id })}
             />
@@ -2351,7 +2381,7 @@ export function Alerts() {
                 <>
                     <td className={canManageEnforcement ? undefined : "border-s-2 border-primary-300 dark:border-primary-700"} />
                     {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}
-                    {canManageEnforcement && renderAlertActionsCell(alert, undefined, STICKY_ACTIONS_NESTED_CELL_CLASS_NAME)}
+                    {showAlertActions && renderAlertActionsCell(alert, undefined, STICKY_ACTIONS_NESTED_CELL_CLASS_NAME)}
                 </>
             )}
         </tr>
@@ -2455,7 +2485,7 @@ export function Alerts() {
                             )}
                         </td>
                         {visibleAlertColumns.map((columnId) => renderAlertSessionCell(session, columnId))}
-                        {canManageEnforcement && renderAlertActionsCell(session.latest, session.alert_count > 1 ? session : undefined)}
+                        {showAlertActions && renderAlertActionsCell(session.latest, session.alert_count > 1 ? session : undefined)}
                         </>
                     )}
                 </tr>
@@ -2642,7 +2672,7 @@ export function Alerts() {
                                         />
                                     );
                                 })}
-                                {canManageEnforcement && !compact && (
+                                {showAlertActions && (
                                     <th className={`px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${STICKY_ACTIONS_HEADER_CLASS_NAME}`}>{t('tableColumns.actions')}</th>
                                 )}
                             </tr>
@@ -2683,7 +2713,7 @@ export function Alerts() {
                                             ) : (
                                                 <>
                                                     {visibleAlertColumns.map((columnId) => renderAlertCell(alert, columnId))}
-                                                    {canManageEnforcement && renderAlertActionsCell(alert)}
+                                                    {showAlertActions && renderAlertActionsCell(alert)}
                                                 </>
                                             )}
                                         </tr>
@@ -2710,14 +2740,19 @@ export function Alerts() {
                         <p className="text-sm text-gray-500 dark:text-gray-400 -mt-2 mb-4">
                             {t('pages.alerts.capturedAt', { time: formatDateTime(selectedAlert.created_at) })}
                         </p>
-                        {canManageEnforcement && getAlertDecisionIp(selectedAlert) && (
-                            <button
-                                onClick={() => openAlertDecision(selectedAlert)}
-                                className="inline-flex items-center gap-2 rounded-md bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700"
-                            >
-                                <Gavel size={16} aria-hidden="true" />
-                                {t('pages.decisions.addDecision')}
-                            </button>
+                        {((canManageEnforcement && getAlertDecisionIp(selectedAlert)) || selectedAlertLinks.length > 0) && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                {canManageEnforcement && getAlertDecisionIp(selectedAlert) && (
+                                    <button
+                                        onClick={() => openAlertDecision(selectedAlert)}
+                                        className="inline-flex items-center gap-2 rounded-md bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700"
+                                    >
+                                        <Gavel size={16} aria-hidden="true" />
+                                        {t('pages.decisions.addDecision')}
+                                    </button>
+                                )}
+                                <ExternalLinksMenu links={selectedAlertLinks} variant="button" />
+                            </div>
                         )}
 
                         {/* Summary Cards */}

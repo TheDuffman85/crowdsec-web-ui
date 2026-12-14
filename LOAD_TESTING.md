@@ -135,6 +135,12 @@ For the scoped instance and the Combined view, the benchmark checks that the Das
 | `LOADTEST_PLACEHOLDER_WARM_LIMIT_MS` | `500` | Maximum warm p95 for searches and the IP facet. |
 | `LOADTEST_PLACEHOLDER_STATISTICS_LIMIT_MS` | `5000` | Maximum cold and warm p95 latency of the 90-day statistics query. |
 
+## Benchmark Long-Term Statistics
+
+Run `pnpm run loadtest:benchmark:statistics` to compare collection on and off with repeated and distinct source IPs. The benchmark uses temporary databases and reports insert times, p95 request latency during consolidation, historical query times, and storage usage. Investigate differences above 5% on your hardware.
+
+Adjust the workload with `STATISTICS_BENCHMARK_RECORDS` (10,000), `STATISTICS_BENCHMARK_RUNS` (5), and `STATISTICS_BENCHMARK_SAMPLES` (30).
+
 ## Dataset Overrides
 
 ### Small dataset example
