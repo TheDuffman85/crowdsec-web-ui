@@ -58,7 +58,7 @@ pnpm run geoip:data
 
 The default local path is `./data/config.yaml`; use `CONFIG_FILE` only to select another existing file. For mTLS, replace password authentication with `type: mtls`, `certFile`, and `keyFile`.
 
-See the [configuration reference](README.md#configuration) for all fields, environment overrides, and secret formats.
+See the [configuration reference](CONFIGURATION.md) for all fields, environment overrides, and secret formats.
 
 ## Run and Build
 
