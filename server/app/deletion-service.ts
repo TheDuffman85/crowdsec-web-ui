@@ -15,6 +15,12 @@ const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 const PENDING_DELETION_CONCURRENCY = 4;
 /** How many of one alert's decisions are expired at once when a request does not leave them to the queue. */
 const IMMEDIATE_DECISION_EXPIRY_CONCURRENCY = 8;
+/**
+ * How long a decision delete waits for its cache removal before it answers. The removal shares the
+ * database queue with the sync, which holds that queue for a whole refresh, LAPI requests included:
+ * waiting that out could outlast a reverse proxy's timeout although LAPI has deleted the decision.
+ */
+const CACHE_REMOVAL_RESPONSE_WAIT_MS = 2_000;
 
 type HonoContext = any;
 type PendingAlertDeletionRow = ReturnType<CrowdsecDatabase['getPendingAlertDeletions']>[number];
@@ -62,6 +68,7 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
     lapiClients,
     normalizeAlertDetail,
     prepareOnDemandRefresh,
+    publishCacheChange,
     queryWorker,
     runNotificationEvaluation,
     syncWorker,
@@ -693,9 +700,47 @@ async function deleteAlertsByIds(ids: string[]): Promise<BulkDeleteResult> {
   return result;
 }
 
+/**
+ * Removes decisions that LAPI has already deleted from the cache, then refreshes the dashboard
+ * statistics and runs `afterRemoval`. Resolves true once they are removed, or false when the
+ * removal is still queued after CACHE_REMOVAL_RESPONSE_WAIT_MS, behind a running sync: it then
+ * finishes in the background and publishes a cache change so open pages drop the rows. Queued
+ * behind the sync, it runs after the sync has committed, so the sync cannot restore the rows.
+ * Rejects when the removal fails within the wait.
+ */
+function removeDeletedDecisionsFromCache(
+  remove: () => void,
+  instanceIds: string[],
+  afterRemoval?: () => void,
+): Promise<boolean> {
+  const removal = syncWorker.runExclusive(() => {
+    database.transaction<void>(remove)(undefined);
+    database.refreshDecisionDuplicateFlags(new Date().toISOString());
+  }).then(() => {
+    invalidateDashboardStatsCache();
+    afterRemoval?.();
+  });
+  return new Promise<boolean>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      console.log('Waiting for the running sync to remove deleted decisions from the local cache...');
+      resolve(false);
+      removal.then(
+        () => publishCacheChange(instanceIds),
+        (error: AnyError) => console.error(`Failed to remove deleted decisions from the local cache: ${error.message}`),
+      );
+    }, CACHE_REMOVAL_RESPONSE_WAIT_MS);
+    removal.then(
+      () => { clearTimeout(timeout); resolve(true); },
+      (error: unknown) => { clearTimeout(timeout); reject(error); },
+    );
+  });
+}
+
+/** Deletes decisions of the single configured instance from LAPI, then from the cache. */
 async function deleteDecisionsByIds(ids: string[]): Promise<BulkDeleteResult> {
   const result = createDeleteResult({ requested_decisions: ids.length });
   const deletedDecisionIds: string[] = [];
+  let permissionError: AnyError | null = null;
 
   for (const id of ids) {
     try {
@@ -704,38 +749,33 @@ async function deleteDecisionsByIds(ids: string[]): Promise<BulkDeleteResult> {
     } catch (error) {
       const typedError = error as AnyError;
       if (isPermissionError(typedError)) {
-        throw typedError;
+        permissionError = typedError;
+        break;
       }
       result.failed.push(toFailure('decision', id, typedError));
     }
   }
 
   if (deletedDecisionIds.length > 0) {
-    await syncWorker.runExclusive(() => {
-      const removeDecisions = database.transaction<string[]>((decisionIds) => {
-        for (const id of decisionIds) {
-          database.deleteDecisionByInstanceId(singleInstanceId(), id);
-        }
-      });
-      removeDecisions(deletedDecisionIds);
-      database.refreshDecisionDuplicateFlags(new Date().toISOString());
-    });
-    invalidateDashboardStatsCache();
+    const instanceId = singleInstanceId();
+    const removal = removeDeletedDecisionsFromCache(
+      () => {
+        for (const id of deletedDecisionIds) database.deleteDecisionByInstanceId(instanceId, id);
+      },
+      [instanceId],
+      () => void runNotificationEvaluation('bulk decision delete'),
+    );
+    // The decisions LAPI deleted before the permission error still leave the cache.
+    if (permissionError) {
+      removal.catch((error: AnyError) => console.error(`Failed to remove deleted decisions from the local cache: ${error.message}`));
+    } else {
+      await removal;
+    }
   }
+  if (permissionError) throw permissionError;
 
   result.deleted_decisions = deletedDecisionIds.length;
   return result;
-}
-
-async function deleteDecisionsByIdsInChunks(ids: string[]): Promise<BulkDeleteResult> {
-  const aggregate = createDeleteResult({ requested_decisions: ids.length });
-  const chunkSize = 100;
-  for (let offset = 0; offset < ids.length; offset += chunkSize) {
-    const result = await deleteDecisionsByIds(ids.slice(offset, offset + chunkSize));
-    aggregate.deleted_decisions += result.deleted_decisions;
-    aggregate.failed.push(...result.failed);
-  }
-  return aggregate;
 }
 
 /**
@@ -816,7 +856,8 @@ async function handleApiError(
     processPendingAlertDeletions,
     deleteAlertsByIds,
     deleteAlertsByRefs,
-    deleteDecisionsByIdsInChunks,
+    deleteDecisionsByIds,
+    removeDeletedDecisionsFromCache,
     expireDecisionsByValueOnInstance,
     handleApiError,
   };

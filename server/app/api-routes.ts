@@ -122,7 +122,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     deleteAlertsByIds,
     deleteAlertsByRefs,
     deleteDecisionFromLapi,
-    deleteDecisionsByIdsInChunks,
+    deleteDecisionsByIds,
     deleteEntriesByIpOnInstance,
     enrichAlertLocations,
     enrichAlertRecordLocations,
@@ -182,6 +182,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     resetReconcileWindowState,
     refreshFullHistory,
     refreshLatestWindow,
+    removeDeletedDecisionsFromCache,
     resolveOperationInstances,
     runConsistentDatabaseRefresh,
     runNotificationEvaluation,
@@ -734,10 +735,12 @@ async function deleteSingleDecision(
     const result = await deleteDecisionFromLapi(decisionId, client);
     console.log(`Removing decision ${decisionId} from local cache...`);
     try {
-      await syncWorker.runExclusive(() => {
-        database.deleteDecisionByInstanceId(auditInstance.id, decisionId);
-        database.refreshDecisionDuplicateFlags(new Date().toISOString());
-      });
+      // Behind a running sync this answers before the removal, which then finishes in the background.
+      await removeDeletedDecisionsFromCache(
+        () => database.deleteDecisionByInstanceId(auditInstance.id, decisionId),
+        [auditInstance.id],
+        () => void runNotificationEvaluation('decision delete'),
+      );
     } catch (error) {
       auditLog.record(context, {
         action: 'decision.delete',
@@ -752,7 +755,6 @@ async function deleteSingleDecision(
       });
       throw error;
     }
-    invalidateDashboardStatsCache();
     auditLog.record(context, {
       action: 'decision.delete',
       decision_ids: [decisionId],
@@ -762,7 +764,6 @@ async function deleteSingleDecision(
       instance_id: auditInstance.id,
       outcome: 'success',
     });
-    void runNotificationEvaluation('decision delete');
     return context.json((result as object) || { message: 'Deleted' });
   };
 
@@ -2000,25 +2001,40 @@ app.post(`${config.basePath}/api/decisions/bulk-delete`, ensureAuth, async (cont
       const result = createDeleteResult({ requested_decisions: validated.length });
       const groups = groupInstanceEntityRefs(validated);
       const targetOutcomes = new Map<string, AuditOutcome>();
+      const deleted: InstanceEntityRef[] = [];
       await Promise.all(Array.from(groups, async ([instanceId, ids]) => {
         const client = lapiClients.get(instanceId)!;
         for (const id of ids) {
           const targetId = `${instanceId}:${id}`;
-          let upstreamDeleted = false;
           try {
             await client.deleteDecision(id);
-            upstreamDeleted = true;
-            await syncWorker.runExclusive(() => database.deleteDecisionByInstanceId(instanceId, id));
-            result.deleted_decisions += 1;
+            deleted.push({ instance_id: instanceId, id });
             targetOutcomes.set(targetId, 'success');
           } catch (error) {
             result.failed.push(toFailure('decision', targetId, error as AnyError));
-            targetOutcomes.set(targetId, upstreamDeleted ? 'partial' : 'failure');
+            targetOutcomes.set(targetId, 'failure');
           }
         }
       }));
-      await syncWorker.runExclusive(() => database.refreshDecisionDuplicateFlags(new Date().toISOString()));
-      invalidateDashboardStatsCache();
+      if (deleted.length > 0) {
+        try {
+          // Behind a running sync this answers before the removal, which then finishes in the background.
+          await removeDeletedDecisionsFromCache(
+            () => {
+              for (const ref of deleted) database.deleteDecisionByInstanceId(ref.instance_id, ref.id);
+            },
+            Array.from(new Set(deleted.map((ref) => ref.instance_id))),
+            () => void runNotificationEvaluation('bulk decision delete'),
+          );
+          result.deleted_decisions = deleted.length;
+        } catch (error) {
+          for (const ref of deleted) {
+            const targetId = `${ref.instance_id}:${ref.id}`;
+            result.failed.push(toFailure('decision', targetId, error as AnyError));
+            targetOutcomes.set(targetId, 'partial');
+          }
+        }
+      }
       const decisionIds = capAuditEntries(validated.map((ref: InstanceEntityRef) => `${ref.instance_id}:${ref.id}`));
       const targetResults = capAuditEntries(resolvedTargets.map((target) => ({
         ...target,
@@ -2034,7 +2050,6 @@ app.post(`${config.basePath}/api/decisions/bulk-delete`, ensureAuth, async (cont
         deleted_decisions: result.deleted_decisions,
         outcome: auditTargetOutcome(Array.from(targetOutcomes.values())),
       });
-      if (result.deleted_decisions > 0) void runNotificationEvaluation('bulk decision delete');
       return context.json(result);
     }
     if (!Array.isArray(body.ids) || body.ids.length === 0) {
@@ -2050,7 +2065,7 @@ app.post(`${config.basePath}/api/decisions/bulk-delete`, ensureAuth, async (cont
 
     const resolvedTargets = resolveDecisionAuditTargets(ids.map((id: string) => ({ id })));
     const auditValues = capAuditEntries(decisionAuditValues(resolvedTargets));
-    const result = await deleteDecisionsByIdsInChunks(ids);
+    const result = await deleteDecisionsByIds(ids);
     const decisionIds = capAuditEntries(ids);
     const failedIds = new Set(result.failed.map((failure: { id: string }) => failure.id));
     const targetResultEntries = resolvedTargets.map((target) => ({
@@ -2068,9 +2083,6 @@ app.post(`${config.basePath}/api/decisions/bulk-delete`, ensureAuth, async (cont
       deleted_decisions: result.deleted_decisions,
       outcome: auditTargetOutcome(targetResultEntries.map((target) => target.outcome)),
     });
-    if (result.deleted_decisions > 0) {
-      void runNotificationEvaluation('bulk decision delete');
-    }
     return context.json(result);
   };
 

@@ -1,4 +1,7 @@
+import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
+import { CrowdsecDatabase } from '../../database';
+import { DatabaseSyncWorker } from '../../sync-worker-client';
 import {
   createController,
   destroyTempDir,
@@ -6,6 +9,7 @@ import {
   sampleManualWebUiAlert,
   sampleSimulatedAlert,
   seedAlert,
+  tempDir,
 } from './harness';
 
 /** The deletion queue's key for an alert of the single configured instance. */
@@ -559,6 +563,49 @@ describe('createApp deletion workflows', () => {
     controller.stopBackgroundTasks();
     database.close();
     destroyTempDir();
+  });
+
+  test.each([
+    ['single', () => new Request('http://localhost/crowdsec/api/decisions/10', { method: 'DELETE' })],
+    ['bulk', () => new Request('http://localhost/crowdsec/api/decisions/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [10] }),
+    })],
+  ] as const)('%s decision delete answers while a sync holds the database queue', async (_kind, request) => {
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    seedAlert(database, sampleAlert());
+    const worker = new DatabaseSyncWorker({ dbPath: database.cachePath, timeoutMs: 5000 });
+    const { controller, lapiClient, fetchCalls } = createController({ database, syncWorker: worker });
+    const cacheUpdates: string[][] = [];
+    const unsubscribe = controller.subscribeCacheUpdates((_updatedAt, instanceIds) => cacheUpdates.push(instanceIds));
+    let releaseSync!: () => void;
+    // Stands in for a sync refresh, whose transaction holds the queue through its LAPI requests.
+    const sync = worker.runExclusive(() => new Promise<void>((resolve) => { releaseSync = resolve; }));
+    try {
+      await lapiClient.login();
+
+      const response = await controller.fetch(request());
+
+      expect(response.status).toBe(200);
+      expect(fetchCalls.some((call) => call.url.endsWith('/v1/decisions/10') && call.method === 'DELETE')).toBe(true);
+      expect(database.getDecisionById('10')).not.toBeNull();
+      expect(cacheUpdates).toEqual([]);
+
+      releaseSync();
+      await sync;
+      await vi.waitFor(() => {
+        expect(database.getDecisionById('10')).toBeNull();
+        expect(cacheUpdates).toEqual([['default']]);
+      });
+    } finally {
+      releaseSync();
+      unsubscribe();
+      controller.stopBackgroundTasks();
+      worker.close();
+      database.close();
+      destroyTempDir();
+    }
   });
 
   test('cleanup by IP expires decisions before deleting their alerts', async () => {

@@ -659,6 +659,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       }
     }
   }
+  /** Publishes a cache change made outside a sync as a new revision, so open pages refetch. */
+  function publishCacheChange(instanceIds: string[]): void {
+    const revision = new Date().toISOString();
+    cacheRefreshCompletedAt = revision;
+    publishCacheUpdate(revision, instanceIds);
+  }
   const dashboardStatsCaches = new Map<string, DashboardStatsCache>();
   let dashboardStatsCacheVersion = 0;
   let dashboardStatsResponseVersion = 0;
@@ -1218,7 +1224,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     processPendingAlertDeletions,
     deleteAlertsByIds,
     deleteAlertsByRefs,
-    deleteDecisionsByIdsInChunks,
+    deleteDecisionsByIds,
+    removeDeletedDecisionsFromCache,
     expireDecisionsByValueOnInstance,
     handleApiError,
   } = createDeletionService({
@@ -1234,6 +1241,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     lapiClient,
     lapiClients,
     normalizeAlertDetail,
+    publishCacheChange,
     queryWorker,
     runNotificationEvaluation: (...args: any[]) => syncService.runNotificationEvaluation(...args),
     syncWorker,
@@ -1512,11 +1520,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     queryWorker,
     syncWorker,
     runConsistentDatabaseRefresh,
-    onChange: (instanceIds) => {
-      const revision = new Date().toISOString();
-      cacheRefreshCompletedAt = revision;
-      publishCacheUpdate(revision, instanceIds);
-    },
+    onChange: publishCacheChange,
   });
   registerAllowlistRoutes({
     app,
@@ -1581,7 +1585,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     deleteAlertsByIds,
     deleteAlertsByRefs,
     deleteDecisionFromLapi,
-    deleteDecisionsByIdsInChunks,
+    deleteDecisionsByIds,
     deleteEntriesByIpOnInstance,
     enrichAlertLocations,
     enrichAlertRecordLocations,
@@ -1640,6 +1644,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     resetReconcileWindowState,
     refreshFullHistory,
     refreshLatestWindow,
+    removeDeletedDecisionsFromCache,
     resolveOperationInstances,
     runConsistentDatabaseRefresh,
     runNotificationEvaluation,
