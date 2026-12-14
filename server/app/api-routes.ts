@@ -62,6 +62,7 @@ export interface ApiRouteState {
   cache: { isInitialized: boolean; isComplete: boolean; lastUpdate: string | null };
   initialHistorySyncs: Set<string>;
   instanceLastUpdates: Map<string, string | null>;
+  instanceCoverage: Map<string, string | null>;
   syncWatermarkEligible: Set<string>;
   staleDashboardStatsResponseCache: Map<string, unknown>;
   lastDashboardStatsFilters: DashboardStatsFilters | null;
@@ -869,6 +870,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     time_format: config.timeFormat,
     date_format: config.dateFormat,
     metrics_enabled: instances.some((instance) => instance.prometheus.length > 0),
+    sync_warning_visible: config.syncWarningVisible,
     ...resolveSidebarVisibility(context),
     manual_decision_scenario_settings: {
       configured: configuredManualDecisionScenarios(instances),
@@ -1571,6 +1573,7 @@ app.post(`${config.basePath}/api/cache/clear`, ensureAuth, async (context) => {
     for (const instance of config.instances) {
       state.initialHistorySyncs.add(instance.id);
       state.instanceLastUpdates.set(instance.id, null);
+      state.instanceCoverage.set(instance.id, null);
     }
     state.cacheRefreshCompletedAt = null;
     state.staleDashboardStatsResponseCache.clear();

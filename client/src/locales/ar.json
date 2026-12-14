@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} إشعارات غير مقروءة",
   "components.sidebar.updateAvailable": "يتوفر تحديث",
   "components.statCard.viewOnHub": "عرض في CrowdSec Hub",
+  "components.syncIncomplete.instances": "لم تكتمل المزامنة الأخيرة لـ {instances}. قد تفتقد عمليات البحث والأعداد بعض سجلاتها حتى تنجح مزامنة.",
+  "components.syncIncomplete.single": "لم تكتمل المزامنة الأخيرة. قد تفتقد عمليات البحث والأعداد بعض السجلات حتى تنجح مزامنة.",
   "components.syncOverlay.description": "يرجى الانتظار أثناء جلب البيانات...",
   "components.syncOverlay.allowlistsWaiting": "قوائم السماح: في الانتظار...",
   "components.syncOverlay.allowlistsSyncing": "قوائم السماح: جارٍ التخزين المؤقت...",

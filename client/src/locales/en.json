@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} unread notifications",
   "components.sidebar.updateAvailable": "Update available",
   "components.statCard.viewOnHub": "View on CrowdSec Hub",
+  "components.syncIncomplete.instances": "The last sync of {instances} did not complete. Searches and counts may miss their records until a sync succeeds.",
+  "components.syncIncomplete.single": "The last sync did not complete. Searches and counts may miss records until a sync succeeds.",
   "components.syncOverlay.description": "Please wait while fetching data...",
   "components.syncOverlay.allowlistsWaiting": "Allowlists: waiting...",
   "components.syncOverlay.allowlistsSyncing": "Allowlists: caching...",

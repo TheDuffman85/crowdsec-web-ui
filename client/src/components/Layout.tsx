@@ -3,6 +3,7 @@ import { Menu } from "lucide-react";
 import { LapiStatus } from "./LapiStatus";
 import { LastRefresh, RefreshControls } from "./RefreshControls";
 import { Sidebar } from "./Sidebar";
+import { SyncIncompleteNotice } from "./SyncIncompleteNotice";
 import { useState, useEffect, useRef } from "react";
 import { Toast } from "./Toast";
 import { BackToTop } from "./BackToTop";
@@ -14,7 +15,7 @@ import { useHistoryBackedOverlay } from "../lib/historyOverlay";
 export function Layout() {
     const { t } = useI18n();
     const { toasts, removeToast } = useToast();
-    const { manualRefreshEnabled = false } = useRefresh();
+    const { manualRefreshEnabled = false, syncWarningVisible = false } = useRefresh();
     const pageTopRef = useRef<HTMLDivElement | null>(null);
     const [actions, setActions] = useState<HTMLDivElement | null>(null);
     const [isMenuOpen, setIsMenuOpen] = useState(() => {
@@ -65,6 +66,8 @@ export function Layout() {
 
     const location = useLocation();
     const isDashboard = location.pathname === '/';
+    const showsSyncWarning = syncWarningVisible
+        && (isDashboard || location.pathname === '/alerts' || location.pathname === '/decisions');
 
     const getPageTitle = (): string => {
         switch (location.pathname) {
@@ -132,6 +135,7 @@ export function Layout() {
                     <div ref={setActions} className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 empty:hidden" />
                 </header>
                 <div className="p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3">
+                    {showsSyncWarning && <SyncIncompleteNotice />}
                     <Outlet context={actions} />
                 </div>
                 <BackToTop visibilityTargetRef={pageTopRef} />

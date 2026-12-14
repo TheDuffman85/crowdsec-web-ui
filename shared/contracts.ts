@@ -155,7 +155,14 @@ export interface LapiHealthInstance {
   connected: boolean;
   last_check: string | null;
   offline_since: string | null;
+  /** Result of the instance's latest cache sync; `syncing` while one runs. Independent of `connected`. */
+  sync_state: SyncState;
+  /** End of the latest LAPI window committed to the cache, or null before the first sync. */
+  synced_through: string | null;
 }
+
+/** Sync fields of one instance in `GET /api/health/lapi`. */
+export type LapiHealthSync = Pick<LapiHealthInstance, 'sync_state' | 'synced_through'>;
 
 /** `GET /api/health/lapi`: returned with 200 when `connected`, otherwise 503. */
 export interface LapiHealthResponse {
@@ -746,6 +753,8 @@ export interface ConfigResponse {
   metrics_sidebar_visible?: boolean;
   allowlists_sidebar_visible?: boolean;
   statistics_sidebar_visible?: boolean;
+  /** Whether the data pages warn when an instance's last sync ended partial or failed. */
+  sync_warning_visible?: boolean;
   manual_decision_scenario_settings?: ManualDecisionScenarioSettings;
   deployment_mode?: 'load-test';
   load_test_profile?: string;

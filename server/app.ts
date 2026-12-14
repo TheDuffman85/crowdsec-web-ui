@@ -1,6 +1,6 @@
 import { StatisticsService } from './statistics-service';
 import { registerStatisticsRoutes } from './app/statistics-routes';
-import { buildLapiHealth, registerHealthRoutes } from './app/health-routes';
+import { lapiConnectionStatus, registerHealthRoutes } from './app/health-routes';
 import { PublishedRevisionLock } from './published-revision-lock';
 import fs from 'fs';
 import path from 'path';
@@ -16,6 +16,7 @@ import type {
   DashboardStatsResponse,
   FacetResponse,
   LapiHealthStatus,
+  LapiHealthSync,
   LapiStatus,
   SyncStatus,
   UpdateCheckResponse,
@@ -294,6 +295,7 @@ interface SyncHistorySummary {
   cachedDecisions: number;
   changed: boolean;
   syncedThrough: string;
+  committedThrough: string | null;
 }
 
 interface InstanceSyncRuntime {
@@ -609,7 +611,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     : ({ isSyncing: false, progress: 0, message: '', startedAt: null, completedAt: null, state: 'idle', errors: [] } satisfies SyncStatus)]));
 
   function aggregateLapiStatus(instances: RuntimeConfig['instances'] = config.instances): LapiHealthStatus {
-    return buildLapiHealth(instances, lapiClients).status;
+    return lapiConnectionStatus(instances, lapiClients);
   }
 
   function instanceName(instanceId: string): string {
@@ -635,6 +637,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     instance.id,
     instance.id === primaryInstance.id ? cache.lastUpdate : null,
   ]));
+  // End of the newest LAPI window each instance's cache holds, as health checks
+  // report it. Unlike instanceLastUpdates, the delta cursor, a historical sync
+  // never moves it past a window that failed.
+  const instanceCoverage = new Map<string, string | null>(instanceLastUpdates);
   // Keep the LAPI cursor separate from the timestamp exposed to clients. The
   // cursor marks the authoritative end of the fetched window, while this value
   // only advances after all post-import maintenance is complete and the new
@@ -736,6 +742,18 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   const instanceNetworkWaiters: Array<() => void> = [];
   let activeInstanceNetworkSyncs = 0;
   const maxConcurrentInstanceNetworkSyncs = 2;
+
+  /** Sync state and cache coverage of every instance, for the public readiness check. */
+  function lapiSyncHealth(): Map<string, LapiHealthSync> {
+    const aggregate = aggregateHistoricalSyncStatus();
+    const states = aggregate.instances
+      ? new Map(aggregate.instances.map((instance) => [instance.instance_id, instance.state]))
+      : new Map([[primaryInstance.id, aggregate.state]]);
+    return new Map(config.instances.map((instance) => [instance.id, {
+      sync_state: states.get(instance.id) ?? 'idle',
+      synced_through: instanceCoverage.get(instance.id) ?? null,
+    }]));
+  }
 
   /** Sync status of the given instances; a limited user only learns about their own instances. */
   function aggregateHistoricalSyncStatus(scope: RuntimeConfig['instances'] = config.instances): SyncStatus {
@@ -1294,6 +1312,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     hydrateAlertWithDecisions,
     initialHistorySyncs,
     instanceLastUpdates,
+    instanceCoverage,
     instanceNetworkWaiters,
     instanceSyncStatuses,
     invalidateDashboardStatsCache,
@@ -1396,7 +1415,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   app.use('*', activityTrackerMiddleware);
 
-  registerHealthRoutes({ app, basePath: config.basePath, instances: config.instances, lapiClients });
+  registerHealthRoutes({ app, basePath: config.basePath, instances: config.instances, lapiClients, syncHealth: lapiSyncHealth });
   dashboardAuth.registerRoutes(app);
   registerSavedFilterRoutes({
     app,
@@ -1473,6 +1492,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     cache,
     initialHistorySyncs,
     instanceLastUpdates,
+    instanceCoverage,
     syncWatermarkEligible,
     staleDashboardStatsResponseCache,
     get lastDashboardStatsFilters() { return lastDashboardStatsFilters; },
@@ -1826,11 +1846,11 @@ export function createApp(options: CreateAppOptions = {}): AppController {
             || (reconcileSummary.errors[0] ? new Error(reconcileSummary.errors[0]) : null);
           if (reconcileError) client.updateStatus(false, reconcileError);
           else client.updateStatus(true);
-          status.state = 'complete';
+          syncService.settleRefreshStatus(instanceId, null, reconcileError);
           status.progress = 100;
           status.message = `${instance.name} sync complete`;
-          status.errors = [];
           instanceLastUpdates.set(instanceId, new Date(now).toISOString());
+          instanceCoverage.set(instanceId, new Date(now).toISOString());
           prepareDashboardStatsAfterRefreshInBackground(
             changed,
             instanceId,
@@ -1861,11 +1881,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
         return null;
       } catch (error: any) {
         client.updateStatus(false, error);
-        status.state = 'failed';
+        syncService.settleRefreshStatus(instanceId, error || new Error(String(error)));
         status.progress = 0;
         status.message = `${instance.name} sync failed`;
-        status.errors = [error?.message || String(error)];
-        return status.errors[0];
+        return status.errors![0];
       } finally {
         status.isSyncing = false;
         status.completedAt = new Date().toISOString();

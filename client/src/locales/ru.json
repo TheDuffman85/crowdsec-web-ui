@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} непрочитанных уведомлений",
   "components.sidebar.updateAvailable": "Доступно обновление",
   "components.statCard.viewOnHub": "Открыть в CrowdSec Hub",
+  "components.syncIncomplete.instances": "Последняя синхронизация {instances} не завершилась. Поиск и подсчёты могут пропускать их записи, пока синхронизация не пройдёт успешно.",
+  "components.syncIncomplete.single": "Последняя синхронизация не завершилась. Поиск и подсчёты могут пропускать записи, пока синхронизация не пройдёт успешно.",
   "components.syncOverlay.description": "Подождите, идет получение данных...",
   "components.syncOverlay.allowlistsWaiting": "Списки разрешённых: ожидание...",
   "components.syncOverlay.allowlistsSyncing": "Списки разрешённых: кэширование...",

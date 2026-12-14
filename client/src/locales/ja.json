@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} 件の未読通知",
   "components.sidebar.updateAvailable": "更新があります",
   "components.statCard.viewOnHub": "CrowdSec Hub で表示",
+  "components.syncIncomplete.instances": "{instances} の前回の同期は完了していません。同期が成功するまで、検索や件数にそのレコードの一部が含まれない場合があります。",
+  "components.syncIncomplete.single": "前回の同期は完了していません。同期が成功するまで、検索や件数に一部のレコードが含まれない場合があります。",
   "components.syncOverlay.description": "データを取得しています。しばらくお待ちください...",
   "components.syncOverlay.allowlistsWaiting": "許可リスト: 待機中...",
   "components.syncOverlay.allowlistsSyncing": "許可リスト: キャッシュ中...",

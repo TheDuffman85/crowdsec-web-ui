@@ -104,7 +104,7 @@ Names are limited to 80 characters, queries to 4096 characters, and named filter
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | GET | `/api/health` | Public liveness check. Always returns `200` with `{ "status": "ok", "lapi": { "status": "healthy" \| "partial" \| "offline", "connected": boolean } }`. `connected` is `true` only when every configured LAPI instance is connected. |
-| GET | `/api/health/lapi` | Public LAPI readiness check. Returns `200` when every instance is connected and `503` otherwise, with `{ "status", "connected", "instances": [{ "id", "name", "connected", "last_check", "offline_since" }] }`. Optional `instance=<id>` checks one instance; an unknown ID returns `404`. |
+| GET | `/api/health/lapi` | Public LAPI readiness check. Returns `200` when every instance is connected and `503` otherwise, with `{ "status", "connected", "instances": [{ "id", "name", "connected", "last_check", "offline_since", "sync_state", "synced_through" }] }`. `sync_state` is the result of the instance's latest cache sync (`idle` before the first one, `syncing`, `complete`, `partial`, or `failed`), and `synced_through` is the end of the latest LAPI window committed to the cache, or `null`. Neither affects the status code. Optional `instance=<id>` checks one instance; an unknown ID returns `404`. |
 
 Both health routes read the connection state the server already tracks from LAPI login, machine heartbeats, and synchronization; they never contact LAPI themselves and do not count as user activity for idle mode. LAPI error messages are not included. Instances report as not connected until their first successful check.
 

@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} notifications non lues",
   "components.sidebar.updateAvailable": "Mise à jour disponible",
   "components.statCard.viewOnHub": "Voir sur CrowdSec Hub",
+  "components.syncIncomplete.instances": "La dernière synchronisation de {instances} ne s'est pas terminée. Les recherches et les comptages peuvent omettre leurs enregistrements jusqu'à ce qu'une synchronisation réussisse.",
+  "components.syncIncomplete.single": "La dernière synchronisation ne s'est pas terminée. Les recherches et les comptages peuvent omettre des enregistrements jusqu'à ce qu'une synchronisation réussisse.",
   "components.syncOverlay.description": "Veuillez patienter pendant la récupération des données...",
   "components.syncOverlay.allowlistsWaiting": "Listes d’autorisation : en attente...",
   "components.syncOverlay.allowlistsSyncing": "Listes d’autorisation : mise en cache...",

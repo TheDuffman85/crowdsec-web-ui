@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} ungelesene Benachrichtigungen",
   "components.sidebar.updateAvailable": "Update verfügbar",
   "components.statCard.viewOnHub": "Im CrowdSec Hub anzeigen",
+  "components.syncIncomplete.instances": "Die letzte Synchronisierung von {instances} wurde nicht abgeschlossen. Suchen und Zählungen können deren Einträge auslassen, bis eine Synchronisierung gelingt.",
+  "components.syncIncomplete.single": "Die letzte Synchronisierung wurde nicht abgeschlossen. Suchen und Zählungen können Einträge auslassen, bis eine Synchronisierung gelingt.",
   "components.syncOverlay.description": "Bitte warten, während Daten abgerufen werden...",
   "components.syncOverlay.allowlistsWaiting": "Allowlists: warten...",
   "components.syncOverlay.allowlistsSyncing": "Allowlists: werden zwischengespeichert...",

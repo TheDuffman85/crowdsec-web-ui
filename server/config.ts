@@ -129,6 +129,8 @@ export interface RuntimeConfig {
   metricsSidebarVisibleManaged: boolean;
   statisticsSidebarVisible: boolean;
   statisticsSidebarVisibleManaged: boolean;
+  /** Warn on the data pages when an instance's last sync ended partial or failed. */
+  syncWarningVisible: boolean;
   /** CONFIG_ variables applied on top of the config file at startup. */
   configEnvironmentOverrides: ConfigEnvironmentOverride[];
   idleRefreshIntervalMs: number;
@@ -505,6 +507,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     metricsSidebarVisibleManaged: hasEnv(env, 'UI_METRICS_SIDEBAR_VISIBLE'),
     statisticsSidebarVisible: parseBooleanEnv(env.UI_STATISTICS_SIDEBAR_VISIBLE, true),
     statisticsSidebarVisibleManaged: hasEnv(env, 'UI_STATISTICS_SIDEBAR_VISIBLE'),
+    syncWarningVisible: parseBooleanEnv(env.UI_SYNC_WARNING_VISIBLE, false),
     configEnvironmentOverrides: [],
     idleRefreshIntervalMs: parseRefreshInterval(env.CROWDSEC_IDLE_REFRESH_INTERVAL || '10m'),
     idleThresholdMs: parseRefreshInterval(env.CROWDSEC_IDLE_THRESHOLD || '2m'),

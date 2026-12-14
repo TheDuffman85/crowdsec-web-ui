@@ -223,10 +223,12 @@ curl http://localhost:3000/api/health
 
 ```bash
 curl http://localhost:3000/api/health/lapi
-# {"status":"healthy","connected":true,"instances":[{"id":"default","name":"CrowdSec","connected":true,"last_check":"2026-11-30T10:00:00.000Z","offline_since":null}]}
+# {"status":"healthy","connected":true,"instances":[{"id":"default","name":"CrowdSec","connected":true,"last_check":"2026-11-30T10:00:00.000Z","offline_since":null,"sync_state":"complete","synced_through":"2026-11-30T09:59:30.000Z"}]}
 ```
 
 For Uptime Kuma, either use an HTTP monitor on `/api/health/lapi`, or a JSON Query monitor on `/api/health` with the expression `lapi.connected` and expected value `true`. Neither needs access to the Docker socket or the LAPI port.
+
+A connected LAPI does not mean the cache is current. Each instance also reports `sync_state`, the result of its latest cache sync (`idle`, `syncing`, `complete`, `partial`, or `failed`), and `synced_through`, the end of the latest LAPI window committed to the cache. Neither changes the status code. To alert on stale data, compare `synced_through` with the current time and allow at least the refresh interval; to alert on incomplete data, check for `partial` or `failed`. Set `ui.syncWarningVisible: true` to also show a warning on the Dashboard, Alerts, and Decisions pages when the selected instance's last sync did not complete.
 
 The status comes from LAPI login, the machine heartbeat (every `30s` by default), and synchronization; health requests never contact LAPI. With `heartbeatInterval: 0`, the status only changes on synchronization, which can be as slow as the idle refresh interval, so check `last_check`.
 

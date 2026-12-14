@@ -45,6 +45,20 @@ describe('configuration overrides', () => {
     expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, [envName]: 'nope' })).toThrow(`ui.${setting} must be a boolean`);
   });
 
+  test('keeps the sync warning off by default and reads it from YAML and environment overrides', () => {
+    const configFile = createMissingConfigPath();
+    expect(createRuntimeConfigImpl({}, { defaultConfigFile: configFile }).syncWarningVisible).toBe(false);
+    writeFileSync(configFile, `${readFileSync(configFile, 'utf8')}\nui:\n  syncWarningVisible: true\n`);
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile }).syncWarningVisible).toBe(true);
+    const overridden = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_UI_SYNC_WARNING_VISIBLE: 'false' });
+    expect(overridden.syncWarningVisible).toBe(false);
+    expect(overridden.configEnvironmentOverrides).toContainEqual({
+      name: 'CONFIG_UI_SYNC_WARNING_VISIBLE', path: ['ui', 'syncWarningVisible'],
+    });
+    expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_UI_SYNC_WARNING_VISIBLE: 'nope' }))
+      .toThrow('ui.syncWarningVisible must be a boolean');
+  });
+
   const clientIds = [
     ['123456', '123456'],
     ['123456789012345678901', '123456789012345678901'],

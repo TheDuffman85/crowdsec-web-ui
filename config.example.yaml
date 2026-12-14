@@ -51,6 +51,8 @@
 #   statisticsSidebarVisible: true
 #   # Show the Metrics sidebar link. Omit to manage it from Settings.
 #   metricsSidebarVisible: true
+#   # Warn on the data pages when an instance's last sync did not complete.
+#   syncWarningVisible: false
 
 # updates:
 #   enabled: true

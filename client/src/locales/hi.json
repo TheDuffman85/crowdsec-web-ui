@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "{count} अपठित सूचनाएं",
   "components.sidebar.updateAvailable": "अपडेट उपलब्ध है",
   "components.statCard.viewOnHub": "CrowdSec Hub पर देखें",
+  "components.syncIncomplete.instances": "{instances} का पिछला सिंक पूरा नहीं हुआ। सिंक सफल होने तक खोज और गिनती में उनके कुछ रिकॉर्ड छूट सकते हैं।",
+  "components.syncIncomplete.single": "पिछला सिंक पूरा नहीं हुआ। सिंक सफल होने तक खोज और गिनती में कुछ रिकॉर्ड छूट सकते हैं।",
   "components.syncOverlay.description": "डेटा प्राप्त होने तक प्रतीक्षा करें...",
   "components.syncOverlay.allowlistsWaiting": "अनुमति सूचियाँ: प्रतीक्षा...",
   "components.syncOverlay.allowlistsSyncing": "अनुमति सूचियाँ: कैश हो रही हैं...",

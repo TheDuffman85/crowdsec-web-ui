@@ -312,6 +312,8 @@
   "components.sidebar.unreadNotifications": "읽지 않은 알림 {count}개",
   "components.sidebar.updateAvailable": "업데이트 있음",
   "components.statCard.viewOnHub": "CrowdSec Hub에서 보기",
+  "components.syncIncomplete.instances": "{instances}의 마지막 동기화가 완료되지 않았습니다. 동기화가 성공할 때까지 검색과 집계에서 해당 기록이 누락될 수 있습니다.",
+  "components.syncIncomplete.single": "마지막 동기화가 완료되지 않았습니다. 동기화가 성공할 때까지 검색과 집계에서 일부 기록이 누락될 수 있습니다.",
   "components.syncOverlay.description": "데이터를 가져오는 중입니다. 잠시 기다려 주세요...",
   "components.syncOverlay.allowlistsWaiting": "허용 목록: 대기 중...",
   "components.syncOverlay.allowlistsSyncing": "허용 목록: 캐시하는 중...",

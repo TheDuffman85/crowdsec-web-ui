@@ -7,6 +7,7 @@ import { createRuntimeConfig } from '../../config';
 import { createDisabledIpGeolocator } from '../../ip-geolocation';
 import { CrowdsecDatabase } from '../../database';
 import { DatabaseSyncWorker } from '../../sync-worker-client';
+import { parseGoDuration } from '../../utils/duration';
 
 const tempDirs: string[] = [];
 
@@ -550,6 +551,157 @@ describe('multi-instance API', () => {
       // The recovered import wrote rows, so its deferred indexes were rebuilt.
       expect(searchRows('secondaryneedle')).toBe(1);
       expect(searchRows('primaryneedle')).toBe(1);
+    } finally {
+      controller.stopBackgroundTasks();
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      database.close();
+    }
+  });
+
+  test('restores the primary sync state from its own history after a failed refresh, not from other instances', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-primary-state-test-'));
+    tempDirs.push(dir);
+    const config = createRuntimeConfig({
+      DB_DIR: dir,
+      CROWDSEC_USER: 'watcher',
+      CROWDSEC_PASSWORD: 'secret',
+      CROWDSEC_LOOKBACK_PERIOD: '1h',
+      CROWDSEC_REFRESH_INTERVAL: '1h',
+      CROWDSEC_MANUAL_REFRESH_ENABLED: 'true',
+      CROWDSEC_BOOTSTRAP_RETRY_DELAY: '1h',
+      AUTH_ENABLED: 'false',
+    }, { defaultConfigFile: path.join(dir, 'config.yaml') });
+    const base = config.instances[0];
+    config.instances = [
+      { ...base, id: 'primary', name: 'Primary', lapiUrl: 'http://primary:8080' },
+      { ...base, id: 'secondary', name: 'Secondary', lapiUrl: 'http://secondary:8080' },
+    ];
+    const primary = fakeClient('primary');
+    const secondary = fakeClient('secondary');
+    secondary.fetchAlerts.mockRejectedValue(new Error('connect ECONNREFUSED'));
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const database = new CrowdsecDatabase({ dataDir: dir });
+    const controller = createApp({
+      config,
+      ipGeolocator: createDisabledIpGeolocator(),
+      database,
+      lapiClients: new Map([
+        ['primary', primary as never],
+        ['secondary', secondary as never],
+      ]),
+      startBackgroundTasks: false,
+      updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: new Date().toISOString() }),
+    });
+    const syncStates = async () => {
+      const health = await (await controller.fetch(new Request('http://localhost/api/health/lapi'))).json() as {
+        instances: Array<{ id: string; sync_state: string }>;
+      };
+      return Object.fromEntries(health.instances.map((instance) => [instance.id, instance.sync_state]));
+    };
+    const refresh = () => controller.fetch(new Request('http://localhost/api/cache/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'delta' }),
+    }));
+
+    try {
+      expect((await controller.fetch(new Request('http://localhost/api/alerts'))).status).toBe(200);
+      expect(await syncStates()).toEqual({ primary: 'complete', secondary: 'failed' });
+
+      primary.fetchAlerts.mockRejectedValue(new Error('primary unavailable'));
+      await refresh();
+      expect((await syncStates()).primary).toBe('failed');
+
+      primary.fetchAlerts.mockResolvedValue([]);
+      await refresh();
+      // The secondary's failed history leaves the shared cache incomplete, but not the primary's.
+      expect(await syncStates()).toEqual({ primary: 'complete', secondary: 'failed' });
+    } finally {
+      controller.stopBackgroundTasks();
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      database.close();
+    }
+  });
+
+  test('reports a secondary refresh whose older reconciliation window failed as partial until it succeeds', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-reconcile-state-test-'));
+    tempDirs.push(dir);
+    const config = createRuntimeConfig({
+      DB_DIR: dir,
+      CROWDSEC_USER: 'watcher',
+      CROWDSEC_PASSWORD: 'secret',
+      CROWDSEC_LOOKBACK_PERIOD: '3h',
+      CROWDSEC_ALERT_SYNC_CHUNK: '3h',
+      CROWDSEC_RECONCILE_WINDOW: '1h',
+      CROWDSEC_RECONCILE_RECENT_AGE: '3h',
+      CROWDSEC_RECONCILE_RECENT_INTERVAL: '1s',
+      CROWDSEC_RECONCILE_ACTIVE_INTERVAL: '1s',
+      CROWDSEC_REFRESH_INTERVAL: '1h',
+      CROWDSEC_MANUAL_REFRESH_ENABLED: 'true',
+      AUTH_ENABLED: 'false',
+    }, { defaultConfigFile: path.join(dir, 'config.yaml') });
+    const base = config.instances[0];
+    config.instances = [
+      { ...base, id: 'primary', name: 'Primary', lapiUrl: 'http://primary:8080' },
+      { ...base, id: 'secondary', name: 'Secondary', lapiUrl: 'http://secondary:8080' },
+    ];
+    const primary = fakeClient('primary');
+    const secondary = fakeClient('secondary');
+    let reconcileFails = false;
+    // The delta runs up to now; older reconciliation windows end in the past.
+    secondary.fetchAlerts.mockImplementation(async (_since?: string | null, until?: string | null) => {
+      if (reconcileFails && parseGoDuration(until || '0s') > 0) throw new Error('secondary window unavailable');
+      return [];
+    });
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const database = new CrowdsecDatabase({ dataDir: dir });
+    const controller = createApp({
+      config,
+      ipGeolocator: createDisabledIpGeolocator(),
+      database,
+      lapiClients: new Map([
+        ['primary', primary as never],
+        ['secondary', secondary as never],
+      ]),
+      startBackgroundTasks: false,
+      updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: new Date().toISOString() }),
+    });
+    const secondaryState = async () => {
+      const health = await (await controller.fetch(new Request('http://localhost/api/health/lapi'))).json() as {
+        instances: Array<{ id: string; sync_state: string }>;
+      };
+      return health.instances.find((instance) => instance.id === 'secondary')?.sync_state;
+    };
+    const refreshWithDueWindows = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      await controller.fetch(new Request('http://localhost/api/cache/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'delta' }),
+      }));
+    };
+
+    try {
+      expect((await controller.fetch(new Request('http://localhost/api/alerts'))).status).toBe(200);
+      expect(await secondaryState()).toBe('complete');
+
+      reconcileFails = true;
+      await refreshWithDueWindows();
+      expect(await secondaryState()).toBe('partial');
+      expect(controller.getSyncStatus().instances?.find((instance) => instance.instance_id === 'secondary')?.errors)
+        .toEqual(['secondary window unavailable']);
+
+      reconcileFails = false;
+      await refreshWithDueWindows();
+      expect(await secondaryState()).toBe('complete');
     } finally {
       controller.stopBackgroundTasks();
       logSpy.mockRestore();

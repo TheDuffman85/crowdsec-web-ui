@@ -70,6 +70,10 @@ describe('createApp synchronization reconciliation', () => {
     expect(alerts.status).toBe(200);
     expect(database.getDecisionById('810')).not.toBeNull();
     expect(controller.getSyncStatus().state).toBe('partial');
+    const lapiHealth = await controller.fetch(new Request('http://localhost/api/health/lapi'));
+    expect(await lapiHealth.json()).toMatchObject({
+      instances: [{ id: 'default', sync_state: 'partial', synced_through: expect.any(String) }],
+    });
 
     controller.stopBackgroundTasks();
     database.close();
