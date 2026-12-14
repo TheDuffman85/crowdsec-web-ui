@@ -163,6 +163,12 @@ const CREATE_SYNC_SECONDARY_INDEXES_SQL = `
   );
 `;
 
+const CREATE_SYNC_SECONDARY_INDEX_STATEMENTS = CREATE_SYNC_SECONDARY_INDEXES_SQL
+  .split(';')
+  .map((sql) => sql.trim())
+  .filter(Boolean)
+  .map((sql) => ({ sql, name: /INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1] ?? sql }));
+
 export interface AlertInsertParams {
   $id: string | number;
   $instance_id?: string;
@@ -218,6 +224,9 @@ export interface SearchIndexRebuildScope {
   alertIds: Array<string | number>;
   decisionIds: Array<string | number>;
 }
+
+/** Reports the step a long maintenance operation has started, for timeout diagnostics. */
+export type MaintenancePhaseListener = (phase: string) => void;
 
 export interface DatabaseOptions {
   /** Directory of state.db, and of a legacy crowdsec.db to migrate. */
@@ -1140,10 +1149,15 @@ export class CrowdsecDatabase {
     }
   }
 
-  beginDeferredSearchIndexUpdates(dropSecondaryIndexes = true, clearSearchIndexes = true): void {
+  beginDeferredSearchIndexUpdates(
+    dropSecondaryIndexes = true,
+    clearSearchIndexes = true,
+    onPhase?: MaintenancePhaseListener,
+  ): void {
     if (!this.searchIndexUpdatesDeferred) this.deferredSearchIndexStale = false;
     this.searchIndexUpdatesDeferred = true;
     if (dropSecondaryIndexes) {
+      onPhase?.('pausing dashboard change tracking');
       const deferDashboardChanges = this.db.transaction(() => {
         this.db.prepare(`
           INSERT INTO meta(key, value)
@@ -1166,29 +1180,36 @@ export class CrowdsecDatabase {
       this.dashboardChangeTrackingDeferred = true;
     }
     if (this.searchIndexAvailable && clearSearchIndexes) {
+      onPhase?.('clearing search index');
       this.clearSearchIndexes();
       this.deferredSearchIndexStale = true;
     }
     if (dropSecondaryIndexes) {
+      onPhase?.('dropping secondary indexes');
       for (const indexName of SYNC_SECONDARY_INDEX_NAMES) {
         this.db.exec(`DROP INDEX IF EXISTS ${indexName}`);
       }
     }
   }
 
-  rebuildSearchIndexes(scope?: SearchIndexRebuildScope): void {
+  rebuildSearchIndexes(scope?: SearchIndexRebuildScope, onPhase?: MaintenancePhaseListener): void {
     try {
       if (scope) {
         this.rebuildScopedSearchIndexes(scope);
       } else {
-        this.db.exec(CREATE_SYNC_SECONDARY_INDEXES_SQL);
+        // One statement per index, so a slow rebuild can name the index it is on.
+        for (const statement of CREATE_SYNC_SECONDARY_INDEX_STATEMENTS) {
+          onPhase?.(`secondary index ${statement.name}`);
+          this.db.exec(statement.sql);
+        }
         // A deferral that neither cleared the index nor skipped a write left
         // it complete. Rebuilding it anyway rewrites the whole index, which a
         // repeated bootstrap retry would do on every attempt.
         const indexStillComplete = this.searchIndexUpdatesDeferred && !this.deferredSearchIndexStale;
         if (this.searchIndexAvailable && !indexStillComplete) {
+          onPhase?.('clearing search index');
           this.clearSearchIndexes();
-          backfillSearchIndexes(this.db);
+          backfillSearchIndexes(this.db, onPhase);
         }
       }
     } finally {
@@ -2162,10 +2183,11 @@ export class CrowdsecDatabase {
     }
   }
 
-  refreshDecisionDuplicateFlags(now: string, force = false): number {
+  refreshDecisionDuplicateFlags(now: string, force = false, onPhase?: MaintenancePhaseListener): number {
     // Fresh bulk imports drop every secondary index. Build only the narrow
     // ranking index immediately before this pass instead of maintaining it
     // across every imported row.
+    onPhase?.('duplicate index idx_decisions_duplicate_primary');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_decisions_duplicate_primary
       ON decisions(value, simulated, stop_at DESC, id)
@@ -2177,6 +2199,7 @@ export class CrowdsecDatabase {
       || !this.decisionDuplicateFlagsInitialized
       || (this.decisionDuplicateFlagsDirty && !this.ownsDecisionDuplicateDirtyMarker && this.decisionDuplicateDirtyKeys.size === 0);
     if (mustRefreshAll) {
+      onPhase?.('flagging duplicates across all decisions');
       const result = this.db.prepare(`
       WITH ranked AS (
         SELECT
@@ -2208,12 +2231,14 @@ export class CrowdsecDatabase {
       this.decisionDuplicateFlagsInitialized = true;
       this.lastDecisionDuplicateRefreshAt = now;
       this.ownsDecisionDuplicateDirtyMarker = false;
+      onPhase?.('saving duplicate refresh state');
       this.persistDecisionDuplicateRefreshState(now);
       return result.changes;
     }
 
     const uniqueKeys = new Map<string, DecisionDuplicateKeyRow>(this.decisionDuplicateDirtyKeys);
     if (this.lastDecisionDuplicateRefreshAt) {
+      onPhase?.('collecting expired duplicate keys');
       // Expirations since the last refresh can number in the hundreds of
       // thousands (e.g. imported blocklists), so they are added one by one:
       // spreading them into a call would exceed the engine's argument limit.
@@ -2231,12 +2256,15 @@ export class CrowdsecDatabase {
     }
     if (uniqueKeys.size === 0 && !this.decisionDuplicateFlagsDirty) {
       this.lastDecisionDuplicateRefreshAt = now;
+      onPhase?.('saving duplicate refresh state');
       this.persistDecisionDuplicateRefreshState(now);
       return 0;
     }
     if (uniqueKeys.size === 0 && this.decisionDuplicateFlagsDirty) {
-      return this.refreshDecisionDuplicateFlags(now, true);
+      return this.refreshDecisionDuplicateFlags(now, true, onPhase);
     }
+
+    onPhase?.(`flagging duplicates for ${uniqueKeys.size} changed values`);
 
     this.db.exec(`
       CREATE TEMP TABLE IF NOT EXISTS decision_duplicate_refresh_keys (
@@ -2317,6 +2345,7 @@ export class CrowdsecDatabase {
     this.decisionDuplicateFlagsInitialized = true;
     this.lastDecisionDuplicateRefreshAt = now;
     this.ownsDecisionDuplicateDirtyMarker = false;
+    onPhase?.('saving duplicate refresh state');
     this.persistDecisionDuplicateRefreshState(now);
     return changes;
   }
@@ -3992,9 +4021,10 @@ function initSearchIndexes(db: Database): boolean {
   }
 }
 
-function backfillSearchIndexes(db: Database): void {
+function backfillSearchIndexes(db: Database, onPhase?: MaintenancePhaseListener): void {
   const alertCount = (db.query('SELECT COUNT(*) AS count FROM alerts_fts').get() as CountRow | null)?.count || 0;
   if (alertCount === 0) {
+    onPhase?.('search index for alerts');
     db.exec(`
       INSERT INTO alerts_fts(rowid, alert_id, search_text)
       SELECT CAST(id AS INTEGER), CAST(id AS TEXT), search_text
@@ -4007,6 +4037,7 @@ function backfillSearchIndexes(db: Database): void {
 
   const decisionCount = (db.query('SELECT COUNT(*) AS count FROM decisions_fts').get() as CountRow | null)?.count || 0;
   if (decisionCount === 0) {
+    onPhase?.('search index for decisions');
     db.exec(`
       INSERT INTO decisions_fts(decision_id, search_text)
       SELECT CAST(id AS TEXT), search_text
@@ -4015,13 +4046,14 @@ function backfillSearchIndexes(db: Database): void {
         AND search_text <> ''
     `);
   }
-  synchronizeDecisionSearchRows(db);
+  synchronizeDecisionSearchRows(db, onPhase);
 }
 
-function synchronizeDecisionSearchRows(db: Database): void {
+function synchronizeDecisionSearchRows(db: Database, onPhase?: MaintenancePhaseListener): void {
   const searchCount = (db.query('SELECT COUNT(*) AS count FROM decisions_fts').get() as CountRow | null)?.count || 0;
   const mappingCount = (db.query('SELECT COUNT(*) AS count FROM decision_fts_rows').get() as CountRow | null)?.count || 0;
   if (searchCount === mappingCount) return;
+  onPhase?.('search index row mapping for decisions');
 
   const synchronize = db.transaction(() => {
     db.exec('DELETE FROM decision_fts_rows');

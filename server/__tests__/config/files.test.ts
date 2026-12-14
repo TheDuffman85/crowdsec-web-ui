@@ -21,6 +21,7 @@ storage:
   journalSizeLimit: unlimited
   queryTimeout: 2m
   analyticsQueryTimeout: 5m
+  maintenanceTimeout: 2h
 ui:
   timeZone: UTC
   timeFormat: 12h
@@ -118,6 +119,7 @@ instances:
         sqliteJournalSizeLimitBytes: -1,
         dbQueryTimeoutMs: 120_000,
         dbAnalyticsQueryTimeoutMs: 300_000,
+        dbMaintenanceTimeoutMs: 7_200_000,
         timeZone: 'UTC',
         timeFormat: '12h',
         dateFormat: 'dd/mm/yyyy',
@@ -287,6 +289,7 @@ instances:
         sqliteJournalSizeLimitBytes: 64 * 1024 * 1024,
         dbQueryTimeoutMs: 90_000,
         dbAnalyticsQueryTimeoutMs: 60_000,
+        dbMaintenanceTimeoutMs: 3_600_000,
         timeZone: 'UTC',
         readOnly: true,
         refreshIntervalMs: 120_000,
@@ -512,6 +515,22 @@ instances:
       auth: { type: none }
 `);
     expect(() => createRuntimeConfig({ CONFIG_FILE: unknownKey })).toThrow(/unknown audit setting.*file/i);
+  });
+
+  test('rejects a maintenance timeout longer than Node.js timers support', () => {
+    const configFor = (maintenanceTimeout: string) => createTempConfig(`
+storage:
+  maintenanceTimeout: ${maintenanceTimeout}
+instances:
+  - id: default
+    name: CrowdSec
+    lapi:
+      url: http://crowdsec:8080
+      auth: { type: none }
+`);
+    expect(() => createRuntimeConfig({ CONFIG_FILE: configFor('25d') }))
+      .toThrow(/storage\.maintenanceTimeout must be at most 2147483647ms/i);
+    expect(createRuntimeConfig({ CONFIG_FILE: configFor('24d') }).dbMaintenanceTimeoutMs).toBe(24 * 86_400_000);
   });
 
   test('loads manual decision scenarios with per-instance overrides', () => {

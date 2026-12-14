@@ -1835,7 +1835,7 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
       let duplicateFlagsRefreshed = false;
       if (deferIndexUpdates && freshBulkImport) {
         const duplicateRefreshStartedAt = Date.now();
-        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true });
         duplicateFlagsRefreshed = true;
         console.log(`Decision duplicate index refreshed in ${formatElapsedTime(Date.now() - duplicateRefreshStartedAt)}.`);
       }
@@ -1854,7 +1854,7 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
       }
       if (!duplicateFlagsRefreshed) {
         const duplicateRefreshStartedAt = Date.now();
-        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true });
         console.log(`Decision duplicate index refreshed in ${formatElapsedTime(Date.now() - duplicateRefreshStartedAt)}.`);
       }
       cache.lastUpdate = syncSummary.syncedThrough;
@@ -2048,7 +2048,7 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
         await syncWorker.rebuildSearchIndexes();
         indexesRebuilt = true;
       }
-      await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+      await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString(), { initialSync: true });
 
       const anyUsable = summaries.some((summary) => summary.state !== 'failed');
       cache.isInitialized = anyUsable || (retryingSubset && initializedBefore);

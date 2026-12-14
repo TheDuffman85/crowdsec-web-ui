@@ -224,6 +224,7 @@ CrowdSec Web UI keeps normalized alert and decision history in SQLite.
 - Timed-out history requests retry with smaller windows down to `crowdsec.sync.alertSyncMinChunk`.
 - Failed bootstrap work retries in the background, starting after `crowdsec.sync.bootstrapRetryDelay` and doubling the delay after each failed attempt up to 15 minutes (with up to 20% jitter); a complete bootstrap resets the backoff. Partially imported caches remain available and are marked partial. With several instances, a retry re-synchronizes only the instances whose history is incomplete; the others stay current through their regular refresh.
 - Ending a deferred search-index import rebuilds the full-text index only if the deferral cleared it or a write skipped it, so a retry that imports nothing does not rewrite the index.
+- Sync worker requests time out after 10 minutes, and routine duplicate refreshes after 2. Work that scales with the whole cache uses `storage.maintenanceTimeout` (default `1h`): an unscoped index rebuild, clearing the search index, and the duplicate pass after a cache load. Report phases for such work from the worker with the `MaintenancePhaseListener`, so a timeout names the step it stopped in. A step still running after a minute is logged then and every 5 minutes after, and its duration is logged when it finishes.
 
 ### Refresh recovery
 

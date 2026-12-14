@@ -236,6 +236,32 @@ describe('configuration overrides', () => {
     }
   });
 
+  test('rejects an over-long maintenance timeout override before writing any configuration', () => {
+    const maxMessage = /storage\.maintenanceTimeout must be at most 2147483647ms/i;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      // First start: the generated file must not be created.
+      const generatedConfigFile = createMissingConfigPath();
+      expect(() => createRuntimeConfigImpl(
+        { CONFIG_STORAGE_MAINTENANCE_TIMEOUT: '25d' },
+        { defaultConfigFile: generatedConfigFile },
+      )).toThrow(maxMessage);
+      expect(existsSync(generatedConfigFile)).toBe(false);
+
+      // Persisted overrides: the existing file must stay as it was.
+      createRuntimeConfigImpl({ CONFIG_SERVER_PORT: '4100' }, { defaultConfigFile: generatedConfigFile });
+      const before = readFileSync(generatedConfigFile, 'utf8');
+      expect(() => createRuntimeConfigImpl({
+        CONFIG_PERSIST_OVERRIDES: 'true',
+        CONFIG_STORAGE_MAINTENANCE_TIMEOUT: '25d',
+      }, { defaultConfigFile: generatedConfigFile })).toThrow(maxMessage);
+      expect(readFileSync(generatedConfigFile, 'utf8')).toBe(before);
+      expect(createRuntimeConfigImpl({}, { defaultConfigFile: generatedConfigFile }).dbMaintenanceTimeoutMs).toBe(3_600_000);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test('does not treat the disabled persistence setting as a CONFIG_ override', () => {
     const generatedConfigFile = createMissingConfigPath();
     createRuntimeConfigImpl({ CONFIG_SERVER_PORT: '4100' }, { defaultConfigFile: generatedConfigFile });

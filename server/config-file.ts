@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isMap, isSeq, parse as parseYaml, parseDocument as parseYamlDocument, stringify as stringifyYaml } from 'yaml';
 import type { RuntimeConfig } from './config';
 import { validateStatisticsSettings, type StatisticsSettings } from '../shared/statistics';
+import { parseDurationMs } from '../shared/duration';
 import { ConfigurationEnvironmentError } from './config-error';
 import { parseInstancesConfig, parseManualDecisionScenarios, type CrowdsecInstanceConfig } from './instances-config';
 
@@ -145,6 +146,20 @@ function setDuration(env: NodeJS.ProcessEnv, input: UnknownRecord, key: string, 
   setString(env, input, key, envName, label);
 }
 
+// Node.js runs a setTimeout with a longer delay after 1ms instead.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/** Rejects a duration used as a timer delay that Node.js cannot schedule. */
+function assertTimerDuration(input: UnknownRecord, key: string, label: string): void {
+  if (typeof input[key] !== 'string') return;
+  const ms = parseDurationMs(input[key].trim());
+  if (ms !== null && ms > MAX_TIMER_DELAY_MS) {
+    throw new Error(
+      `Configuration error: ${label}.${key} must be at most ${MAX_TIMER_DELAY_MS}ms (about 24 days), the longest timer Node.js supports.`,
+    );
+  }
+}
+
 function setBoolean(env: NodeJS.ProcessEnv, input: UnknownRecord, key: string, envName: string, label: string): void {
   if (input[key] !== undefined) env[envName] = String(boolean(input[key], `${label}.${key}`));
 }
@@ -204,7 +219,7 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   const storage = section(root, 'storage');
   knownKeys(storage, [
     'dataDir', 'cacheDir', 'geonamesDir', 'ipGeoDir', 'walEnabled', 'incrementalVacuumEnabled', 'journalSizeLimit',
-    'queryTimeout', 'analyticsQueryTimeout',
+    'queryTimeout', 'analyticsQueryTimeout', 'maintenanceTimeout',
   ], 'storage');
   setString(env, storage, 'dataDir', 'DB_DIR', 'storage');
   setString(env, storage, 'cacheDir', 'DB_CACHE_DIR', 'storage');
@@ -213,6 +228,8 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   setString(env, storage, 'ipGeoDir', 'IPGEO_DIR', 'storage', true);
   setDuration(env, storage, 'queryTimeout', 'DB_QUERY_TIMEOUT', 'storage', false);
   setDuration(env, storage, 'analyticsQueryTimeout', 'DB_ANALYTICS_QUERY_TIMEOUT', 'storage', false);
+  assertTimerDuration(storage, 'maintenanceTimeout', 'storage');
+  setDuration(env, storage, 'maintenanceTimeout', 'DB_MAINTENANCE_TIMEOUT', 'storage', false);
   const sqliteWalEnabled = storage.walEnabled === undefined
     ? true
     : boolean(storage.walEnabled, 'storage.walEnabled');
@@ -380,7 +397,7 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['server', ['port', 'basePath', 'hostname']],
   ['storage', [
     'dataDir', 'cacheDir', 'geonamesDir', 'ipGeoDir', 'walEnabled', 'incrementalVacuumEnabled', 'journalSizeLimit',
-    'queryTimeout', 'analyticsQueryTimeout',
+    'queryTimeout', 'analyticsQueryTimeout', 'maintenanceTimeout',
   ]],
   ['ui', ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'syncWarningVisible']],
   ['updates', ['enabled']],
@@ -588,6 +605,7 @@ export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: Runtim
       journalSizeLimit: formatByteSize(config.sqliteJournalSizeLimitBytes),
       queryTimeout: duration(config.dbQueryTimeoutMs),
       analyticsQueryTimeout: duration(config.dbAnalyticsQueryTimeoutMs),
+      maintenanceTimeout: duration(config.dbMaintenanceTimeoutMs),
     },
     ui: {
       timeZone: config.timeZone || 'browser', timeFormat: config.timeFormat, dateFormat: config.dateFormat,
@@ -706,6 +724,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_STORAGE_JOURNAL_SIZE_LIMIT', ['storage', 'journalSizeLimit']],
   ['CONFIG_STORAGE_QUERY_TIMEOUT', ['storage', 'queryTimeout']],
   ['CONFIG_STORAGE_ANALYTICS_QUERY_TIMEOUT', ['storage', 'analyticsQueryTimeout']],
+  ['CONFIG_STORAGE_MAINTENANCE_TIMEOUT', ['storage', 'maintenanceTimeout']],
   ['CONFIG_UI_TIME_ZONE', ['ui', 'timeZone']],
   ['CONFIG_UI_TIME_FORMAT', ['ui', 'timeFormat']],
   ['CONFIG_UI_DATE_FORMAT', ['ui', 'dateFormat']],

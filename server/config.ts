@@ -171,6 +171,8 @@ export interface RuntimeConfig {
   sqliteJournalSizeLimitBytes: number;
   dbQueryTimeoutMs: number;
   dbAnalyticsQueryTimeoutMs: number;
+  /** Limit for whole-cache index rebuilds after a bulk import. */
+  dbMaintenanceTimeoutMs: number;
   notificationSecretKey?: string;
   notificationAllowPrivateAddresses: boolean;
   notificationDebugPayloads: boolean;
@@ -550,6 +552,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     sqliteJournalSizeLimitBytes: 128 * 1024 * 1024,
     dbQueryTimeoutMs: parsePositiveIntervalEnv(env.DB_QUERY_TIMEOUT, '30s'),
     dbAnalyticsQueryTimeoutMs: parsePositiveIntervalEnv(env.DB_ANALYTICS_QUERY_TIMEOUT, '60s'),
+    dbMaintenanceTimeoutMs: parsePositiveIntervalEnv(env.DB_MAINTENANCE_TIMEOUT, '1h'),
     notificationSecretKey,
     notificationAllowPrivateAddresses: parseBooleanEnv(env.NOTIFICATION_ALLOW_PRIVATE_ADDRESSES, true),
     notificationDebugPayloads: parseBooleanEnv(env.NOTIFICATION_DEBUG_PAYLOADS, false),

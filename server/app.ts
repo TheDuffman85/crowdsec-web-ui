@@ -528,6 +528,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     walEnabled: config.sqliteWalEnabled,
     incrementalVacuumEnabled: config.sqliteIncrementalVacuumEnabled,
     journalSizeLimitBytes: config.sqliteJournalSizeLimitBytes,
+    maintenanceTimeoutMs: config.dbMaintenanceTimeoutMs,
   });
   const attackLocationResolver = options.attackLocationResolver || createAttackLocationResolver({
     dumpDirectory: config.geonamesDumpDir,

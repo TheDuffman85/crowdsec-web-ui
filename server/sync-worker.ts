@@ -1,11 +1,12 @@
 import { configureStatisticsCapture, readStatisticsBatch, acknowledgeStatisticsBatch, resetStatisticsCapture, statisticsPendingFrom } from './statistics-capture';
-import { CrowdsecDatabase, type CachedAllowlist } from './database';
+import { CrowdsecDatabase, type CachedAllowlist, type MaintenancePhaseListener } from './database';
 import { installTimestampedConsole } from './logging';
 import type { WorkerReadyMessage } from './worker-lifecycle';
 import type {
   AlertDecisionComparison,
   AlertDecisionComparisonResult,
   SyncAlertMutation,
+  SyncWorkerPhaseMessage,
 } from './sync-worker-client';
 
 const workerData = JSON.parse(process.argv[2]);
@@ -38,15 +39,20 @@ process.send?.({ ready: true } satisfies WorkerReadyMessage);
 
 process.on('message', (message: WorkerRequest) => {
   const response: { id: number; result?: unknown; error?: string } = { id: message.id };
+  // Sent while the request is still running, so a timeout can name the phase
+  // it was stuck in. The channel writes immediately even with this process busy.
+  const reportPhase = (phase: string) => {
+    process.send?.({ id: message.id, phase } satisfies SyncWorkerPhaseMessage);
+  };
   try {
-    response.result = execute(message.request);
+    response.result = execute(message.request, reportPhase);
   } catch (error) {
     response.error = error instanceof Error ? error.message : String(error);
   }
   process.send?.(response);
 });
 
-function execute(request: WorkerRequest['request']): unknown {
+function execute(request: WorkerRequest['request'], reportPhase: MaintenancePhaseListener): unknown {
   if (request.type === 'statistics-configure') { configureStatisticsCapture(database.db, Boolean(request.enabled)); return; }
   if (request.type === 'statistics-reset') { resetStatisticsCapture(database.db); return; }
   if (request.type === 'statistics-batch') return readStatisticsBatch(database.db, Boolean(request.backfill));
@@ -121,15 +127,16 @@ function execute(request: WorkerRequest['request']): unknown {
     database.beginDeferredSearchIndexUpdates(
       request.dropSecondaryIndexes !== false,
       request.clearSearchIndexes !== false,
+      reportPhase,
     );
     return undefined;
   }
   if (request.type === 'rebuild-search-indexes') {
-    database.rebuildSearchIndexes(request.scope as Parameters<typeof database.rebuildSearchIndexes>[0]);
+    database.rebuildSearchIndexes(request.scope as Parameters<typeof database.rebuildSearchIndexes>[0], reportPhase);
     return undefined;
   }
   if (request.type === 'refresh-duplicate-flags') {
-    return database.refreshDecisionDuplicateFlags(String(request.now));
+    return database.refreshDecisionDuplicateFlags(String(request.now), false, reportPhase);
   }
   if (request.type === 'cleanup-old-data') {
     const cutoff = String(request.cutoff);

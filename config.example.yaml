@@ -39,6 +39,7 @@
 #   journalSizeLimit: 128MiB # Retained cache WAL size after checkpoints; use unlimited to disable trimming.
 #   queryTimeout: 30s # Raise for very large databases or slow storage.
 #   analyticsQueryTimeout: 60s # Timeout for dashboard statistics queries.
+#   maintenanceTimeout: 1h # Index rebuild after a full sync; raise for very large caches.
 
 # ui:
 #   timeZone: browser # Or an IANA zone such as Europe/Berlin or UTC.
