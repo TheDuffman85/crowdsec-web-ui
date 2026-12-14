@@ -7,12 +7,14 @@ import { useState, useEffect, useRef } from "react";
 import { Toast } from "./Toast";
 import { BackToTop } from "./BackToTop";
 import { useToast } from "../contexts/useToast";
+import { useRefresh } from "../contexts/useRefresh";
 import { useI18n } from "../lib/i18n";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
 
 export function Layout() {
     const { t } = useI18n();
     const { toasts, removeToast } = useToast();
+    const { manualRefreshEnabled = false } = useRefresh();
     const pageTopRef = useRef<HTMLDivElement | null>(null);
     const [actions, setActions] = useState<HTMLDivElement | null>(null);
     const [isMenuOpen, setIsMenuOpen] = useState(() => {
@@ -121,11 +123,10 @@ export function Layout() {
                     </h1>
                     {isDashboard && (
                         <div className="ml-auto flex shrink-0 items-center gap-3 max-[380px]:gap-1.5">
-                            <div className="flex flex-col items-center gap-0.5 md:flex-row md:gap-3">
-                                <LapiStatus />
-                                <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />
-                            </div>
-                            <RefreshControls />
+                            {manualRefreshEnabled
+                                ? <RefreshControls />
+                                : <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />}
+                            <LapiStatus />
                         </div>
                     )}
                     <div ref={setActions} className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 empty:hidden" />
