@@ -129,11 +129,11 @@ These values apply when building a local production bundle or container image.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DOCKER_IMAGE_REF` | `theduffman85/crowdsec-web-ui` | Image checked for updates; accepts `owner/repo` or a registry-prefixed reference such as `ghcr.io/owner/repo`. |
-| `VITE_VERSION` | `0.0.0` | UI version and update-comparison value. |
-| `VITE_BRANCH` | `main` | UI branch label; `dev` enables development-build update comparisons. |
-| `VITE_COMMIT_HASH` | Empty | Commit shown in the sidebar and used by update logic. |
-| `VITE_BUILD_DATE` | Generated at build time | Build timestamp shown in the UI. |
-| `VITE_REPO_URL` | `https://github.com/TheDuffman85/crowdsec-web-ui` | Repository used for release and commit links. |
+| `VITE_VERSION` | `0.0.0` | UI version and update-comparison value. A UI build on the `dev` branch without it uses the build time (`YYYYMMDDHHMM`), shown as `dev-YYYYMMDDHHMM`. |
+| `VITE_BRANCH` | `main` | UI branch label; `dev` enables development-build update comparisons. A UI build without it uses the current git branch. |
+| `VITE_COMMIT_HASH` | Empty | Commit shown in the sidebar and used by update logic. A UI build without it uses the current git commit. |
+| `VITE_BUILD_DATE` | Build day (`YYYY-MM-DD`) | Build date shown as the tooltip of the version. |
+| `VITE_REPO_URL` | GitHub `origin` remote, else `https://github.com/TheDuffman85/crowdsec-web-ui` | Repository used for release and commit links. |
 
 ## Development and Test Environment
 

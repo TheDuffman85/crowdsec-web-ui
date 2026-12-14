@@ -1,6 +1,7 @@
 import type { PropsWithChildren } from 'react';
 import { useBranding } from '../contexts/useBranding';
 import { AppLogo } from './AppLogo';
+import { AppVersion } from './AppVersion';
 import { Card, CardContent } from './ui/Card';
 
 export function AuthLayout({ title, description, children }: PropsWithChildren<{ title: string; description: string }>) {
@@ -19,6 +20,11 @@ export function AuthLayout({ title, description, children }: PropsWithChildren<{
             {children}
           </CardContent>
         </Card>
+        {import.meta.env.VITE_VERSION && (
+          <p className="mt-4 text-center text-[11px] text-gray-500 dark:text-gray-400">
+            <AppVersion className="hover:text-primary-600 dark:hover:text-primary-300" />
+          </p>
+        )}
       </div>
     </main>
   );

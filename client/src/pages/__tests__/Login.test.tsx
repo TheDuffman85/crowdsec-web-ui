@@ -49,6 +49,10 @@ describe('Login', () => {
     loginMock.mockReset();
     refreshMock.mockReset();
     useAuthMock.mockReturnValue(createAuthState());
+    vi.stubEnv('VITE_VERSION', '2026.5.2');
+    vi.stubEnv('VITE_BRANCH', 'main');
+    vi.stubEnv('VITE_BUILD_DATE', '2026-05-02');
+    vi.stubEnv('VITE_REPO_URL', 'https://github.com/example/crowdsec-web-ui');
   });
 
   afterEach(async () => {
@@ -56,6 +60,7 @@ describe('Login', () => {
     localStorage.clear();
     sessionStorage.clear();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await i18next.changeLanguage('en');
   });
 
@@ -75,6 +80,19 @@ describe('Login', () => {
     );
     return replace;
   }
+
+  test('shows the version below the form with the build date as tooltip', () => {
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <Login />
+      </MemoryRouter>,
+    );
+
+    const version = screen.getByRole('link', { name: 'v2026.5.2' });
+    expect(version).toHaveAttribute('title', '2026-05-02');
+    expect(version).toHaveAttribute('href', 'https://github.com/example/crowdsec-web-ui/releases/tag/2026.5.2');
+    expect(screen.queryByText('2026-05-02')).not.toBeInTheDocument();
+  });
 
   test('redirects to the identity provider when auto-login is active', async () => {
     const replace = renderWithAutoLogin();
