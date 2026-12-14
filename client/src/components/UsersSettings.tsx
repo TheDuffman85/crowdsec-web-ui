@@ -651,10 +651,14 @@ export function UsersSettings({ canManage, instances = [], inputClass, labelClas
     );
 }
 
-/** Chooses the instances an account may see: every instance (null) or some of them. */
-function InstanceScopeFields({ idPrefix, label, instances, value, onChange, disabled }: {
+/** Chooses some instances or every instance (null), such as those an account may see. */
+export function InstanceScopeFields({ idPrefix, label, legendClass, description, instances, value, onChange, disabled }: {
     idPrefix: string;
     label: string;
+    /** Styles the label like the other fields of the form it is in. */
+    legendClass?: string;
+    /** Explains the choice; by default, what limiting an account does. */
+    description?: string;
     instances: ScopableInstance[];
     value: string[] | null;
     onChange: (value: string[] | null) => void;
@@ -671,8 +675,8 @@ function InstanceScopeFields({ idPrefix, label, instances, value, onChange, disa
     };
     return (
         <fieldset className="space-y-3">
-            <legend className="text-sm font-medium text-gray-700 dark:text-gray-200">{label}</legend>
-            <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.userInstanceAccessDescription")}</p>
+            <legend className={legendClass ?? "text-sm font-medium text-gray-700 dark:text-gray-200"}>{label}</legend>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{description ?? t("pages.settings.userInstanceAccessDescription")}</p>
             <label htmlFor={`${idPrefix}-all`} className="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-200">
                 <input
                     id={`${idPrefix}-all`}

@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiUrl } from '../lib/basePath';
 import { setOidcAutoLoginRetried, setOidcAutoLoginSuppressed } from '../lib/oidcAutoLogin';
 import { AUTH_SESSION_INVALIDATED_EVENT } from '../lib/sessionFetch';
+import { resetExternalLinksCache } from '../lib/externalLinks';
 
 export type AuthRole = 'admin' | 'operator' | 'read-only';
 
@@ -101,6 +102,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(AUTH_SESSION_INVALIDATED_EVENT, invalidateSession);
   }, []);
 
+  // The account the cached external links belong to. They are forgotten whenever it changes, such as
+  // when the session expires or another user signs in, since accounts may see different instances.
+  const account = status.authenticated ? (status.user ? `user:${status.user.userId}` : 'anonymous') : null;
+  const linksAccount = useRef<string | null>(null);
+  useEffect(() => {
+    if (linksAccount.current !== null && linksAccount.current !== account) resetExternalLinksCache();
+    linksAccount.current = account;
+  }, [account]);
+
   useEffect(() => {
     if (status.authEnabled && status.authenticated) {
       setOidcAutoLoginSuppressed(false);
@@ -168,6 +178,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const payload = await readJson<{ redirectUrl?: string }>('/api/auth/logout', { method: 'POST' });
     setOidcAutoLoginSuppressed(true);
+    // The next user may see other instances, so they must not see this user's links meanwhile.
+    resetExternalLinksCache();
     // SSO sessions are also ended at the identity provider, which then
     // redirects back to the login page.
     if (payload?.redirectUrl && /^https?:\/\//i.test(payload.redirectUrl)) {

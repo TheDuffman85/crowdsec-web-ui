@@ -5,7 +5,7 @@ import { useContext, useEffect, useRef, useState, type ChangeEvent, type FormEve
 import i18next from "i18next";
 import QRCode from "qrcode";
 import { useSearchParams } from "react-router-dom";
-import { Copy, Download, KeyRound, LockKeyhole, Palette, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
+import { Copy, Download, KeyRound, Link2, LockKeyhole, Palette, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { Switch } from "../components/ui/Switch";
@@ -23,6 +23,7 @@ import { useBranding } from "../contexts/useBranding";
 import { AppLogo } from "../components/AppLogo";
 import { BrandingColorsSettings } from "../components/BrandingColorsSettings";
 import { UsersSettings } from "../components/UsersSettings";
+import { ExternalLinksSettings } from "../components/ExternalLinksSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
 import { THEME_MODES, type BrandingTheme } from "../../../shared/branding-theme";
 import {
@@ -113,7 +114,7 @@ const OIDC_SETTINGS = [
 
 type OidcSetting = typeof OIDC_SETTINGS[number];
 
-const SETTINGS_TABS = ['account', 'general', 'authentication', 'users', 'branding', 'export'] as const;
+const SETTINGS_TABS = ['account', 'general', 'authentication', 'users', 'branding', 'links', 'export'] as const;
 type SettingsTab = typeof SETTINGS_TABS[number];
 const SETTINGS_TAB_PARAM = 'tab';
 
@@ -377,6 +378,7 @@ export function Settings() {
         // Only administrators manage users, and only while dashboard authentication is enabled.
         { id: 'users', label: t("pages.settings.users"), icon: Users, visible: authEnabled && authUser?.role === 'admin' },
         { id: 'branding', label: t("pages.settings.branding"), icon: Palette, visible: canManageSettings },
+        { id: 'links', label: t("pages.settings.externalLinks"), icon: Link2, visible: canManageSettings },
         { id: 'export', label: t("pages.settings.export"), icon: Download, visible: canManageSettings },
     ];
     const settingsTabs: TabItem<SettingsTab>[] = allSettingsTabs
@@ -1729,6 +1731,18 @@ export function Settings() {
                             </div>
                         </CardContent>
                     </Card>
+                </TabPanel>
+            )}
+
+            {activeTab === 'links' && (
+                <TabPanel idPrefix="settings" id="links">
+                    <ExternalLinksSettings
+                        canManage={canManageSettings}
+                        instances={config?.instances ?? []}
+                        inputClass={inputClass}
+                        labelClass={labelClass}
+                        showToast={showToast}
+                    />
                 </TabPanel>
             )}
 

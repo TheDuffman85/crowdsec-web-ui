@@ -160,6 +160,7 @@ export function toSlimAlert(alert: AlertRecord): SlimAlert {
     instance_id: alert.instance_id,
     instance_name: alert.instance_name,
     created_at: resolveAlertHistoryAt(alert),
+    ...(typeof alert.stop_at === 'string' && alert.stop_at ? { stop_at: alert.stop_at } : {}),
     scenario: resolveAlertScenario(alert),
     kind: typeof alert.kind === 'string' ? alert.kind : undefined,
     reason: resolveAlertReason(alert),

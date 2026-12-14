@@ -33,6 +33,9 @@ function scanRow(id: number, minutes: number, overrides: Partial<AlertSessionSca
     kind: 'waf',
     scenario: 'crowdsecurity/vpatch-env-access',
     target: 'example.com',
+    stop_at: null,
+    machine_id: 'machine-1',
+    machine_alias: null,
     ...overrides,
   };
 }
@@ -55,6 +58,27 @@ describe('AlertSessionWalker', () => {
 
     expect(sessions.map((session) => [session.latestAlertId, session.alertCount])).toEqual([[4, 2], [2, 1]]);
     expect(sessions[0]).toMatchObject({ firstSeen: minutesBefore(gapMinutes), lastSeen: minutesBefore(0) });
+  });
+
+  test('ends a session when the last of its alerts ends, even an older one', () => {
+    const sessions = walk([
+      scanRow(3, 0, { stop_at: minutesBefore(-1) }),
+      scanRow(2, 10, { stop_at: minutesBefore(-20) }),
+      scanRow(1, 20, { stop_at: 'not a time' }),
+    ]);
+
+    expect(sessions[0]).toMatchObject({ lastSeen: minutesBefore(0), endedAt: minutesBefore(-20) });
+    expect(walk([scanRow(1, 0, { stop_at: minutesBefore(5) })])[0].endedAt).toBe(minutesBefore(0));
+  });
+
+  test('names the machine only when every alert of the session came from it', () => {
+    expect(walk([
+      scanRow(2, 0, { machine_id: 'machine-1', machine_alias: 'edge' }),
+      scanRow(1, 1, { machine_id: 'machine-2', machine_alias: 'edge' }),
+    ])[0].machine).toBe('edge');
+    expect(walk([scanRow(2, 0), scanRow(1, 1, { machine_id: 'machine-2' })])[0].machine).toBeNull();
+    expect(walk([scanRow(2, 0), scanRow(1, 1, { machine_id: null })])[0].machine).toBeNull();
+    expect(walk([scanRow(1, 0, { machine_id: 'unknown' })])[0].machine).toBeNull();
   });
 
   test('measures the gap between alerts rather than from the start of the session', () => {
@@ -263,6 +287,7 @@ describe('alert sessions API', () => {
       ['1.1.1.1', 2],
     ]);
     expect(body.data[2]).toMatchObject({ first_seen: ago(100), last_seen: ago(99), scenario_count: 2 });
+
     expect(body.data[2].latest.id).toBe(2);
     expect(body.pagination).toEqual({
       page: 1,
@@ -271,6 +296,23 @@ describe('alert sessions API', () => {
       total_alerts: 4,
       unfiltered_total_alerts: 4,
     });
+  });
+
+  test('reports when a session ended and the machine all of its alerts share', async () => {
+    const { controller } = seededController([
+      sessionAlert(1, 20, { start_at: ago(20), stop_at: ago(2), machine_id: 'edge-1' }),
+      sessionAlert(2, 10, { start_at: ago(10), stop_at: ago(9), machine_id: 'edge-1' }),
+      sessionAlert(3, 5, { source: { ip: '2.2.2.2', value: '2.2.2.2', scope: 'Ip' }, machine_id: 'edge-1' }),
+      sessionAlert(4, 4, { source: { ip: '2.2.2.2', value: '2.2.2.2', scope: 'Ip' }, machine_id: 'edge-2' }),
+    ]);
+
+    const body = await fetchSessions(controller);
+
+    expect(body.data.map((session) => [session.latest.source?.ip, session.machine])).toEqual([
+      ['2.2.2.2', null],
+      ['1.1.1.1', 'edge-1'],
+    ]);
+    expect(body.data[1]).toMatchObject({ last_seen: ago(10), ended_at: ago(2) });
   });
 
   test('uses the first page when no page is requested', async () => {

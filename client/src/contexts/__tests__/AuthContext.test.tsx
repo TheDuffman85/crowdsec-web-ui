@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { hasOidcAutoLoginRetried, isOidcAutoLoginSuppressed, setOidcAutoLoginRetried, setOidcAutoLoginSuppressed } from '../../lib/oidcAutoLogin';
+import { refreshExternalLinks, resetExternalLinksCache, useExternalLinks } from '../../lib/externalLinks';
+import { AUTH_SESSION_INVALIDATED_EVENT } from '../../lib/sessionFetch';
 import { AuthProvider, useAuth } from '../AuthContext';
 
 function LogoutButton() {
@@ -63,5 +65,70 @@ describe('AuthProvider logout', () => {
       fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/auth/status')),
     ).toHaveLength(2));
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthProvider external links', () => {
+  const link = {
+    id: 'previous-account',
+    name: 'Lookup',
+    url: 'https://example.com/{{ip}}',
+    description: null,
+    applies_to: 'all' as const,
+    time_padding_minutes: 0,
+    instance_ids: null,
+    created_at: '',
+    updated_at: '',
+  };
+
+  function RefreshButton() {
+    const { refresh } = useAuth();
+    return <button type="button" onClick={() => void refresh()}>Refresh</button>;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetExternalLinksCache();
+  });
+
+  function cachedLinkIds(): string[] {
+    // Pages load the links again when they open; keep that load pending to see what is cached.
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)));
+    const { result, unmount } = renderHook(() => useExternalLinks('alert'));
+    const ids = result.current.map((candidate) => candidate.id);
+    unmount();
+    return ids;
+  }
+
+  async function signInWithCachedLinks(userId: number) {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => (String(input).includes('/api/external-links')
+      ? Response.json({ links: [link] })
+      : Response.json({ authEnabled: true, authenticated: true, user: { userId, username: `user${userId}`, role: 'admin' } }))));
+    const view = render(<AuthProvider><RefreshButton /></AuthProvider>);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(() => refreshExternalLinks());
+    expect(cachedLinkIds()).toEqual(['previous-account']);
+    return view;
+  }
+
+  test('forgets the links when the session expires', async () => {
+    await signInWithCachedLinks(1);
+
+    act(() => { window.dispatchEvent(new Event(AUTH_SESSION_INVALIDATED_EVENT)); });
+
+    expect(cachedLinkIds()).toEqual([]);
+  });
+
+  test('forgets the links when another account signs in', async () => {
+    await signInWithCachedLinks(1);
+    const status = vi.fn(async () => Response.json({ authEnabled: true, authenticated: true, user: { userId: 2, username: 'other', role: 'admin' } }));
+    vi.stubGlobal('fetch', status);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(cachedLinkIds()).toEqual([]);
   });
 });

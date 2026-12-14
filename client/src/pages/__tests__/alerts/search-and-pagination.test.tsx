@@ -143,6 +143,8 @@ describe('Alerts page search and pagination', () => {
   test('records a Quick Filter query only after the drawer closes', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ recent: [] }));
     vi.stubGlobal('fetch', fetchMock);
+    // The page also loads its external links; only the recent filter writes matter here.
+    const recentWrites = () => fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/search-filters'));
     render(<MemoryRouter initialEntries={['/alerts']}><Alerts /></MemoryRouter>);
     await userEvent.click(await screen.findByRole('button', { name: 'Filters' }));
     const drawer = screen.getByRole('dialog', { name: 'Quick filters' });
@@ -150,10 +152,10 @@ describe('Alerts page search and pagination', () => {
     fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-03-24T10:30' } });
     await waitFor(() => expect(vi.mocked(api.fetchAlertsPaginated).mock.calls.at(-1)?.[2]?.q).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 1700));
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(recentWrites()).toHaveLength(0);
     await userEvent.click(within(drawer).getByRole('button', { name: 'Close filters' }));
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), { timeout: 2500 });
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).query).toBe(
+    await waitFor(() => expect(recentWrites()).toHaveLength(1), { timeout: 2500 });
+    expect(JSON.parse(String(recentWrites()[0]?.[1]?.body)).query).toBe(
       vi.mocked(api.fetchAlertsPaginated).mock.calls.at(-1)?.[2]?.q,
     );
   });

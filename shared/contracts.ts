@@ -298,7 +298,10 @@ export interface SlimAlert {
   id: string | number;
   instance_id?: string;
   instance_name?: string;
+  /** When the alert's events started, or when it was created without a start time. */
   created_at: string;
+  /** When the alert's last event was seen. */
+  stop_at?: string;
   scenario?: string;
   kind?: string;
   reason?: string;
@@ -332,7 +335,12 @@ export interface AlertSession {
   key: string;
   alert_count: number;
   first_seen: string;
+  /** When the newest alert started. */
   last_seen: string;
+  /** When the last of its alerts ended, which an older alert can make later than `last_seen`. */
+  ended_at?: string;
+  /** The machine that raised every alert, or null when they differ or none is known. */
+  machine?: string | null;
   scenario_groups: AlertSessionScenarioGroup[];
   scenario_count: number;
   targets: AlertSessionTarget[];

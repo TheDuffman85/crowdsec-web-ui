@@ -79,6 +79,7 @@ import { DatabaseQueryWorker, QueryWorkerTimeoutError } from './query-worker-cli
 import { manualDecisionScenariosOf, registerApiRoutes } from './app/api-routes';
 import { registerSavedFilterRoutes } from './app/saved-filters';
 import { registerBrandingRoutes } from './app/branding-routes';
+import { registerExternalLinkRoutes } from './app/external-links';
 import { registerExportRoutes } from './app/export-routes';
 import { createAllowlistService, registerAllowlistRoutes, type AllowlistService } from './app/allowlists';
 import { applyBrandingToIndexHtml, getPublicBranding, serializeBrandingForScript } from './branding';
@@ -1426,6 +1427,17 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     basePath: config.basePath,
     database,
     auth: dashboardAuth,
+    ensureCanManageSettings,
+    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+  });
+
+  registerExternalLinkRoutes({
+    app,
+    basePath: config.basePath,
+    database,
+    auth: dashboardAuth,
+    instanceAccess,
+    configuredInstanceIds: () => config.instances.map((instance) => instance.id),
     ensureCanManageSettings,
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
   });

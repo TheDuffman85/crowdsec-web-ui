@@ -631,7 +631,8 @@ async function scanAlertSessions(where: SqlWhere, windowSize: number): Promise<A
       batchWhere.add('NOT (created_at = ? AND id >= ?)', cursor.createdAt, cursor.id);
     }
     const rows: AlertSessionScanRow[] = await facetQueryWorker.all<AlertSessionScanRow>(`
-      SELECT id, instance_id, created_at, source_ip, source_scope, simulated, kind, scenario, target
+      SELECT id, instance_id, created_at, source_ip, source_scope, simulated, kind, scenario, target,
+        stop_at, machine_id, machine_alias
       FROM alerts
       ${batchWhere.toSql()}
       ORDER BY created_at DESC, id DESC
@@ -676,6 +677,8 @@ async function buildAlertSessions(scans: AlertSessionScan[]): Promise<AlertSessi
       alert_count: scan.alertCount,
       first_seen: scan.firstSeen,
       last_seen: scan.lastSeen,
+      ended_at: scan.endedAt,
+      machine: scan.machine,
       scenario_groups: scan.scenarioGroups,
       scenario_count: scan.scenarioCount,
       targets: scan.targets,

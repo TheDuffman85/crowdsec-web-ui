@@ -22,6 +22,8 @@ import { CountryFlag } from "../components/CountryFlag";
 import { ScenarioName } from "../components/ScenarioName";
 import { TimeDisplay } from "../components/TimeDisplay";
 import { TargetDisplay } from "../components/TargetDisplay";
+import { ExternalLinksMenu } from "../components/ExternalLinksMenu";
+import { decisionExternalLinkRecord, resolveExternalLinks, useExternalLinks } from "../lib/externalLinks";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
 import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/ResizableColumnHeader";
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
@@ -336,9 +338,16 @@ export function Decisions() {
         [],
     );
     const visibleDecisionColumnCount = visibleDecisionColumns.length;
+    const externalLinks = useExternalLinks('decision');
+    const hasExternalLinks = externalLinks.length > 0;
+    // External links are offered to every role, so the actions column also shows for viewers when there are any.
+    const showDecisionActions = !compact && (canDeleteDecision || hasExternalLinks);
     const decisionTableColSpan = compact
         ? 1 + Number(canManageEnforcement)
-        : visibleDecisionColumnCount + Number(canManageEnforcement) + Number(canDeleteDecision);
+        : visibleDecisionColumnCount + Number(canManageEnforcement) + Number(showDecisionActions);
+    const decisionLinksFor = (decision: DecisionListItem) => (
+        hasExternalLinks ? resolveExternalLinks(externalLinks, decisionExternalLinkRecord(decision)) : []
+    );
     // The compact view fills its two lines from the selected columns and lists the rest below them.
     const compactDecisionSlots = useMemo(() => {
         const visible = new Set(visibleDecisionColumns);
@@ -450,6 +459,8 @@ export function Decisions() {
         if (simulationsEnabled && isSimulatedDecision(decision)) {
             details.push({ id: 'simulation', content: <Badge variant="warning">{t('pages.dashboard.simulation')}</Badge> });
         }
+        const compactLinks = decisionLinksFor(decision);
+        const showCompactDelete = canDeleteDecision && !canManageEnforcement;
 
         return (
             <CompactRow
@@ -458,10 +469,14 @@ export function Decisions() {
                 sub={renderSlot(compactDecisionSlots.start[1])}
                 subEnd={renderSlot(compactDecisionSlots.end[1])}
                 details={details}
-                actions={canDeleteDecision && !canManageEnforcement ? (
+                actions={showCompactDelete || compactLinks.length > 0 ? (
                     <>
                         {alertLink}
-                        {renderDeleteDecisionButton(decision, isExpired)}
+                        <ExternalLinksMenu
+                            links={compactLinks}
+                            subject={t('components.externalLinks.subjectDecision', { id: decision.id })}
+                        />
+                        {showCompactDelete && renderDeleteDecisionButton(decision, isExpired)}
                     </>
                 ) : alertLink}
             />
@@ -471,7 +486,7 @@ export function Decisions() {
     const decisionColumnWidths = useTableColumnWidths('decisions', decisionTableRef, [
         ...(canManageEnforcement ? [{ id: 'select', fixedWidth: 40 }] : []),
         ...visibleDecisionColumns.map((id): TableLayoutColumn => ({ id })),
-        ...(canDeleteDecision ? [{ id: 'actions', fixedWidth: 104 }] : []),
+        ...(showDecisionActions ? [{ id: 'actions', fixedWidth: (canDeleteDecision ? 104 : 48) + (hasExternalLinks ? 40 : 0) }] : []),
     ]);
     const cancelSearchDebounce = useCallback(() => {
         if (searchDebounceTimeoutRef.current !== null) {
@@ -1577,7 +1592,7 @@ export function Decisions() {
                                         />
                                     );
                                 })}
-                                {canDeleteDecision && !compact && (
+                                {showDecisionActions && (
                                     <th className={`px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider ${STICKY_ACTIONS_HEADER_CLASS_NAME}`}>{t('tableColumns.actions')}</th>
                                 )}
                             </tr>
@@ -1750,9 +1765,13 @@ export function Decisions() {
                                                         return null;
                                                 }
                                             })}
-                                            {canDeleteDecision && !compact && (
+                                            {showDecisionActions && (
                                                 <td className={`px-6 py-4 whitespace-nowrap text-right text-sm font-medium ${isExpired ? STICKY_ACTIONS_EXPIRED_CELL_CLASS_NAME : STICKY_ACTIONS_CELL_CLASS_NAME}`}>
                                                     <div className="flex items-center justify-end gap-2">
+                                                        <ExternalLinksMenu
+                                                            links={decisionLinksFor(decision)}
+                                                            subject={t('components.externalLinks.subjectDecision', { id: decision.id })}
+                                                        />
                                                         {canManageEnforcement && decision.value && (
                                                             <button
                                                                 onClick={() => {
@@ -1766,7 +1785,7 @@ export function Decisions() {
                                                                 <ShieldBan size={16} aria-hidden="true" />
                                                             </button>
                                                         )}
-                                                        {renderDeleteDecisionButton(decision, isExpired)}
+                                                        {canDeleteDecision && renderDeleteDecisionButton(decision, isExpired)}
                                                     </div>
                                                 </td>
                                             )}

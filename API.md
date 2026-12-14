@@ -182,6 +182,20 @@ Names are limited to 60 characters. Logos may be PNG, JPEG, GIF, WebP, or SVG im
 
 Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. Sending all values as `null` restores the default colors.
 
+## External Links
+
+Links configured under **Settings → Links** that open alerts and decisions in other tools. See [External links](CONFIGURATION.md#external-links) for the placeholders.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/external-links` | Return `{ links }` in their configured order. Every signed-in user can read them. Users limited to some instances only receive links for those instances, and `instance_ids` lists only those instances. |
+| POST | `/api/external-links` | Create a link. Body: `{ "name": "Grafana", "url": "https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}", "description": null, "applies_to": "all", "time_padding_minutes": 15, "instance_ids": null }`. `description`, `applies_to` (`all`, `alerts`, or `decisions`; default `all`), `time_padding_minutes` (default `15`), and `instance_ids` (`null` for every instance) are optional. Returns `201` with the link. At most 50 links. Blocked in read-only mode. |
+| PUT | `/api/external-links/:id` | Replace a link. Same body as `POST`. Blocked in read-only mode. |
+| DELETE | `/api/external-links/:id` | Delete a link. Blocked in read-only mode. |
+| PUT | `/api/external-links/order` | Reorder the links. Body: `{ "ids": ["...", "..."] }` naming every link once; `409` when the list does not match the stored links. Blocked in read-only mode. |
+
+Each link has `id`, `name`, `url`, `description`, `applies_to`, `time_padding_minutes`, `instance_ids`, `created_at`, and `updated_at`. An invalid link returns `400` with `{ "error", "code", "values" }`, where `code` is one of `nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`, `schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, `descriptionTooLong`, `invalidAppliesTo`, `invalidTimePadding`, `instancesRequired`, or `unknownInstance`.
+
 ## Alerts
 
 | Method | Endpoint | Description |
@@ -205,7 +219,7 @@ Alert records expose the most frequent event target as `target` and the total nu
 
 Set `include_decisions=false` to omit decision hydration from paginated lists or single-instance alert details. Bulk deletion accepts `ids` in single-instance deployments or instance-qualified `refs` as described above.
 
-`GET /api/alerts/sessions` accepts `page`, `page_size`, and the filters of the paginated alert endpoint. Filters apply first, then matching alerts from one instance, IP or range, and simulation state join a session until more than 30 minutes separate two consecutive alerts. Alerts with any other source stay in sessions of their own. Each row has `key`, `alert_count`, `first_seen`, `last_seen`, `scenario_groups` (per kind, with up to 25 of the most frequent scenarios), `scenario_count`, `targets` (the three most frequent), `target_count`, `decision_alert_ids` (the newest 500 of its alerts that have decisions, for the `alert_id` decision filter), and `latest`, the session's newest alert with `decision_summary` totals for the session. When a session has more than 2,000 alerts those totals cover its newest 2,000 and `decision_summary_partial` is `true`. `pagination` carries `page`, `page_size`, `has_more`, `total_alerts`, and `unfiltered_total_alerts`; there is deliberately no session total, because counting sessions requires reading every matching alert.
+`GET /api/alerts/sessions` accepts `page`, `page_size`, and the filters of the paginated alert endpoint. Filters apply first, then matching alerts from one instance, IP or range, and simulation state join a session until more than 30 minutes separate two consecutive alerts. Alerts with any other source stay in sessions of their own. Each row has `key`, `alert_count`, `first_seen`, `last_seen` (when its newest alert started), `ended_at` (when the last of its alerts ended, which an older, longer alert can make later than `last_seen`), `machine` (the machine that raised every alert, or `null` when they differ or none is known), `scenario_groups` (per kind, with up to 25 of the most frequent scenarios), `scenario_count`, `targets` (the three most frequent), `target_count`, `decision_alert_ids` (the newest 500 of its alerts that have decisions, for the `alert_id` decision filter), and `latest`, the session's newest alert with `decision_summary` totals for the session. When a session has more than 2,000 alerts those totals cover its newest 2,000 and `decision_summary_partial` is `true`. `pagination` carries `page`, `page_size`, `has_more`, `total_alerts`, and `unfiltered_total_alerts`; there is deliberately no session total, because counting sessions requires reading every matching alert.
 
 Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|target|machine|origin|decision`. The `decision` facet returns `active`, `expired`, and an empty value for alerts without decisions. Facets accept the same filters as the paginated alert endpoint, plus optional case-insensitive `search`, `offset` (clamped to `0–500`), and `limit` (default `10`, maximum `50`). A facet value can include a `label`; the browser displays that label while applying `value` as the exact `=` predicate. Instance and machine facets therefore retain stable IDs while showing configured names or aliases, and `search` matches both values and labels. Multi-origin and multi-target alerts contribute once to each distinct origin or target bucket. The requested field's own predicates are removed so counts remain disjunctive. Facet requests return `400` for unsupported fields and `504` when their isolated five-second query budget is exhausted.
 

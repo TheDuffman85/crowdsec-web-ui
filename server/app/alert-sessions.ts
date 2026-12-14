@@ -1,4 +1,5 @@
 import type { AlertSessionScenarioGroup, AlertSessionTarget } from '../../shared/contracts';
+import { resolveMachineName } from '../../shared/machine';
 import { isUnspecifiedSourceAddress } from '../../shared/source';
 
 export const ALERT_SESSION_GAP_MS = 30 * 60_000;
@@ -21,6 +22,9 @@ export type AlertSessionScanRow = {
   kind: string | null;
   scenario: string | null;
   target: string | null;
+  stop_at: string | null;
+  machine_id: string | null;
+  machine_alias: string | null;
 };
 
 export type AlertSessionScan = {
@@ -29,6 +33,10 @@ export type AlertSessionScan = {
   alertCount: number;
   firstSeen: string;
   lastSeen: string;
+  /** When the last of its alerts ended, which can be after the newest one started. */
+  endedAt: string;
+  /** The machine that raised every alert, or null when they differ or none is known. */
+  machine: string | null;
   alertIds: number[];
   scenarioGroups: AlertSessionScenarioGroup[];
   scenarioCount: number;
@@ -43,10 +51,20 @@ type OpenAlertSession = {
   firstSeen: string;
   firstSeenMs: number;
   lastSeen: string;
+  endedAt: string;
+  endedAtMs: number;
+  /** The machine of the alerts read so far, or null once two of them differ. */
+  machine: string | undefined | null;
   alertIds: number[];
   scenarios: Map<string, Map<string, number>>;
   targets: Map<string, number>;
 };
+
+// An alert's end, or its start when it has none or the end cannot be read.
+function alertEnd(row: AlertSessionScanRow, createdAtMs: number): { at: string; ms: number } {
+  const stopMs = row.stop_at ? Date.parse(row.stop_at) : Number.NaN;
+  return Number.isFinite(stopMs) && stopMs > createdAtMs ? { at: row.stop_at as string, ms: stopMs } : { at: row.created_at, ms: createdAtMs };
+}
 
 function getSessionIdentity(row: AlertSessionScanRow): string | null {
   // Placeholder sources stand for many IPs, so they do not identify an attacker.
@@ -79,6 +97,8 @@ export class AlertSessionWalker {
   add(row: AlertSessionScanRow): void {
     const createdAtMs = Date.parse(row.created_at);
     const identity = getSessionIdentity(row);
+    const end = alertEnd(row, createdAtMs);
+    const machine = resolveMachineName({ machine_id: row.machine_id ?? undefined, machine_alias: row.machine_alias ?? undefined });
     let session = identity ? this.latestByIdentity.get(identity) : undefined;
     if (!session || session.firstSeenMs - createdAtMs > ALERT_SESSION_GAP_MS) {
       session = {
@@ -88,6 +108,9 @@ export class AlertSessionWalker {
         firstSeen: row.created_at,
         firstSeenMs: createdAtMs,
         lastSeen: row.created_at,
+        endedAt: end.at,
+        endedAtMs: end.ms,
+        machine,
         alertIds: [],
         scenarios: new Map(),
         targets: new Map(),
@@ -99,6 +122,14 @@ export class AlertSessionWalker {
     session.alertCount += 1;
     session.firstSeen = row.created_at;
     session.firstSeenMs = createdAtMs;
+    // An older alert can outlast the newer ones.
+    if (end.ms > session.endedAtMs) {
+      session.endedAt = end.at;
+      session.endedAtMs = end.ms;
+    }
+    // An alert without a known machine also makes it unknown, since a link filtered by the
+    // other machine would leave that alert out.
+    if (session.machine !== null && session.machine !== machine) session.machine = null;
     if (session.alertIds.length < MAX_SESSION_ALERT_IDS) session.alertIds.push(row.id);
     if (row.scenario) {
       const kind = row.kind || NO_SCENARIO_KIND;
@@ -153,6 +184,8 @@ function toAlertSessionScan(session: OpenAlertSession): AlertSessionScan {
     alertCount: session.alertCount,
     firstSeen: session.firstSeen,
     lastSeen: session.lastSeen,
+    endedAt: session.endedAt,
+    machine: session.machine ?? null,
     alertIds: session.alertIds,
     scenarioGroups,
     scenarioCount: scenarioGroups.reduce((total, group) => total + group.scenario_count, 0),

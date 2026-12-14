@@ -595,6 +595,36 @@ Administrators can replace the application name, logo, and colors from **Setting
 - The server injects the branded title, icons, and colors into the page shell, so the page is branded before JavaScript loads.
 - Branding is stored in the application database and requires admin mode to change.
 
+### External links
+
+Administrators can add links under **Settings → Links** that open an alert or decision in another tool, such as a Grafana dashboard or an IP reputation lookup. Every user sees them in the alert details and as a row action on **Alerts** and **Decisions**: one link opens directly, several open a menu. Links are stored in the application database and apply to all users.
+
+A link is a URL template. Its placeholders are replaced with the values of the alert or decision:
+
+| Placeholder | Value |
+| --- | --- |
+| `{{ip}}`, `{{range}}`, `{{value}}`, `{{scope}}` | Source IP address, IP range, source value, and scope (`Ip`, `Range`, ...). For decisions, they come from the decision value. |
+| `{{country}}`, `{{as_number}}`, `{{as_name}}` | Source country code, AS number (alerts only), and AS name |
+| `{{scenario}}`, `{{target}}`, `{{machine}}` | Scenario, target, and machine |
+| `{{instance}}`, `{{instance_name}}` | ID and name of the CrowdSec instance |
+| `{{alert_id}}`, `{{decision_id}}` | Alert ID; decision ID (decisions only) |
+| `{{from_ms}}`, `{{to_ms}}`, `{{from_s}}`, `{{to_s}}`, `{{from_iso}}`, `{{to_iso}}` | Time range in Unix milliseconds, Unix seconds, or ISO 8601 |
+
+- **Show on** offers a link on alerts and decisions, on alerts only, or on decisions only.
+- The time range runs from the first to the last event of an alert, or from the creation of a decision, widened by the link's **time padding** (default 15 minutes) on both sides. A grouped session runs from when its first alert started to when its last alert ended, and `{{machine}}` is only filled in when all of its alerts come from the same machine.
+- Values are URL-encoded, so they cannot change the structure of the URL. An IPv6 address in the host part is put in brackets.
+- A link is not offered where a placeholder it uses has no value, for example `{{ip}}` on a decision for a country or `{{decision_id}}` on an alert.
+- The URL must start with a scheme, such as `https://`. `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are rejected.
+- With several instances, a link can be limited to some of them. Users limited to some instances only see links for those instances.
+
+Examples:
+
+```text
+https://grafana.example.com/d/crowdsec-logs/crowdsec?var-instance={{instance}}&var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}
+https://www.abuseipdb.com/check/{{ip}}
+https://app.crowdsec.net/cti/{{ip}}
+```
+
 ### Alert Source Filtering
 
 Limit the local cache by origin when CrowdSec ingests automation, blocklists, or community feeds.

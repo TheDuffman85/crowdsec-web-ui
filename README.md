@@ -193,6 +193,7 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 - **Add Decision** checks allowlists before submitting. A match requires **Bypass allowlist**. An unavailable or unsupported allowlist check cannot block a decision.
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
 - **Settings → Export** downloads cached alerts, decisions, or both as JSON.
+- **Settings → Links** adds [external links](CONFIGURATION.md#external-links) that open alerts and decisions in tools such as Grafana, with the source IP and time range filled in.
 
 ### Notifications
 

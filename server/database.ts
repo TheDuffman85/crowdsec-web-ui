@@ -3659,6 +3659,19 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     );
     CREATE INDEX IF NOT EXISTS ${schema}.idx_pending_alert_deletions_due
       ON pending_alert_deletions(completed_at, delete_after, requested_at);
+
+    CREATE TABLE IF NOT EXISTS ${schema}.external_links (
+      id TEXT PRIMARY KEY,
+      sort_order INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      description TEXT,
+      applies_to TEXT NOT NULL DEFAULT 'all',
+      time_padding_minutes INTEGER NOT NULL,
+      instance_ids_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
   // Columns added after auth_users was introduced.
   const authUserColumns = (db.prepare(`PRAGMA ${schema}.table_info(auth_users)`).all() as Array<{ name: string }>)
