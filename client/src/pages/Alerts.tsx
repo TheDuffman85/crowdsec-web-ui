@@ -6,7 +6,7 @@ import { useRefresh } from "../contexts/useRefresh";
 import { getAlertInstance, setAlertInstance } from "../lib/alertLocation";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
 import { Badge } from "../components/ui/Badge";
-import { Modal } from "../components/ui/Modal";
+import { Modal, type ModalNavigation } from "../components/ui/Modal";
 import { AddDecisionModal } from "../components/AddDecisionModal";
 import { HighlightedSearchInput } from "../components/HighlightedSearchInput";
 import { CompactTableToggle } from "../components/CompactTableToggle";
@@ -63,6 +63,7 @@ import {
 } from "../lib/quickFilters";
 import { getQuickFilterCompatibility } from "../lib/quickFilterCompatibility";
 import { formatAlertSessionDuration, loadStoredAlertGrouping, saveStoredAlertGrouping } from "../lib/alertGrouping";
+import { alertKey, buildAlertNavigationSlots, findAlertNeighbors } from "../lib/alertNavigation";
 import { DEFAULT_MANUAL_DECISION_DURATION, TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
 import { resolveMachineName } from "../../../shared/machine";
 import { collectDistinctOrigins, getOriginDisplayValue, getOriginTitle } from "../../../shared/origin";
@@ -106,10 +107,6 @@ const ALERT_DETAIL_CARD_CLASS_NAME ="min-w-0 overflow-hidden p-4 bg-gray-50 dark
 const ALERT_DETAIL_LABEL_CLASS_NAME = "text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2";
 const ALERT_DETAIL_PRIMARY_CLASS_NAME = "min-w-0 text-lg font-medium text-gray-900 dark:text-gray-100";
 const ALERT_DETAIL_SECONDARY_CLASS_NAME = "min-w-0 text-sm text-gray-500 dark:text-gray-400";
-
-function alertKey(alert: Pick<AlertListItem, 'id' | 'instance_id'>): string {
-    return `${alert.instance_id || 'default'}\u0000${String(alert.id)}`;
-}
 
 function alertRef(alert: Pick<AlertListItem, 'id' | 'instance_id'>): InstanceEntityRef {
     return { instance_id: alert.instance_id || 'default', id: String(alert.id) };
@@ -379,6 +376,7 @@ export function Alerts() {
     const [alertDetailError, setAlertDetailError] = useState<'unavailable' | 'failed' | 'instance' | null>(null);
     const [alertDetailRetry, setAlertDetailRetry] = useState(0);
     const [selectedAlert, setSelectedAlert] = useState<AlertSelection | null>(null);
+    const [alertNavigationLoading, setAlertNavigationLoading] = useState(false);
     const [pendingDecisionAlert, setPendingDecisionAlert] = useState<AlertSelection | null>(null);
     const [modalDecisions, setModalDecisions] = useState<DecisionListItem[]>([]);
     const [modalDecisionsLoading, setModalDecisionsLoading] = useState(false);
@@ -1452,6 +1450,16 @@ export function Alerts() {
         if (node) modalDecisionObserverRef.current.observe(node);
     }, [hasMoreModalDecisions, loadModalDecisions, modalDecisionsLoading, modalDecisionsLoadingMore, modalDecisionsPage, selectedAlertId]);
 
+    // Shows the list data right away and returns the URL search that addresses the alert.
+    const selectAlertSearch = (alert: AlertListItem) => {
+        const instanceId = alert.instance_id || configRef.current?.instances[0]?.id || 'default';
+        setSelectedAlert({ ...alert, instance_id: instanceId });
+        const params = new URLSearchParams(searchParams);
+        params.set('id', String(alert.id));
+        setAlertInstance(params, instanceId, listInstanceParam);
+        return params.toString();
+    };
+
     const handleAlertClick = (alert: AlertListItem) => {
         // Keep the list at its committed query while its alert is open. Cancelling
         // only the timer would let the draft schedule another update on navigation.
@@ -1464,12 +1472,7 @@ export function Alerts() {
         pendingSearchFocusRef.current = null;
         searchSelectionRef.current = { start: committedQuery.length, end: committedQuery.length };
 
-        const instanceId = alert.instance_id || configRef.current?.instances[0]?.id || 'default';
-        setSelectedAlert({ ...alert, instance_id: instanceId });
-        const params = new URLSearchParams(searchParams);
-        params.set('id', String(alert.id));
-        setAlertInstance(params, instanceId, listInstanceParam);
-        alertDetailsHistory.open({ pathname: '/alerts', search: params.toString() });
+        alertDetailsHistory.open({ pathname: '/alerts', search: selectAlertSearch(alert) });
     };
 
     const toggleGroupedView = () => {
@@ -1851,6 +1854,63 @@ export function Alerts() {
     };
 
     const visibleAlerts = filteredAlerts;
+    const alertNavigationSlots = useMemo(() => buildAlertNavigationSlots({
+        groupedView,
+        alerts: visibleAlerts,
+        sessions: alertSessions,
+        expandedSessions: expandedAlertSessions,
+        hasMoreAlerts,
+    }), [alertSessions, expandedAlertSessions, groupedView, hasMoreAlerts, visibleAlerts]);
+    const selectedAlertKey = selectedAlert ? alertKey(selectedAlert) : null;
+    const selectedAlertNeighbors = selectedAlertKey ? findAlertNeighbors(alertNavigationSlots, selectedAlertKey) : null;
+
+    const moveToAlert = (alert: AlertListItem) => {
+        alertDetailsHistory.replace({ pathname: '/alerts', search: selectAlertSearch(alert) });
+    };
+
+    const showNextAlert = async () => {
+        const next = selectedAlertNeighbors?.next;
+        if (!next || !selectedAlertKey || alertNavigationLoading) return;
+        if (next.type === 'alert') {
+            moveToAlert(next.alert);
+            return;
+        }
+
+        setAlertNavigationLoading(true);
+        try {
+            if (next.sessionKey === null) {
+                await loadAlerts({ isBackground: true, page: currentPage + 1, append: true });
+            } else {
+                const session = alertSessionsRef.current.find((candidate) => candidate.key === next.sessionKey);
+                if (session) await loadExpandedAlertSession(session, 'more');
+            }
+        } finally {
+            setAlertNavigationLoading(false);
+        }
+
+        const stillSelected = selectedAlertIdRef.current !== null
+            && alertKey({ id: selectedAlertIdRef.current, instance_id: selectedAlertInstanceIdRef.current }) === selectedAlertKey;
+        if (!stillSelected) return;
+        const loadedNext = findAlertNeighbors(buildAlertNavigationSlots({
+            groupedView,
+            alerts: alertsRef.current,
+            sessions: alertSessionsRef.current,
+            expandedSessions: expandedAlertSessionsRef.current,
+            hasMoreAlerts: false,
+        }), selectedAlertKey)?.next;
+        if (loadedNext?.type === 'alert') moveToAlert(loadedNext.alert);
+    };
+
+    const previousAlert = selectedAlertNeighbors?.previous;
+    const alertDetailsNavigation: ModalNavigation | undefined = selectedAlertKey && selectedAlertNeighbors ? {
+        key: selectedAlertKey,
+        previousLabel: t('pages.alerts.previousAlert'),
+        nextLabel: t('pages.alerts.nextAlert'),
+        onPrevious: previousAlert ? () => moveToAlert(previousAlert) : undefined,
+        onNext: selectedAlertNeighbors.next ? () => void showNextAlert() : undefined,
+        nextBusy: alertNavigationLoading,
+    } : undefined;
+
     const selectedAlertEvents = selectedAlert && hasAlertEvents(selectedAlert) ? selectedAlert.events ?? [] : [];
     const selectedAlertMeta = selectedAlert && 'meta' in selectedAlert ? selectedAlert.meta : undefined;
     const selectedAlertContext = useMemo(
@@ -2767,6 +2827,7 @@ export function Alerts() {
                 onClose={closeAlertDetails}
                 title={alertIdParam ? t('pages.alerts.alertDetailsId', { id: alertIdParam }) : t('pages.alerts.alertDetails')}
                 maxWidth="max-w-6xl"
+                navigation={alertDetailsNavigation}
             >
                 {alertDetailError ? (
                     <div className="space-y-4" role="alert">
