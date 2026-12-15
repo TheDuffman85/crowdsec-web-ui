@@ -17,7 +17,6 @@ export function Layout() {
     const { toasts, removeToast } = useToast();
     const { manualRefreshEnabled = false, syncWarningVisible = false } = useRefresh();
     const pageTopRef = useRef<HTMLDivElement | null>(null);
-    const [actions, setActions] = useState<HTMLDivElement | null>(null);
     const [isMenuOpen, setIsMenuOpen] = useState(() => {
         if (typeof window !== 'undefined') {
             // The saved value is the desktop preference; the mobile drawer always starts closed
@@ -112,7 +111,7 @@ export function Layout() {
                 className={`flex-1 relative w-full z-0 isolate overflow-auto transition-[padding] duration-300 ease-in-out ${isMenuOpen ? 'lg:pl-60' : 'lg:pl-16'} ${isMenuOpen ? 'lg:overflow-auto overflow-hidden touch-none lg:touch-auto' : ''}`}
             >
                 <div ref={pageTopRef} className="pointer-events-none absolute left-0 top-80 h-px w-px" aria-hidden="true" />
-                <header className={`sticky top-0 z-30 flex min-h-14 items-center gap-x-3 gap-y-2 border-b border-gray-200 bg-white px-4 py-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800 ${isDashboard ? 'max-[380px]:gap-x-1.5 max-[380px]:px-2 md:flex-wrap' : 'flex-wrap'}`}>
+                <header className="sticky top-0 z-30 flex min-h-14 items-center gap-x-3 border-b border-gray-200 bg-white px-4 py-2 max-sm:gap-x-1.5 max-[380px]:px-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800">
                     <button
                         onClick={toggleMenu}
                         className="-ml-2 rounded-lg p-2 hover:bg-gray-100 lg:hidden dark:hover:bg-gray-700"
@@ -121,22 +120,19 @@ export function Layout() {
                     >
                         <Menu size={20} />
                     </button>
-                    <h1 className={`min-w-0 text-xl font-semibold tracking-tight sm:text-2xl ${isDashboard ? 'leading-tight max-[380px]:text-lg/5' : 'truncate'}`}>
+                    <h1 className="min-w-0 flex-1 truncate text-xl font-semibold tracking-tight max-[400px]:text-lg sm:text-2xl">
                         {getPageTitle()}
                     </h1>
-                    {isDashboard && (
-                        <div className="ml-auto flex shrink-0 items-center gap-3 max-[380px]:gap-1.5">
-                            {manualRefreshEnabled
-                                ? <RefreshControls />
-                                : <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />}
-                            <LapiStatus />
-                        </div>
-                    )}
-                    <div ref={setActions} className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-4 gap-y-2 empty:hidden" />
+                    <div className="flex shrink-0 items-center gap-3 max-sm:gap-1.5">
+                        <LapiStatus />
+                        {manualRefreshEnabled
+                            ? <RefreshControls />
+                            : <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />}
+                    </div>
                 </header>
                 <div className="p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3">
                     {showsSyncWarning && <SyncIncompleteNotice />}
-                    <Outlet context={actions} />
+                    <Outlet />
                 </div>
                 <BackToTop visibilityTargetRef={pageTopRef} />
             </main>

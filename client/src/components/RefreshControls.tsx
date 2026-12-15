@@ -9,12 +9,12 @@ import { useOptionalToast } from "../contexts/useToast";
 import { Modal } from "./ui/Modal";
 import type { ManualRefreshMode } from "../types";
 
-function useLastRefreshTime() {
+function useLastRefreshTime(withSeconds = true) {
     const { lastUpdated } = useRefresh();
     const { t } = useI18n();
     const { formatTime } = useDateTime();
     return lastUpdated
-        ? formatTime(lastUpdated, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        ? formatTime(lastUpdated, { hour: '2-digit', minute: '2-digit', ...(withSeconds && { second: '2-digit' }) })
         : t('components.sidebar.lastRefreshNever');
 }
 
@@ -34,6 +34,7 @@ export function RefreshControls() {
     const { isSyncing, refreshNow, manualRefreshEnabled = false } = useRefresh();
     const { t } = useI18n();
     const lastRefreshTime = useLastRefreshTime();
+    const shortLastRefreshTime = useLastRefreshTime(false);
     const lastRefreshId = useId();
     const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
@@ -92,23 +93,25 @@ export function RefreshControls() {
                     type="button"
                     onClick={() => void runRefresh('delta')}
                     disabled={refreshBusy}
-                    className="flex h-9 min-w-9 items-center justify-center gap-2 rounded-l-md px-2.5 text-sm font-medium sm:px-3 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:cursor-wait disabled:opacity-60 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
+                    className="flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-l-md px-2 text-sm font-medium sm:gap-2 sm:px-3 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:cursor-wait disabled:opacity-60 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
                     aria-label={t('components.sidebar.refresh.deltaNow')}
                     aria-describedby={lastRefreshId}
                     title={`${t('components.sidebar.refresh.deltaNow')} · ${t('components.sidebar.lastRefresh')} ${lastRefreshTime}`}
                 >
                     <RefreshCw size={16} className={`shrink-0 ${refreshing && !isSyncing ? 'motion-safe:animate-spin' : ''}`} />
                     <span className="hidden sm:inline">{t('components.sidebar.refresh')}</span>
-                    <span id={lastRefreshId} className="font-mono text-xs font-normal text-gray-500 dark:text-gray-400">
+                    <span id={lastRefreshId} className="text-xs font-normal text-gray-500 sm:font-mono dark:text-gray-400">
                         <span className="sr-only">{t('components.sidebar.lastRefresh')} </span>
-                        {lastRefreshTime}
+                        <span className="max-sm:sr-only">{lastRefreshTime}</span>
+                        {/* Leaves room for the page title on phones */}
+                        <span className="sm:hidden" aria-hidden="true">{shortLastRefreshTime}</span>
                     </span>
                 </button>
                 <button
                     type="button"
                     onClick={() => setRefreshMenuOpen((open) => !open)}
                     disabled={refreshBusy}
-                    className="flex h-9 w-7 items-center justify-center rounded-r-md border-l border-gray-200 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:cursor-wait disabled:opacity-60 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
+                    className="flex h-9 w-6 items-center sm:w-7 justify-center rounded-r-md border-l border-gray-200 text-gray-600 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:cursor-wait disabled:opacity-60 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
                     aria-label={t('components.sidebar.refresh.chooseType')}
                     aria-haspopup="menu"
                     aria-expanded={refreshMenuOpen}

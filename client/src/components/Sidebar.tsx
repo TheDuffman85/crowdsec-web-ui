@@ -16,7 +16,6 @@ import { AppLogo } from "./AppLogo";
 import { AppVersion } from "./AppVersion";
 import { useBranding } from "../contexts/useBranding";
 import { compileAlertSearch, compileDecisionSearch } from "../../../shared/search";
-import { LastRefresh } from "./RefreshControls";
 import { userRoleLabelKey } from "../lib/roles";
 
 const METRICS_SIDEBAR_PREFERENCE_EVENT = 'metrics-sidebar-preference-changed';
@@ -351,9 +350,6 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 ))}
             </nav>
             <div className="flex flex-col gap-4 p-4">
-                {location.pathname === '/' && (
-                    <LastRefresh className="flex flex-wrap justify-between gap-1 text-xs text-gray-300 sm:hidden" />
-                )}
                 {/* Update Notification */}
                 {updateStatus?.update_available && (
                     <div className="flex items-center gap-2 text-xs text-primary-200">

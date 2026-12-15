@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Layout } from '../Layout';
-import { PageActions } from '../PageActions';
 
 vi.mock('../Sidebar', () => ({
   Sidebar: ({ isOpen, onToggle }: { isOpen: boolean; onToggle: () => void }) => (
@@ -89,25 +88,7 @@ describe('Layout sidebar state', () => {
     expect(screen.queryByText(/of 2 online/)).not.toBeInTheDocument();
   });
 
-  test('places route actions in the header and clears them on navigation', async () => {
-    render(
-      <MemoryRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<PageActions><Link to="/alerts">View alerts</Link></PageActions>} />
-            <Route path="/alerts" element={<p>Alert list</p>} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
-    );
-    const link = screen.getByRole('link', { name: 'View alerts' });
-    expect(link.closest('header')).toBeInTheDocument();
-    await userEvent.click(link);
-    expect(screen.getByText('Alert list')).toBeVisible();
-    expect(link).not.toBeInTheDocument();
-  });
-
-  test('shows LAPI status and refresh controls only on the dashboard', async () => {
+  test('shows LAPI status and refresh controls on every page', async () => {
     connections = { primary: true };
     render(
       <MemoryRouter>
@@ -124,9 +105,9 @@ describe('Layout sidebar state', () => {
     expect(screen.getByRole('button', { name: 'Delta Refresh' }).closest('header')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('link', { name: 'View alerts' }));
     expect(screen.getByText('Alert list')).toBeVisible();
-    expect(screen.queryByText('LAPI')).not.toBeInTheDocument();
-    expect(screen.queryByText('Last refresh')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Delta Refresh' })).not.toBeInTheDocument();
+    expect(screen.getByText('LAPI').closest('header')).toBeInTheDocument();
+    expect(screen.getByText('Last refresh').closest('header')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delta Refresh' }).closest('header')).toBeInTheDocument();
   });
 
   describe('on mobile', () => {

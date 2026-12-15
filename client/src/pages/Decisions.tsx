@@ -1,4 +1,3 @@
-import { PageActions } from "../components/PageActions";
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { deleteDecision, bulkDeleteDecisions, cleanupByIp, fetchConfig, fetchDecisionsPaginated } from "../lib/api";
@@ -1409,17 +1408,6 @@ export function Decisions() {
 
     return (
         <div className="space-y-4">
-            {canManageEnforcement && (
-                <PageActions>
-                    <button
-                        onClick={openAddDecision}
-                        className="bg-primary-600 hover:bg-primary-700 text-white font-medium py-2 px-4 rounded-md transition-colors flex items-center gap-2 text-sm"
-                    >
-                        <Gavel size={16} />
-                        {t('pages.decisions.addDecision')}
-                    </button>
-                </PageActions>
-            )}
             {/* Error Message */}
             {errorInfo && (
                 <ErrorBanner errorInfo={errorInfo} onDismiss={() => setErrorInfo(null)} />
@@ -1515,15 +1503,18 @@ export function Decisions() {
             >
                 <div
                     data-testid="decisions-summary"
-                    className="flex min-h-[1.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs sm:px-4 sm:py-3 sm:text-sm text-gray-600 dark:text-gray-300"
+                    className="flex min-h-[1.5rem] flex-wrap items-center justify-end gap-x-2 gap-y-3 px-3 py-3 sm:gap-y-1 text-xs sm:px-4 sm:py-3 sm:text-sm text-gray-600 dark:text-gray-300"
                 >
-                    <span className="mr-auto">{summaryText}</span>
-                    {alertIdFilter && (
-                        <FilterContextAction label={`${t('tableColumns.alert')} #${alertIdFilter.split(',').join(', #')}`} onClear={() => removeParam('alert_id')} />
-                    )}
-                    {simulationFilter !== 'all' && (
-                        <FilterContextAction label={t(simulationFilter === 'live' ? 'common.live' : 'pages.dashboard.simulation')} onClear={() => removeParam('simulation')} />
-                    )}
+                    {/* On phones the result count gets its own row below the buttons */}
+                    <div className="order-last flex basis-full flex-wrap items-center gap-x-2 gap-y-1 sm:contents">
+                        <span className="mr-auto">{summaryText}</span>
+                        {alertIdFilter && (
+                            <FilterContextAction label={`${t('tableColumns.alert')} #${alertIdFilter.split(',').join(', #')}`} onClear={() => removeParam('alert_id')} />
+                        )}
+                        {simulationFilter !== 'all' && (
+                            <FilterContextAction label={t(simulationFilter === 'live' ? 'common.live' : 'pages.dashboard.simulation')} onClear={() => removeParam('simulation')} />
+                        )}
+                    </div>
                     {phone && <CompactTableToggle compact={compact} onChange={setCompact} />}
                     <span
                         className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0 max-sm:hidden'}`}
@@ -1533,18 +1524,29 @@ export function Decisions() {
                         {t('common.refreshing')}
                     </span>
                     {canManageEnforcement && (
-                        <button
-                            onClick={() => {
-                                setPendingDeleteErrorInfo(null);
-                                setPendingDeleteAction({ kind: "selected", refs: selectedFilteredDecisionRefs });
-                            }}
-                            aria-label={t('pages.decisions.deleteSelected')}
-                            disabled={selectedDecisionCount === 0}
-                            className="inline-flex shrink-0 items-center gap-2 rounded-md border border-red-300 px-2 py-2 sm:px-3 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30 dark:disabled:border-gray-700 dark:disabled:text-gray-400"
-                        >
-                            <Trash2 size={15} aria-hidden="true" />
-                            <span className="max-sm:sr-only">{t('pages.decisions.deleteSelected')}</span>
-                        </button>
+                        <div className="flex shrink-0 items-center gap-2">
+                            <button
+                                onClick={() => {
+                                    setPendingDeleteErrorInfo(null);
+                                    setPendingDeleteAction({ kind: "selected", refs: selectedFilteredDecisionRefs });
+                                }}
+                                aria-label={t('pages.decisions.deleteSelected')}
+                                title={t('pages.decisions.deleteSelected')}
+                                disabled={selectedDecisionCount === 0}
+                                className="inline-flex shrink-0 items-center max-sm:size-9 max-sm:justify-center gap-2 rounded-md border border-red-300 px-2 py-2 sm:px-3 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30 dark:disabled:border-gray-700 dark:disabled:text-gray-400"
+                            >
+                                <Trash2 size={15} className="max-sm:size-[18px]" aria-hidden="true" />
+                                <span className="max-sm:sr-only">{t('pages.decisions.deleteSelected')}</span>
+                            </button>
+                            <button
+                                onClick={openAddDecision}
+                                title={t('pages.decisions.addDecision')}
+                                className="inline-flex shrink-0 items-center max-sm:size-9 max-sm:justify-center gap-2 rounded-md border border-transparent bg-primary-600 px-2 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700 sm:px-3"
+                            >
+                                <Gavel size={15} className="max-sm:size-[18px]" aria-hidden="true" />
+                                <span className="max-sm:sr-only">{t('pages.decisions.addDecision')}</span>
+                            </button>
+                        </div>
                     )}
                 </div>
                 <HorizontalScrollArea>

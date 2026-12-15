@@ -2581,16 +2581,19 @@ export function Alerts() {
             >
                 <div
                     data-testid="alerts-summary"
-                    className="relative flex min-h-[1.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs text-gray-600 sm:px-4 sm:py-3 sm:text-sm dark:text-gray-300"
+                    className="relative flex min-h-[1.5rem] flex-wrap items-center gap-x-2 gap-y-3 px-3 py-3 sm:gap-y-1 text-xs text-gray-600 sm:px-4 sm:py-3 sm:text-sm dark:text-gray-300"
                 >
-                    <span className="mr-auto">{summaryText}</span>
-                    {currentSimulationFilter !== 'all' && (
-                        <FilterContextAction label={t(currentSimulationFilter === 'live' ? 'common.live' : 'pages.dashboard.simulation')} onClear={() => {
-                            const next = new URLSearchParams(searchParams);
-                            next.delete('simulation');
-                            setSearchParams(next);
-                        }} />
-                    )}
+                    {/* On phones the result count gets its own row below the buttons */}
+                    <div className="order-last flex basis-full flex-wrap items-center gap-x-2 gap-y-1 sm:contents">
+                        <span className="mr-auto">{summaryText}</span>
+                        {currentSimulationFilter !== 'all' && (
+                            <FilterContextAction label={t(currentSimulationFilter === 'live' ? 'common.live' : 'pages.dashboard.simulation')} onClear={() => {
+                                const next = new URLSearchParams(searchParams);
+                                next.delete('simulation');
+                                setSearchParams(next);
+                            }} />
+                        )}
+                    </div>
                     {phone && <CompactTableToggle compact={compact} onChange={setCompact} />}
                     <span
                         className={`inline-flex items-center gap-2 text-xs transition-opacity ${backgroundLoading ? 'opacity-100' : 'opacity-0 max-sm:hidden'}`}
@@ -2602,6 +2605,7 @@ export function Alerts() {
                     {canManageEnforcement && (
                         <button
                             aria-label={t('pages.alerts.deleteSelected')}
+                            title={t('pages.alerts.deleteSelected')}
                             onClick={() => {
                                 setPendingDeleteErrorInfo(null);
                                 setPendingDeleteAction({
@@ -2611,9 +2615,9 @@ export function Alerts() {
                                 });
                             }}
                             disabled={selectedAlertCount === 0}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-red-300 px-2 py-2 text-xs sm:px-3 sm:text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30 dark:disabled:border-gray-700 dark:disabled:text-gray-400"
+                            className="inline-flex shrink-0 items-center max-sm:size-9 max-sm:justify-center gap-1.5 rounded-md border border-red-300 px-2 py-2 text-xs sm:px-3 sm:text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-500 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30 dark:disabled:border-gray-700 dark:disabled:text-gray-400"
                         >
-                            <Trash2 size={15} aria-hidden="true" />
+                            <Trash2 size={15} className="max-sm:size-[18px]" aria-hidden="true" />
                             <span className="max-sm:hidden">{t('pages.alerts.deleteSelected')}</span>
                         </button>
                     )}

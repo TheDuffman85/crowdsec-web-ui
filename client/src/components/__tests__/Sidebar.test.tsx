@@ -82,20 +82,6 @@ describe('Sidebar', () => {
     vi.unstubAllGlobals();
   });
 
-  test('shows the last refresh time only on the dashboard', () => {
-    vi.mocked(useNotificationUnreadCount).mockReturnValue({
-      unreadCount: 0,
-      setUnreadCount: vi.fn(),
-      refreshUnreadCount: vi.fn(),
-    });
-    const { unmount } = renderSidebar(undefined, ['/']);
-    expect(screen.getByText('Last refresh')).toBeInTheDocument();
-    unmount();
-
-    renderSidebar(undefined, ['/alerts']);
-    expect(screen.queryByText('Last refresh')).not.toBeInTheDocument();
-  });
-
   test('leaves room for the default application name at full size', async () => {
     vi.mocked(useNotificationUnreadCount).mockReturnValue({
       unreadCount: 0,
