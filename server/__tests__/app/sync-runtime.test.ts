@@ -190,12 +190,10 @@ describe('createApp synchronization runtime', () => {
 
       bootstrapReleased = true;
       releaseBootstrap();
-      for (let attempt = 0; attempt < 100 && !logSpy.mock.calls.some((call) =>
+      // The query worker runs in real time; waitFor allows for that and advances the fake timers.
+      await vi.waitFor(() => expect(logSpy.mock.calls.some((call) =>
         String(call[0]).includes('Bootstrap recovery completed successfully'),
-      ); attempt += 1) {
-        await vi.advanceTimersByTimeAsync(100);
-        await new Promise((resolve) => realSetTimeout(resolve, 5));
-      }
+      )).toBe(true));
       expect(controller.getSyncStatus().state).toBe('complete');
     } finally {
       if (!bootstrapReleased) {
@@ -246,18 +244,17 @@ describe('createApp synchronization runtime', () => {
       expect(scheduledDelays()).toEqual(['5m', '10m', '15m', '15m']);
 
       lapiDown = false;
-      const recovered = () => logSpy.mock.calls.some((call) => String(call[0]).includes('Bootstrap recovery completed successfully'));
-      for (let attempt = 0; attempt < 100 && !recovered(); attempt += 1) {
-        await settle(attempt === 0 ? 15 * 60_000 : 100);
-      }
-      expect(recovered()).toBe(true);
+      await settle(15 * 60_000);
+      // The database workers run in real time; waitFor allows for that and advances the fake timers.
+      await vi.waitFor(() => expect(logSpy.mock.calls.some((call) =>
+        String(call[0]).includes('Bootstrap recovery completed successfully'),
+      )).toBe(true));
       expect(controller.getSyncStatus().state).toBe('complete');
 
       lapiDown = true;
       const cacheCleared = controller.fetch(new Request('http://localhost/crowdsec/api/cache/clear', { method: 'POST' }));
-      for (let attempt = 0; attempt < 200 && scheduledDelays().length < 5; attempt += 1) await settle(1_000);
+      await vi.waitFor(() => expect(scheduledDelays()).toEqual(['5m', '10m', '15m', '15m', '5m']));
       await cacheCleared;
-      expect(scheduledDelays()).toEqual(['5m', '10m', '15m', '15m', '5m']);
     } finally {
       controller.stopBackgroundTasks();
       vi.useRealTimers();
