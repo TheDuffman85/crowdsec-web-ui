@@ -98,12 +98,14 @@ import type {
   DashboardStatsFilters,
 } from './app/types';
 import {
+  loadAlertsManualRefreshVisible,
   loadManualDecisionScenarios,
   loadMetricsSidebarVisible,
   loadAllowlistsSidebarVisible,
   loadStatisticsSidebarVisible,
   loadPersistedConfig,
   resolveNotificationSecretKey,
+  saveAlertsManualRefreshVisible,
   saveManualDecisionScenarios,
   saveMetricsSidebarVisible,
   saveAllowlistsSidebarVisible,
@@ -694,6 +696,9 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   const savedManualRefreshEnabled = config.manualRefreshEnabledManaged ? undefined : persistedConfig.manual_refresh_enabled;
   let refreshIntervalMs = savedRefreshIntervalMs ?? config.refreshIntervalMs;
   let manualRefreshEnabled = savedManualRefreshEnabled ?? config.manualRefreshEnabled;
+  let alertsManualRefreshVisible = config.alertsManualRefreshVisibleManaged
+    ? config.alertsManualRefreshVisible
+    : loadAlertsManualRefreshVisible(database);
   // The config endpoint stays available while a fresh cache builds its large
   // SQLite indexes. Keep this tiny preference in memory so startup polling
   // never contends with the index writer (notably when WAL is disabled).
@@ -1488,6 +1493,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     set refreshIntervalMs(value: number) { refreshIntervalMs = value; },
     get manualRefreshEnabled() { return manualRefreshEnabled; },
     set manualRefreshEnabled(value: boolean) { manualRefreshEnabled = value; },
+    get alertsManualRefreshVisible() { return alertsManualRefreshVisible; },
+    set alertsManualRefreshVisible(value: boolean) { alertsManualRefreshVisible = value; },
     get metricsSidebarVisible() { return metricsSidebarVisible; },
     set metricsSidebarVisible(value: boolean) { metricsSidebarVisible = value; },
     get allowlistsSidebarVisible() { return allowlistsSidebarVisible; },
@@ -1650,6 +1657,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     runConsistentDatabaseRefresh,
     runNotificationEvaluation,
     saveLanguagePreference,
+    saveAlertsManualRefreshVisible,
     saveManualDecisionScenarios,
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,

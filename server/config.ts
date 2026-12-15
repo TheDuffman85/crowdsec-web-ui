@@ -123,6 +123,8 @@ export interface RuntimeConfig {
   /** True when the application config sets the value; Settings cannot change it. */
   refreshIntervalManaged: boolean;
   manualRefreshEnabledManaged: boolean;
+  alertsManualRefreshVisible: boolean;
+  alertsManualRefreshVisibleManaged: boolean;
   allowlistsSidebarVisible: boolean;
   allowlistsSidebarVisibleManaged: boolean;
   metricsSidebarVisible: boolean;
@@ -503,6 +505,8 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
     statisticsManaged: [],
     refreshIntervalManaged: hasEnv(env, 'CROWDSEC_REFRESH_INTERVAL'),
     manualRefreshEnabledManaged: hasEnv(env, 'CROWDSEC_MANUAL_REFRESH_ENABLED'),
+    alertsManualRefreshVisible: parseBooleanEnv(env.UI_ALERTS_MANUAL_REFRESH_VISIBLE, false),
+    alertsManualRefreshVisibleManaged: hasEnv(env, 'UI_ALERTS_MANUAL_REFRESH_VISIBLE'),
     allowlistsSidebarVisible: parseBooleanEnv(env.UI_ALLOWLISTS_SIDEBAR_VISIBLE, true),
     allowlistsSidebarVisibleManaged: hasEnv(env, 'UI_ALLOWLISTS_SIDEBAR_VISIBLE'),
     metricsSidebarVisible: parseBooleanEnv(env.UI_METRICS_SIDEBAR_VISIBLE, true),

@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "The interval controls LAPI synchronization. Connected pages update immediately when each refresh finishes.",
   "pages.settings.enableManualRefresh": "Enable manual refresh",
   "pages.settings.enableManualRefreshHelp": "Show the manual refresh controls in the page header. Manual refreshes run in addition to any configured automatic refreshes.",
+  "pages.settings.showManualRefreshOnAlerts": "Show manual refresh on Alerts page",
+  "pages.settings.showManualRefreshOnAlertsHelp": "Also show the refresh controls in the Alerts page header. Manual refresh must be enabled.",
   "pages.settings.showMetricsInSidebar": "Show Metrics in sidebar",
   "pages.settings.showMetricsInSidebarHelp": "Hide only the sidebar link. The metrics route remains available when Prometheus metrics are configured.",
   "pages.settings.showAllowlistsInSidebar": "Show Allowlists in sidebar",

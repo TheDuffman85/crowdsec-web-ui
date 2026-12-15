@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "यह अंतराल LAPI सिंक को नियंत्रित करता है। हर सिंक पूरा होते ही जुड़े हुए पेज तुरंत अपडेट होते हैं।",
   "pages.settings.enableManualRefresh": "मैन्युअल रीफ़्रेश सक्षम करें",
   "pages.settings.enableManualRefreshHelp": "पेज के शीर्ष पर मैन्युअल रीफ़्रेश नियंत्रण दिखाएँ। मैन्युअल रीफ़्रेश कॉन्फ़िगर किए गए स्वचालित रीफ़्रेश के अतिरिक्त चलते हैं।",
+  "pages.settings.showManualRefreshOnAlerts": "अलर्ट पेज पर मैन्युअल रीफ़्रेश दिखाएँ",
+  "pages.settings.showManualRefreshOnAlertsHelp": "अलर्ट पेज के शीर्ष पर भी रीफ़्रेश नियंत्रण दिखाएँ। यह केवल मैन्युअल रीफ़्रेश सक्षम होने पर लागू होता है।",
   "pages.settings.showMetricsInSidebar": "साइडबार में Metrics दिखाएं",
   "pages.settings.showMetricsInSidebarHelp": "सिर्फ साइडबार लिंक छिपाता है। Prometheus metrics कॉन्फ़िगर होने पर metrics रूट उपलब्ध रहता है।",
   "pages.settings.showAllowlistsInSidebar": "साइडबार में अनुमति सूचियाँ दिखाएं",

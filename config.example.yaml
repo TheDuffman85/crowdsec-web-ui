@@ -54,6 +54,8 @@
 #   metricsSidebarVisible: true
 #   # Warn on the data pages when an instance's last sync did not complete.
 #   syncWarningVisible: false
+#   # Also show the manual refresh controls on the Alerts page. Omit to manage it from Settings.
+#   alertsManualRefreshVisible: false
 
 # updates:
 #   enabled: true

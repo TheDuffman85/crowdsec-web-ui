@@ -5,6 +5,7 @@ import type { CrowdsecDatabase } from '../database';
 const METRICS_SIDEBAR_VISIBLE_META_KEY = 'metrics_sidebar_visible';
 const ALLOWLISTS_SIDEBAR_VISIBLE_META_KEY = 'allowlists_sidebar_visible';
 const STATISTICS_SIDEBAR_VISIBLE_META_KEY = 'statistics_sidebar_visible';
+const ALERTS_MANUAL_REFRESH_VISIBLE_META_KEY = 'alerts_manual_refresh_visible';
 const MANUAL_DECISION_SCENARIOS_META_KEY = 'manual_decision_scenarios';
 const NOTIFICATION_SECRET_KEY_META_KEY = 'notification_secret_key';
 
@@ -51,6 +52,19 @@ export function loadStatisticsSidebarVisible(database: CrowdsecDatabase): boolea
 
 export function saveStatisticsSidebarVisible(database: CrowdsecDatabase, visible: boolean): void {
   database.setMeta(STATISTICS_SIDEBAR_VISIBLE_META_KEY, visible ? 'true' : 'false');
+}
+
+export function loadAlertsManualRefreshVisible(database: CrowdsecDatabase): boolean {
+  try {
+    return database.getMeta(ALERTS_MANUAL_REFRESH_VISIBLE_META_KEY)?.value === 'true';
+  } catch (error) {
+    console.error('Error loading alerts manual refresh setting from database:', error);
+    return false;
+  }
+}
+
+export function saveAlertsManualRefreshVisible(database: CrowdsecDatabase, visible: boolean): void {
+  database.setMeta(ALERTS_MANUAL_REFRESH_VISIBLE_META_KEY, visible ? 'true' : 'false');
 }
 
 export function loadManualDecisionScenarios(database: CrowdsecDatabase): string[] {

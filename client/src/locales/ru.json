@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "Интервал управляет синхронизацией с LAPI. Подключённые страницы обновляются сразу после завершения синхронизации.",
   "pages.settings.enableManualRefresh": "Включить ручное обновление",
   "pages.settings.enableManualRefreshHelp": "Показывает элементы ручного обновления в заголовке страницы. Ручные обновления выполняются дополнительно к настроенным автоматическим обновлениям.",
+  "pages.settings.showManualRefreshOnAlerts": "Показывать ручное обновление на странице оповещений",
+  "pages.settings.showManualRefreshOnAlertsHelp": "Также показывает элементы управления обновлением в заголовке страницы оповещений. Работает только при включенном ручном обновлении.",
   "pages.settings.showMetricsInSidebar": "Показывать Metrics в боковой панели",
   "pages.settings.showMetricsInSidebarHelp": "Скрывает только ссылку в боковой панели. Маршрут метрик остается доступным, если настроены метрики Prometheus.",
   "pages.settings.showAllowlistsInSidebar": "Показывать списки разрешений в боковой панели",

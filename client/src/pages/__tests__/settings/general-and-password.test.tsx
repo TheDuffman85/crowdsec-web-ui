@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Settings } from '../../Settings';
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateAlertsManualRefreshSetting, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
 import { DateTimeContext, createDateTimeContextValue } from '../../../lib/dateTime';
 import { ThemeContext } from '../../../lib/theme';
 import { FontContext } from '../../../lib/font';
@@ -267,6 +267,55 @@ describe('Settings general and password', () => {
     expect(updateManualRefreshSetting).toHaveBeenCalledWith({ enabled: true });
   });
 
+  test('offers manual refresh on the Alerts page only while manual refresh is on', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchConfig).mockResolvedValue({
+      lookback_period: '1h',
+      lookback_hours: 1,
+      lookback_days: 1,
+      refresh_interval: 30000,
+      manual_refresh_enabled: false,
+      alerts_manual_refresh_visible: false,
+      current_interval_name: '30s',
+      lapi_status: { isConnected: true, lastCheck: null, lastError: null, offline_since: null },
+      sync_status: { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null },
+      simulations_enabled: true,
+      machine_features_enabled: false,
+      origin_features_enabled: false,
+      permissions: { mode: 'admin', can_manage_enforcement: true, can_manage_settings: true },
+    });
+    const changed = vi.fn();
+    window.addEventListener('manual-refresh-setting-changed', changed);
+    try {
+      render(<SettingsRouter tab="general"><Settings /></SettingsRouter>);
+      const alertsToggle = await screen.findByRole('switch', { name: 'Show manual refresh on Alerts page' });
+      expect(alertsToggle).toBeDisabled();
+
+      await user.click(screen.getByRole('switch', { name: 'Enable manual refresh' }));
+      expect(alertsToggle).toBeEnabled();
+      await user.click(alertsToggle);
+      expect(updateAlertsManualRefreshSetting).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(updateAlertsManualRefreshSetting).toHaveBeenCalledWith({ visible: true }));
+      expect(updateManualRefreshSetting).toHaveBeenCalledWith({ enabled: true });
+      expect(changed).toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('manual-refresh-setting-changed', changed);
+    }
+  });
+
+  test('does not save the Alerts page refresh setting when nothing changed', async () => {
+    const user = userEvent.setup();
+    await mockAdminConfig();
+
+    render(<SettingsRouter tab="general"><Settings /></SettingsRouter>);
+    await screen.findByRole('switch', { name: 'Show manual refresh on Alerts page' });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(updateAlertsManualRefreshSetting).not.toHaveBeenCalled();
+  });
+
   test('locks refresh settings managed by configuration', async () => {
     vi.mocked(fetchConfig).mockResolvedValue({
       lookback_period: '1h',
@@ -277,7 +326,9 @@ describe('Settings general and password', () => {
       managed_settings: {
         refresh_interval: { path: 'crowdsec.sync.refreshInterval' },
         manual_refresh_enabled: { path: 'crowdsec.sync.manualRefreshEnabled', env: 'CONFIG_CROWDSEC_SYNC_MANUAL_REFRESH_ENABLED' },
+        alerts_manual_refresh_visible: { path: 'ui.alertsManualRefreshVisible', env: 'CONFIG_UI_ALERTS_MANUAL_REFRESH_VISIBLE' },
       },
+      alerts_manual_refresh_visible: true,
       current_interval_name: '2m',
       lapi_status: { isConnected: true, lastCheck: null, lastError: null, offline_since: null },
       sync_status: { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null },
@@ -301,6 +352,10 @@ describe('Settings general and password', () => {
     expect(screen.getByRole('option', { name: '2m' })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Enable manual refresh' })).toBeDisabled();
     expect(screen.getByLabelText('Managed by the CONFIG_CROWDSEC_SYNC_MANUAL_REFRESH_ENABLED environment variable. To manage it here, remove it and any copy in the config file, then restart.')).toBeInTheDocument();
+    const alertsToggle = screen.getByRole('switch', { name: 'Show manual refresh on Alerts page' });
+    expect(alertsToggle).toBeDisabled();
+    expect(alertsToggle).toBeChecked();
+    expect(screen.getByLabelText('Managed by the CONFIG_UI_ALERTS_MANUAL_REFRESH_VISIBLE environment variable. To manage it here, remove it and any copy in the config file, then restart.')).toBeInTheDocument();
   });
 
   test('saves the password login setting with the authentication settings', async () => {

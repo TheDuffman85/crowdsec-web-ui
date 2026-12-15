@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "Das Intervall steuert die LAPI-Synchronisierung. Verbundene Seiten werden sofort aktualisiert, sobald eine Aktualisierung abgeschlossen ist.",
   "pages.settings.enableManualRefresh": "Manuelle Aktualisierung aktivieren",
   "pages.settings.enableManualRefreshHelp": "Zeigt die Steuerelemente für die manuelle Aktualisierung in der Kopfzeile an. Manuelle Aktualisierungen werden zusätzlich zu allen konfigurierten automatischen Aktualisierungen ausgeführt.",
+  "pages.settings.showManualRefreshOnAlerts": "Manuelle Aktualisierung auf der Alarmseite anzeigen",
+  "pages.settings.showManualRefreshOnAlertsHelp": "Zeigt die Aktualisierungssteuerung auch in der Kopfzeile der Alarmseite an. Erfordert die manuelle Aktualisierung.",
   "pages.settings.showMetricsInSidebar": "Metriken in der Seitenleiste anzeigen",
   "pages.settings.showMetricsInSidebarHelp": "Blendet nur den Link in der Seitenleiste aus. Die Metrik-Route bleibt verfügbar, wenn Prometheus-Metriken konfiguriert sind.",
   "pages.settings.showAllowlistsInSidebar": "Allowlists in der Seitenleiste anzeigen",

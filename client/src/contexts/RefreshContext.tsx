@@ -19,6 +19,7 @@ function sameSyncStatus(a: SyncStatus | null, b: SyncStatus | null): boolean {
 export function RefreshProvider({ children }: WithChildren) {
     const [lapiConnections, setLapiConnections] = useState<Record<string, boolean> | null>(null);
     const [manualRefreshEnabled, setManualRefreshEnabled] = useState(false);
+    const [alertsManualRefreshVisible, setAlertsManualRefreshVisible] = useState(false);
     const [syncWarningVisible, setSyncWarningVisible] = useState(false);
     const [intervalMs, setIntervalMsState] = useState(0);
     const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -40,6 +41,7 @@ export function RefreshProvider({ children }: WithChildren) {
                     : { default: config.lapi_status?.isConnected ?? false };
                 setLapiConnections(current => current && JSON.stringify(current) === JSON.stringify(connections) ? current : connections);
                 setManualRefreshEnabled(config.manual_refresh_enabled === true);
+                setAlertsManualRefreshVisible(config.alerts_manual_refresh_visible === true);
                 setSyncWarningVisible(config.sync_warning_visible === true);
                 if (config.refresh_interval !== undefined) {
                     setIntervalMsState(config.refresh_interval);
@@ -318,9 +320,10 @@ export function RefreshProvider({ children }: WithChildren) {
         isSyncing,
         refreshNow,
         manualRefreshEnabled,
+        alertsManualRefreshVisible,
         lapiConnections,
         syncWarningVisible,
-    }), [lapiConnections, syncWarningVisible, manualRefreshEnabled, lastUpdated, intervalMs, nextRefreshAt, setIntervalMs, refreshSignal, isSyncing, refreshNow]);
+    }), [lapiConnections, syncWarningVisible, manualRefreshEnabled, alertsManualRefreshVisible, lastUpdated, intervalMs, nextRefreshAt, setIntervalMs, refreshSignal, isSyncing, refreshNow]);
 
     return (
         <RefreshContext.Provider value={value}>

@@ -98,6 +98,7 @@ export type {
   UpdateAllowlistsSidebarPreferenceRequest,
   UpdateStatisticsSidebarPreferenceRequest,
   UpdateManualRefreshSettingRequest,
+  UpdateAlertsManualRefreshSettingRequest,
   UpdateManualDecisionScenariosRequest,
   ManualDecisionScenarioSettings,
   UpdateCheckResponse,
@@ -160,6 +161,8 @@ export interface RefreshContextValue {
   /** Whether a historical sync is running. The full status is in useSyncStatus(). */
   isSyncing: boolean;
   manualRefreshEnabled?: boolean;
+  /** Whether the Alerts page also shows the manual refresh controls (`ui.alertsManualRefreshVisible`). */
+  alertsManualRefreshVisible?: boolean;
   lapiConnections?: Record<string, boolean> | null;
   /** Whether the data pages warn about an incomplete last sync (`ui.syncWarningVisible`). */
   syncWarningVisible?: boolean;

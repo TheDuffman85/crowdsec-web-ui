@@ -59,6 +59,24 @@ describe('configuration overrides', () => {
       .toThrow('ui.syncWarningVisible must be a boolean');
   });
 
+  test('keeps manual refresh off the Alerts page by default and lets the config manage it', () => {
+    const configFile = createMissingConfigPath();
+    const defaults = createRuntimeConfigImpl({}, { defaultConfigFile: configFile });
+    expect(defaults.alertsManualRefreshVisible).toBe(false);
+    expect(defaults.alertsManualRefreshVisibleManaged).toBe(false);
+    writeFileSync(configFile, `${readFileSync(configFile, 'utf8')}\nui:\n  alertsManualRefreshVisible: true\n`);
+    const fromFile = createRuntimeConfigImpl({ CONFIG_FILE: configFile });
+    expect(fromFile.alertsManualRefreshVisible).toBe(true);
+    expect(fromFile.alertsManualRefreshVisibleManaged).toBe(true);
+    const overridden = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_UI_ALERTS_MANUAL_REFRESH_VISIBLE: 'false' });
+    expect(overridden.alertsManualRefreshVisible).toBe(false);
+    expect(overridden.configEnvironmentOverrides).toContainEqual({
+      name: 'CONFIG_UI_ALERTS_MANUAL_REFRESH_VISIBLE', path: ['ui', 'alertsManualRefreshVisible'],
+    });
+    expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_UI_ALERTS_MANUAL_REFRESH_VISIBLE: 'nope' }))
+      .toThrow('ui.alertsManualRefreshVisible must be a boolean');
+  });
+
   const clientIds = [
     ['123456', '123456'],
     ['123456789012345678901', '123456789012345678901'],

@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "يتحكم الفاصل في مزامنة LAPI. يتم تحديث الصفحات المتصلة فور اكتمال كل مزامنة.",
   "pages.settings.enableManualRefresh": "تمكين التحديث اليدوي",
   "pages.settings.enableManualRefreshHelp": "إظهار عناصر التحكم في التحديث اليدوي في رأس الصفحة. تعمل التحديثات اليدوية بالإضافة إلى أي تحديثات تلقائية تم تكوينها.",
+  "pages.settings.showManualRefreshOnAlerts": "إظهار التحديث اليدوي في صفحة التنبيهات",
+  "pages.settings.showManualRefreshOnAlertsHelp": "يعرض عناصر التحكم في التحديث في رأس صفحة التنبيهات أيضًا. يتطلب تمكين التحديث اليدوي.",
   "pages.settings.showMetricsInSidebar": "إظهار Metrics في الشريط الجانبي",
   "pages.settings.showMetricsInSidebarHelp": "يخفي رابط الشريط الجانبي فقط. يبقى مسار المقاييس متاحا عند تكوين مقاييس Prometheus.",
   "pages.settings.showAllowlistsInSidebar": "إظهار قوائم السماح في الشريط الجانبي",

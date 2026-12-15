@@ -3,6 +3,8 @@ import { useSearchParams, Link } from "react-router-dom";
 import { fetchAlertsPaginated, fetchAlertSessionsPaginated, fetchAlert, deleteAlert, bulkDeleteAlerts, cleanupByIp, fetchConfig, fetchDecisionsPaginated, checkAllowlist } from "../lib/api";
 import { isSimulatedAlert, isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
 import { useRefresh } from "../contexts/useRefresh";
+import { PageActions } from "../components/PageActions";
+import { RefreshControls } from "../components/RefreshControls";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
 import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
@@ -335,7 +337,7 @@ async function bulkDeleteAlertsInChunks(refs: InstanceEntityRef[], useInstanceRe
 export function Alerts() {
     const { language, t } = useI18n();
     const { formatDateTime, timeZone } = useDateTime();
-    const { refreshSignal } = useRefresh();
+    const { refreshSignal, manualRefreshEnabled = false, alertsManualRefreshVisible = false } = useRefresh();
     const [facetRefreshKey, setFacetRefreshKey] = useState(refreshSignal);
     const [searchParams, setSearchParams] = useSearchParams();
     const [quickFiltersOpen, setQuickFiltersOpen] = useState(false);
@@ -2499,6 +2501,11 @@ export function Alerts() {
 
     return (
         <div className="space-y-4">
+            {manualRefreshEnabled && alertsManualRefreshVisible && (
+                <PageActions>
+                    <RefreshControls />
+                </PageActions>
+            )}
             {/* Error Message */}
             {errorInfo && (
                 <ErrorBanner errorInfo={errorInfo} onDismiss={() => setErrorInfo(null)} />

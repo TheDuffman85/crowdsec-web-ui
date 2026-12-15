@@ -18,6 +18,7 @@ const largeDecisionList = Array.from({ length: 75 }, (_, index) => ({
 
 const setLastUpdatedMock = vi.fn();
 let refreshSignalMock = 0;
+let manualRefreshFlagsMock = { manualRefreshEnabled: false, alertsManualRefreshVisible: false };
 
 function createDefaultConfigResponse(): ConfigResponse {
   return {
@@ -98,6 +99,7 @@ vi.mock('../../../contexts/useRefresh', () => ({
   useRefresh: () => ({
     refreshSignal: refreshSignalMock,
     setLastUpdated: setLastUpdatedMock,
+    ...manualRefreshFlagsMock,
   }),
 }));
 
@@ -247,6 +249,7 @@ beforeEach(() => {
 
 afterEach(() => {
   refreshSignalMock = 0;
+  manualRefreshFlagsMock = { manualRefreshEnabled: false, alertsManualRefreshVisible: false };
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -302,4 +305,8 @@ function setRefreshSignalMock(value: number): void {
   refreshSignalMock = value;
 }
 
-export { largeDecisionList, setLastUpdatedMock, refreshSignalMock, createDefaultConfigResponse, translateEnglish, chineseI18nValue, toPaginatedAlerts, toPaginatedDecisions, installControlledIntersectionObserver, createDeferred, flushAlertSearchDebounce, getVisibleColumnHeaderNames, setRefreshSignalMock };
+function setManualRefreshFlagsMock(flags: { manualRefreshEnabled: boolean; alertsManualRefreshVisible: boolean }): void {
+  manualRefreshFlagsMock = flags;
+}
+
+export { largeDecisionList, setLastUpdatedMock, refreshSignalMock, createDefaultConfigResponse, translateEnglish, chineseI18nValue, toPaginatedAlerts, toPaginatedDecisions, installControlledIntersectionObserver, createDeferred, flushAlertSearchDebounce, getVisibleColumnHeaderNames, setRefreshSignalMock, setManualRefreshFlagsMock };

@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "该间隔控制 LAPI 同步。每次同步完成后，已连接的页面会立即更新。",
   "pages.settings.enableManualRefresh": "启用手动刷新",
   "pages.settings.enableManualRefreshHelp": "在页眉中显示手动刷新控件。手动刷新会在已配置的自动刷新之外额外运行。",
+  "pages.settings.showManualRefreshOnAlerts": "在告警页面显示手动刷新",
+  "pages.settings.showManualRefreshOnAlertsHelp": "同时在告警页面顶部显示刷新控件。仅在启用手动刷新时生效。",
   "pages.settings.showMetricsInSidebar": "在侧边栏显示 Metrics",
   "pages.settings.showMetricsInSidebarHelp": "仅隐藏侧边栏链接。配置 Prometheus 指标后，指标路由仍可访问。",
   "pages.settings.showAllowlistsInSidebar": "在侧边栏显示允许列表",

@@ -882,6 +882,11 @@ describe('createApp API responses', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: false }),
       }),
+      new Request('http://localhost/crowdsec/api/config/alerts-manual-refresh', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visible: true }),
+      }),
       new Request('http://localhost/crowdsec/api/config/manual-decision-scenarios', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

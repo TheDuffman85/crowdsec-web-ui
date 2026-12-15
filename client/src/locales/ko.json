@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "이 주기에 따라 LAPI 동기화가 실행됩니다. 연결된 페이지는 새로고침이 끝날 때마다 바로 갱신됩니다.",
   "pages.settings.enableManualRefresh": "수동 새로고침 사용",
   "pages.settings.enableManualRefreshHelp": "페이지 상단에 수동 새로고침 버튼을 표시합니다. 수동 새로고침은 설정된 자동 새로고침과 별도로 실행됩니다.",
+  "pages.settings.showManualRefreshOnAlerts": "경보 페이지에 수동 새로고침 표시",
+  "pages.settings.showManualRefreshOnAlertsHelp": "경보 페이지 상단에도 새로고침 버튼을 표시합니다. 수동 새로고침을 사용할 때만 적용됩니다.",
   "pages.settings.showMetricsInSidebar": "사이드바에 메트릭 표시",
   "pages.settings.showMetricsInSidebarHelp": "사이드바 링크만 숨깁니다. Prometheus 메트릭이 설정되어 있으면 메트릭 페이지에는 계속 접근할 수 있습니다.",
   "pages.settings.showAllowlistsInSidebar": "사이드바에 허용 목록 표시",

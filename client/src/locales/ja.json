@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "この間隔は LAPI 同期を制御します。接続中のページは同期完了後すぐに更新されます。",
   "pages.settings.enableManualRefresh": "手動更新を有効にする",
   "pages.settings.enableManualRefreshHelp": "ページ上部に手動更新コントロールを表示します。手動更新は、設定された自動更新に加えて実行されます。",
+  "pages.settings.showManualRefreshOnAlerts": "アラートページに手動更新を表示",
+  "pages.settings.showManualRefreshOnAlertsHelp": "アラートページの上部にも更新コントロールを表示します。手動更新が有効な場合のみ適用されます。",
   "pages.settings.showMetricsInSidebar": "サイドバーに Metrics を表示",
   "pages.settings.showMetricsInSidebarHelp": "サイドバーのリンクだけを非表示にします。Prometheus メトリクスが設定されている場合、メトリクスのルートは引き続き利用できます。",
   "pages.settings.showAllowlistsInSidebar": "サイドバーに許可リストを表示",

@@ -21,6 +21,7 @@ import type {
   StatsDecision,
   UpdateManualDecisionScenariosRequest,
   UpdateManualRefreshSettingRequest,
+  UpdateAlertsManualRefreshSettingRequest,
   UpdateMetricsSidebarPreferenceRequest,
   UpdateAllowlistsSidebarPreferenceRequest,
   UpdateStatisticsSidebarPreferenceRequest,
@@ -54,6 +55,7 @@ type AnyError = Error & {
 export interface ApiRouteState {
   refreshIntervalMs: number;
   manualRefreshEnabled: boolean;
+  alertsManualRefreshVisible: boolean;
   metricsSidebarVisible: boolean;
   allowlistsSidebarVisible: boolean;
   statisticsSidebarVisible: boolean;
@@ -187,6 +189,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     runConsistentDatabaseRefresh,
     runNotificationEvaluation,
     saveLanguagePreference,
+    saveAlertsManualRefreshVisible,
     saveManualDecisionScenarios,
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,
@@ -800,6 +803,9 @@ const managedConfigSettings: Partial<Record<ManagedConfigSetting, ManagedSetting
   ...(config.manualRefreshEnabledManaged
     ? { manual_refresh_enabled: resolveManagedSettingSource(config.configEnvironmentOverrides, 'crowdsec.sync.manualRefreshEnabled') }
     : {}),
+  ...(config.alertsManualRefreshVisibleManaged
+    ? { alerts_manual_refresh_visible: resolveManagedSettingSource(config.configEnvironmentOverrides, 'ui.alertsManualRefreshVisible') }
+    : {}),
 };
 // Personal preferences belong to the signed-in user. Without dashboard authentication there
 // are no users, so they stay instance-wide.
@@ -856,6 +862,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     lookback_days: Math.max(1, Math.round(hours / 24)),
     refresh_interval: state.refreshIntervalMs,
     manual_refresh_enabled: state.manualRefreshEnabled,
+    alerts_manual_refresh_visible: state.alertsManualRefreshVisible,
     managed_settings: managedConfigSettings,
     current_interval_name: getIntervalName(state.refreshIntervalMs),
     lapi_status: limited ? lapiClients.get(instances[0].id)!.getStatus() : lapiClient.getStatus(),
@@ -1192,6 +1199,30 @@ app.put(`${config.basePath}/api/config/manual-refresh`, ensureAuth, async (conte
   } catch (error: any) {
     console.error('Error updating manual refresh setting:', error.message);
     return context.json({ error: 'Failed to update manual refresh setting' }, 500);
+  }
+});
+
+app.put(`${config.basePath}/api/config/alerts-manual-refresh`, ensureAuth, async (context) => {
+  const readOnlyResponse = ensureCanManageSettings(context);
+  if (readOnlyResponse) return readOnlyResponse;
+  if (config.alertsManualRefreshVisibleManaged) return managedByConfigResponse(context, 'Alerts page manual refresh');
+
+  try {
+    const body = await context.req.json<UpdateAlertsManualRefreshSettingRequest>();
+    if (typeof body.visible !== 'boolean') {
+      return context.json({ error: 'visible must be a boolean' }, 400);
+    }
+
+    await syncWorker.runExclusive(() => saveAlertsManualRefreshVisible(database, body.visible));
+    state.alertsManualRefreshVisible = body.visible;
+
+    return context.json({
+      success: true,
+      alerts_manual_refresh_visible: state.alertsManualRefreshVisible,
+    });
+  } catch (error: any) {
+    console.error('Error updating alerts manual refresh setting:', error.message);
+    return context.json({ error: 'Failed to update alerts manual refresh setting' }, 500);
   }
 });
 

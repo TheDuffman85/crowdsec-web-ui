@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, vi } from 'vitest';
-import { fetchConfig, updateAllowlistsSidebarPreference, updateManualRefreshSetting, updateMetricsSidebarPreference } from '../../../lib/api';
+import { fetchConfig, updateAlertsManualRefreshSetting, updateAllowlistsSidebarPreference, updateManualRefreshSetting, updateMetricsSidebarPreference } from '../../../lib/api';
 import { useRefresh } from '../../../contexts/useRefresh';
 
 const { setLanguagePreferenceMock, tMock, useAuthMock } = vi.hoisted(() => {
@@ -35,6 +35,8 @@ const { setLanguagePreferenceMock, tMock, useAuthMock } = vi.hoisted(() => {
     'pages.settings.refreshInterval': 'Refresh interval',
     'pages.settings.enableManualRefresh': 'Enable manual refresh',
     'pages.settings.enableManualRefreshHelp': 'Manual refresh help.',
+    'pages.settings.showManualRefreshOnAlerts': 'Show manual refresh on Alerts page',
+    'pages.settings.showManualRefreshOnAlertsHelp': 'Alerts page refresh help.',
     'pages.settings.showMetricsInSidebar': 'Show Metrics in sidebar',
     'pages.settings.showMetricsInSidebarHelp': 'Metrics sidebar help.',
     'pages.settings.showAllowlistsInSidebar': 'Show Allowlists in sidebar',
@@ -140,6 +142,7 @@ vi.mock('../../../lib/api', () => ({
   fetchConfig: vi.fn(),
   updateManualDecisionScenarios: vi.fn(),
   updateManualRefreshSetting: vi.fn(),
+  updateAlertsManualRefreshSetting: vi.fn(),
   updateMetricsSidebarPreference: vi.fn(),
   updateAllowlistsSidebarPreference: vi.fn(),
   updateStatisticsSidebarPreference: vi.fn(),
@@ -186,6 +189,11 @@ vi.mock('../../../lib/i18n', () => ({
     vi.mocked(updateManualRefreshSetting).mockResolvedValue({
       success: true,
       manual_refresh_enabled: true,
+    });
+    vi.mocked(updateAlertsManualRefreshSetting).mockReset();
+    vi.mocked(updateAlertsManualRefreshSetting).mockResolvedValue({
+      success: true,
+      alerts_manual_refresh_visible: true,
     });
     useAuthMock.mockReset();
     useAuthMock.mockReturnValue({

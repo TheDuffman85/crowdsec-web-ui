@@ -544,6 +544,8 @@
   "pages.settings.refreshHelp": "O intervalo controla a sincronização com a LAPI. As páginas conectadas são atualizadas assim que cada sincronização termina.",
   "pages.settings.enableManualRefresh": "Ativar atualização manual",
   "pages.settings.enableManualRefreshHelp": "Mostra os controlos de atualização manual no cabeçalho da página. As atualizações manuais são executadas adicionalmente às atualizações automáticas configuradas.",
+  "pages.settings.showManualRefreshOnAlerts": "Mostrar atualização manual na página de alertas",
+  "pages.settings.showManualRefreshOnAlertsHelp": "Mostra também os controles de atualização no cabeçalho da página de alertas. Requer a atualização manual ativada.",
   "pages.settings.showMetricsInSidebar": "Mostrar Metrics na barra lateral",
   "pages.settings.showMetricsInSidebarHelp": "Oculta apenas o link da barra lateral. A rota de métricas continua disponível quando as métricas do Prometheus estão configuradas.",
   "pages.settings.showAllowlistsInSidebar": "Mostrar listas de permissões na barra lateral",

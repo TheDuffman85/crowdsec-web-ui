@@ -717,7 +717,7 @@ export interface UpsertNotificationRuleRequest {
   config: NotificationRuleConfig;
 }
 
-export type ManagedConfigSetting = 'refresh_interval' | 'manual_refresh_enabled' | 'allowlists_sidebar_visible' | 'metrics_sidebar_visible' | 'statistics_sidebar_visible';
+export type ManagedConfigSetting = 'refresh_interval' | 'manual_refresh_enabled' | 'alerts_manual_refresh_visible' | 'allowlists_sidebar_visible' | 'metrics_sidebar_visible' | 'statistics_sidebar_visible';
 
 /** Where the application config sets a value that Settings cannot change. */
 export interface ManagedSettingSource {
@@ -734,6 +734,8 @@ export interface ConfigResponse {
   lookback_days: number;
   refresh_interval: number;
   manual_refresh_enabled?: boolean;
+  /** Whether the Alerts page header also shows the manual refresh controls. */
+  alerts_manual_refresh_visible?: boolean;
   /** Settings set by the application config, which Settings cannot change. */
   managed_settings?: Partial<Record<ManagedConfigSetting, ManagedSettingSource>>;
   current_interval_name: string;
@@ -782,6 +784,10 @@ export interface UpdateStatisticsSidebarPreferenceRequest {
 
 export interface UpdateManualRefreshSettingRequest {
   enabled: boolean;
+}
+
+export interface UpdateAlertsManualRefreshSettingRequest {
+  visible: boolean;
 }
 
 export interface ManualDecisionScenarioSettings {

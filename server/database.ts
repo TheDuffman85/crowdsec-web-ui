@@ -64,6 +64,7 @@ const STATE_SETTING_KEYS = new Set([
   'manual_decision_scenarios',
   'refresh_interval_ms',
   'manual_refresh_enabled',
+  'alerts_manual_refresh_visible',
 ]);
 const STATE_SETTING_PREFIXES = ['auth_', 'branding_'];
 const DECISION_DUPLICATE_RANK_VERSION = '2';

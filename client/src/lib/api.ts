@@ -40,6 +40,7 @@ import type {
   UpdateStatisticsSidebarPreferenceRequest,
   UpdateManualDecisionScenariosRequest,
   UpdateManualRefreshSettingRequest,
+  UpdateAlertsManualRefreshSettingRequest,
   UpsertNotificationChannelRequest,
   UpsertNotificationRuleRequest,
 } from '../types';
@@ -487,6 +488,17 @@ export async function updateManualRefreshSetting(data: UpdateManualRefreshSettin
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     }, 'Failed to update manual refresh setting');
+}
+
+export async function updateAlertsManualRefreshSetting(data: UpdateAlertsManualRefreshSettingRequest): Promise<{
+    success: boolean;
+    alerts_manual_refresh_visible: boolean;
+}> {
+    return sendJson('/api/config/alerts-manual-refresh', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+    }, 'Failed to update alerts manual refresh setting');
 }
 
 export async function updateManualDecisionScenarios(data: UpdateManualDecisionScenariosRequest): Promise<{
