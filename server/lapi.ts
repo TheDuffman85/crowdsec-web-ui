@@ -161,6 +161,24 @@ function detectMachineInfo(): MachineInfo {
   };
 }
 
+/**
+ * Error text for the server log. undici reports every connection failure as
+ * "fetch failed" and keeps the reason, such as a refused connection or an
+ * untrusted certificate, in `cause`. The reason can name internal hosts and
+ * ports, so it is not part of the LAPI status that the API returns.
+ */
+export function describeConnectionError(error: unknown): string {
+  if (!(error instanceof Error)) return String((error as { message?: unknown } | null)?.message ?? error ?? '');
+  const { cause } = error;
+  if (!(cause instanceof Error)) return error.message;
+  // A host with several addresses fails with an AggregateError without a message of its own.
+  const reason = cause.message
+    || (cause instanceof AggregateError ? cause.errors.map((entry) => entry?.message).filter(Boolean).join('; ') : '');
+  const { code } = cause as NodeJS.ErrnoException;
+  const detail = code && !reason.includes(code) ? [code, reason].filter(Boolean).join(': ') : reason;
+  return detail ? `${error.message} (${detail})` : error.message;
+}
+
 export class LapiClient {
   private readonly crowdsecUrl: string;
   private readonly auth: CrowdsecAuthConfig;
@@ -344,7 +362,7 @@ export class LapiClient {
         return false;
       } catch (error: any) {
         this.requestToken = null;
-        console.error(`Authentication failed${contextLabel}: ${error.message}`);
+        console.error(`Authentication failed${contextLabel}: ${describeConnectionError(error)}`);
         this.updateStatus(false, error);
         return false;
       } finally {
@@ -461,7 +479,7 @@ export class LapiClient {
         for (const [id, alert] of scopeAlerts) merged.set(id, alert);
       } catch (error: any) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        console.error(`Failed to fetch ${scopeLabel} alerts: ${error.message}`);
+        console.error(`Failed to fetch ${scopeLabel} alerts: ${describeConnectionError(error)}`);
       }
     }
 

@@ -165,7 +165,7 @@ Removing someone from an identity provider leaves their local credentials active
 
 ## Using the Web UI
 
-The Dashboard header shows LAPI status and the last refresh time. When manual refresh is enabled, **Refresh** fetches changes. Its menu also offers **Latest Window** and **Full**.
+Every page header shows LAPI status and the last refresh time. When manual refresh is enabled, **Refresh** fetches changes. Its menu also offers **Latest Window** and **Full**.
 
 ### Quick Filters
 

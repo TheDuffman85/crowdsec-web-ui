@@ -59,9 +59,8 @@ export function Tabs<T extends string>({ idPrefix, label, tabs, value, onChange 
             aria-label={label}
             onKeyDown={handleKeyDown}
             // The bottom line is an inset shadow rather than a border, so the active tab's underline can
-            // cover it without overflowing the list, which would show a scrollbar. Narrow screens can
-            // still scroll the tabs sideways, without a visible scrollbar.
-            className="flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-gray-200)] [scrollbar-width:none] dark:shadow-[inset_0_-1px_0_var(--color-gray-700)] [&::-webkit-scrollbar]:hidden"
+            // cover it. Tabs wrap onto more rows on narrow screens so that none of them are hidden.
+            className="flex flex-wrap gap-y-1 xl:gap-x-1 shadow-[inset_0_-1px_0_var(--color-gray-200)] dark:shadow-[inset_0_-1px_0_var(--color-gray-700)]"
         >
             {tabs.map((tab) => {
                 const selected = tab.id === value;
@@ -78,7 +77,7 @@ export function Tabs<T extends string>({ idPrefix, label, tabs, value, onChange 
                         tabIndex={selected ? 0 : -1}
                         onClick={() => onChange(tab.id)}
                         className={cn(
-                            "inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500",
+                            "inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-2.5 py-2.5 xl:px-4 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500",
                             selected
                                 ? "border-primary-600 text-primary-700 dark:border-primary-400 dark:text-primary-300"
                                 : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:text-gray-400 dark:hover:border-gray-600 dark:hover:text-gray-200",
