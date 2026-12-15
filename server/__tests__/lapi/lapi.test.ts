@@ -134,6 +134,40 @@ describe('LapiClient', () => {
     }));
   });
 
+  test.each([
+    [
+      'the cause message',
+      Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:8080'), { code: 'ECONNREFUSED' }),
+      'fetch failed (connect ECONNREFUSED 10.0.0.5:8080)',
+    ],
+    [
+      'the code when the message lacks it',
+      Object.assign(new Error('unable to get local issuer certificate'), { code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' }),
+      'fetch failed (UNABLE_TO_GET_ISSUER_CERT_LOCALLY: unable to get local issuer certificate)',
+    ],
+    [
+      'every address of a host',
+      Object.assign(new AggregateError([
+        new Error('connect ECONNREFUSED ::1:8080'),
+        new Error('connect ECONNREFUSED 127.0.0.1:8080'),
+      ]), { code: 'ECONNREFUSED' }),
+      'fetch failed (connect ECONNREFUSED ::1:8080; connect ECONNREFUSED 127.0.0.1:8080)',
+    ],
+  ])('logs why a login connection failed, but keeps it out of the status: %s', async (_name, cause, expected) => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const client = new LapiClient({
+      crowdsecUrl: 'http://crowdsec:8080',
+      auth: passwordAuth,
+      lookbackPeriod: '1h',
+      version: '1.0.0',
+      fetchImpl: async () => { throw new TypeError('fetch failed', { cause }); },
+    });
+
+    expect(await client.login('test')).toBe(false);
+    expect(errorSpy).toHaveBeenCalledWith(`Authentication failed (test): ${expected}`);
+    expect(client.getStatus().lastError).toBe('fetch failed');
+  });
+
   test('retries once on 401 after re-authentication', async () => {
     const calls: string[] = [];
     const client = new LapiClient({

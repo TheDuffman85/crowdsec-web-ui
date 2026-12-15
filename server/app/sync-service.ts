@@ -8,7 +8,7 @@ import type {
 import type { SearchNode } from '../../shared/search';
 import type { RuntimeConfig } from '../config';
 import type { AlertInsertParams, CrowdsecDatabase, DecisionInsertParams } from '../database';
-import type { LapiClient } from '../lapi';
+import { describeConnectionError, type LapiClient } from '../lapi';
 import type { NormalizedAlertRow } from '../normalized-record';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import { healthPaths } from './health-routes';
@@ -2608,6 +2608,22 @@ function isBackgroundBootstrapSource(source: string | null): boolean {
   return source === 'startup' || source === 'bootstrap retry';
 }
 
+/**
+ * Resolves to true as soon as one instance is signed in, and to false once all
+ * have failed. The historical sync signs in to the others itself, so a LAPI that
+ * is unreachable or slow to answer does not hold back the rest.
+ */
+async function loginToAnyInstance(source: string): Promise<boolean> {
+  const logins = config.instances.map(async (instance) => {
+    const label = config.instances.length > 1 ? `, ${instance.name}` : '';
+    if (!await lapiClients.get(instance.id)!.login(`bootstrap: ${source}${label}`)) {
+      throw new Error(`Authentication failed for ${instance.name}`);
+    }
+    return true;
+  });
+  return Promise.any(logins).catch(() => false);
+}
+
 async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
   if (state.stopped || !lapiClient.hasAuthConfig()) {
     return false;
@@ -2635,8 +2651,8 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
   state.bootstrapSource = source;
   state.bootstrapPromise = (async () => {
     console.log(`Starting bootstrap recovery (${source})...`);
-    if (!lapiClient.hasToken()) {
-      const loginSuccess = await lapiClient.login(`bootstrap: ${source}`);
+    if (!config.instances.some((instance) => lapiClients.get(instance.id)!.hasToken())) {
+      const loginSuccess = await loginToAnyInstance(source);
       if (state.stopped) return false;
       if (!loginSuccess) {
         scheduleBootstrapRetry(`authentication failed during ${source}`);
@@ -2788,7 +2804,7 @@ async function sendMachineHeartbeat(runtime: InstanceHeartbeatRuntime): Promise<
       }
       runtime.failureLogged = false;
     } catch (error: any) {
-      const message = error?.message || 'Unknown error';
+      const message = describeConnectionError(error) || 'Unknown error';
       if (!runtime.failureLogged) {
         console.warn(`${runtime.label}CrowdSec machine heartbeat or metrics update failed: ${message}`);
       }
@@ -2890,7 +2906,9 @@ async function ensureAuth(context: HonoContext, next: HonoNext): Promise<Respons
   if (authResponse) return authResponse;
   if (!authorized) return undefined;
 
-  if (!lapiClient.hasToken()) {
+  // With several instances, an unreachable first LAPI must not block the API for
+  // the others. Requests that need a LAPI sign in through that instance's client.
+  if (config.instances.length === 1 && !lapiClient.hasToken()) {
     const success = await lapiClient.login('request authentication');
     if (!success) {
       return context.json({ error: 'Failed to authenticate with CrowdSec LAPI' }, 502);

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '../../app';
 import { createRuntimeConfig } from '../../config';
 import { createDisabledIpGeolocator } from '../../ip-geolocation';
+import { LapiClient } from '../../lapi';
 import { CrowdsecDatabase } from '../../database';
 import { DatabaseSyncWorker } from '../../sync-worker-client';
 import { parseGoDuration } from '../../utils/duration';
@@ -219,6 +220,96 @@ describe('multi-instance heartbeats', () => {
       warnSpy.mockRestore();
       logSpy.mockRestore();
       database.close();
+    }
+  });
+});
+
+describe('multi-instance startup with unreachable instances', () => {
+  function createStartupController(unreachable: Set<string>) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-test-'));
+    tempDirs.push(dir);
+    const config = createRuntimeConfig({
+      DB_DIR: dir,
+      CROWDSEC_USER: 'watcher',
+      CROWDSEC_PASSWORD: 'secret',
+      CROWDSEC_REFRESH_INTERVAL: '1h',
+      CROWDSEC_LOOKBACK_PERIOD: '1h',
+      CROWDSEC_BOOTSTRAP_RETRY_DELAY: '1h',
+      AUTH_ENABLED: 'false',
+    }, { defaultConfigFile: path.join(dir, 'config.yaml') });
+    const base = config.instances[0];
+    config.instances = ['first', 'second', 'third'].map((id) => ({ ...base, id, name: id, lapiUrl: `http://${id}:8080` }));
+    const database = new CrowdsecDatabase({ dataDir: dir });
+    const lapiClients = new Map(config.instances.map((instance) => [instance.id, new LapiClient({
+      crowdsecUrl: instance.lapiUrl,
+      auth: { mode: 'password', user: 'watcher', password: 'secret' },
+      lookbackPeriod: '1h',
+      version: 'test',
+      fetchImpl: async (input) => {
+        if (unreachable.has(instance.id)) {
+          throw new TypeError('fetch failed', { cause: new Error(`connect ECONNREFUSED ${instance.id}:8080`) });
+        }
+        return Response.json(String(input).endsWith('/v1/watchers/login') ? { code: 200, token: 'token' } : []);
+      },
+    })]));
+    const controller = createApp({
+      config,
+      ipGeolocator: createDisabledIpGeolocator(),
+      database,
+      lapiClients,
+      startBackgroundTasks: false,
+      updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: new Date().toISOString() }),
+    });
+    const getInstances = async () => {
+      const response = await controller.fetch(new Request('http://localhost/api/config'));
+      expect(response.status).toBe(200);
+      const { instances } = await response.json() as {
+        instances: Array<{ id: string; lapi_status: { isConnected: boolean }; sync_status: { state: string } }>;
+      };
+      return instances.map((instance) => [instance.id, instance.lapi_status.isConnected, instance.sync_status.state]);
+    };
+    return { controller, database, getInstances };
+  }
+
+  test.each(['first', 'second'])('keeps the other instances usable when the %s one is unreachable', async (down) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { controller, database, getInstances } = createStartupController(new Set([down]));
+    try {
+      controller.startBackgroundTasks();
+      await vi.waitFor(async () => {
+        expect(await getInstances()).toEqual(['first', 'second', 'third'].map((id) => (
+          id === down ? [id, false, 'failed'] : [id, true, 'complete']
+        )));
+      }, { timeout: 15_000 });
+      expect((await controller.fetch(new Request('http://localhost/api/alerts'))).status).toBe(200);
+      expect(errorSpy).toHaveBeenCalledWith(
+        `Authentication failed (historical sync: ${down}): fetch failed (connect ECONNREFUSED ${down}:8080)`,
+      );
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      vi.restoreAllMocks();
+    }
+  });
+
+  test('retries without starting an import while every instance is unreachable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { controller, database, getInstances } = createStartupController(new Set(['first', 'second', 'third']));
+    try {
+      controller.startBackgroundTasks();
+      await vi.waitFor(() => {
+        expect(logSpy).toHaveBeenCalledWith(expect.stringMatching(/^Next bootstrap attempt scheduled in .*authentication failed during startup/));
+      }, { timeout: 15_000 });
+      expect((await getInstances()).map(([, connected]) => connected)).toEqual([false, false, false]);
+      expect(errorSpy).toHaveBeenCalledWith('Authentication failed (bootstrap: startup, second): fetch failed (connect ECONNREFUSED second:8080)');
+      expect(errorSpy.mock.calls.some(([message]) => String(message).includes('Historical sync failed'))).toBe(false);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      vi.restoreAllMocks();
     }
   });
 });
