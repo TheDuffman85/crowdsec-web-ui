@@ -389,14 +389,15 @@ async function queryPaginatedAlerts(
       filteredWhere,
       getAlertCountIndexHint(filters, searchAst),
     );
-    const internalIds = await queryAlertPageWindow(
+    const windowPromise = queryAlertPageWindow(
       `${listCacheKey}:${pageRequest.pageSize}:${windowNumber}`,
       filteredWhere,
       windowLimit,
       windowOffset,
       countsPromise,
     );
-    const counts = await countsPromise;
+    // A cached window may be awaiting another request's counts.
+    const [counts, internalIds] = await Promise.all([countsPromise, windowPromise]);
     const pageIndex = (pageRequest.page - 1) % ALERT_LIST_PAGE_WINDOW_PAGES;
     const pageInternalIds = internalIds.slice(
       pageIndex * pageRequest.pageSize,
@@ -572,8 +573,8 @@ async function queryAlertSessions(
     let windowSize = ALERT_SESSION_MIN_WINDOW;
     while (windowSize < offset + pageRequest.pageSize) windowSize *= ALERT_SESSION_WINDOW_GROWTH;
 
-    const window = await queryAlertSessionWindow(`${listCacheKey}:${windowSize}`, filteredWhere, windowSize, countsPromise);
-    const counts = await countsPromise;
+    const windowPromise = queryAlertSessionWindow(`${listCacheKey}:${windowSize}`, filteredWhere, windowSize, countsPromise);
+    const [counts, window] = await Promise.all([countsPromise, windowPromise]);
 
     return {
       data: await buildAlertSessions(window.sessions.slice(offset, offset + pageRequest.pageSize)),
