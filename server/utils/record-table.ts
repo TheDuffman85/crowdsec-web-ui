@@ -51,8 +51,42 @@ class GrowableColumn<A extends Column> {
 
 type FieldLocation = { kind: 'number' | 'flag' | 'value'; column: number };
 
+type RecordFactory<T> = (
+  dictionary: unknown[],
+  values: Int32Array[],
+  numbers: Float64Array[],
+  flags: Uint8Array[],
+  index: number,
+) => T;
+
+const recordFactories = new WeakMap<object, RecordFactory<unknown>>();
+
+/**
+ * Compiles an object literal for the schema. Adding the fields one by one under
+ * computed keys is several times slower for hundreds of thousands of records.
+ */
+function recordFactory<T>(schema: RecordTableSchema<T>): RecordFactory<T> {
+  let factory = recordFactories.get(schema) as RecordFactory<T> | undefined;
+  if (!factory) {
+    const fields = [
+      ...schema.values.map((field, column) => (
+        `${JSON.stringify(field)}: v[${column}][i] === ${MISSING} ? undefined : d[v[${column}][i]]`
+      )),
+      ...schema.numbers.map((field, column) => (
+        `${JSON.stringify(field)}: Number.isNaN(n[${column}][i]) ? undefined : n[${column}][i]`
+      )),
+      ...schema.flags.map((field, column) => `${JSON.stringify(field)}: f[${column}][i] === 1`),
+    ];
+    // The source is built only from the field names of a schema declared in code.
+    factory = new Function('d', 'v', 'n', 'f', 'i', `return { ${fields.join(', ')} };`) as RecordFactory<T>;
+    recordFactories.set(schema, factory);
+  }
+  return factory;
+}
+
 class StoredTable<T> implements RecordTable<T> {
   private readonly locations = new Map<string, FieldLocation>();
+  private readonly createRecord: RecordFactory<T>;
 
   constructor(
     readonly schema: RecordTableSchema<T>,
@@ -64,6 +98,7 @@ class StoredTable<T> implements RecordTable<T> {
     /** Dictionary size when it was last built from scratch. */
     readonly compactDictionarySize: number,
   ) {
+    this.createRecord = recordFactory(schema);
     schema.numbers.forEach((field, column) => this.locations.set(field, { kind: 'number', column }));
     schema.flags.forEach((field, column) => this.locations.set(field, { kind: 'flag', column }));
     schema.values.forEach((field, column) => this.locations.set(field, { kind: 'value', column }));
@@ -82,20 +117,7 @@ class StoredTable<T> implements RecordTable<T> {
   }
 
   at(index: number): T {
-    const record: Record<string, unknown> = {};
-    const { numbers, flags, values } = this.schema;
-    for (let column = 0; column < values.length; column += 1) {
-      const id = this.valueColumns[column][index];
-      record[values[column]] = id === MISSING ? undefined : this.dictionary[id];
-    }
-    for (let column = 0; column < numbers.length; column += 1) {
-      const value = this.numberColumns[column][index];
-      record[numbers[column]] = Number.isNaN(value) ? undefined : value;
-    }
-    for (let column = 0; column < flags.length; column += 1) {
-      record[flags[column]] = this.flagColumns[column][index] === 1;
-    }
-    return record as T;
+    return this.createRecord(this.dictionary, this.valueColumns, this.numberColumns, this.flagColumns, index);
   }
 }
 
