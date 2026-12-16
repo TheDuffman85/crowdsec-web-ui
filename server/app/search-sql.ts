@@ -93,6 +93,11 @@ export function decisionSearchCanSplitDuplicateGroup(
     || decisionSearchCanSplitDuplicateGroup(node.right, includeExpired, scopedField);
 }
 
+function isDateRange(node: SearchNode): boolean {
+  if (node.kind === 'binary') return node.operator === 'AND' && isDateRange(node.left) && isDateRange(node.right);
+  return node.kind === 'comparison' && node.field === 'date';
+}
+
 export function getAlertCountIndexHint(
   filters: AlertListFilters,
   searchAst: SearchNode | null,
@@ -101,16 +106,12 @@ export function getAlertCountIndexHint(
     return '';
   }
   if (
-    searchAst
+    (searchAst && !isDateRange(searchAst))
     || filters.ip
     || filters.country
     || filters.scenario
     || filters.as
     || filters.target
-    || filters.date
-    || filters.dateStart
-    || filters.dateEnd
-    || filters.simulation !== 'all'
   ) {
     return 'INDEXED BY idx_alerts_filters';
   }

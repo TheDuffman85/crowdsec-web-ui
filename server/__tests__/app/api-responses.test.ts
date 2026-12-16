@@ -74,6 +74,7 @@ describe('createApp API responses', () => {
       expect(countCalls()).toHaveLength(2);
       expect(windowCalls()).toHaveLength(1);
       expect(windowCalls()[0]?.[0]).not.toContain('raw_data');
+      expect(countCalls()[1]?.[0]).toContain('INDEXED BY idx_alerts_filters');
 
       const secondResponse = await controller.fetch(new Request(
         `http://localhost/crowdsec/api/alerts?page=2&page_size=10&${combinedFilters}`,
@@ -85,6 +86,15 @@ describe('createApp API responses', () => {
       expect(secondPage.data.map((alert) => alert.id)).not.toEqual(firstPage.data.map((alert) => alert.id));
       expect(countCalls()).toHaveLength(2);
       expect(windowCalls()).toHaveLength(1);
+
+      const q = encodeURIComponent('date>=2026-12-16T06 AND date<=2026-12-16T17');
+      const range = await controller.fetch(new Request(
+        `http://localhost/crowdsec/api/alerts?page=1&page_size=10&simulation=live&q=${q}`,
+      ));
+      expect(range.status).toBe(200);
+      const [sql, params] = countCalls().at(-1)!;
+      const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params!) as Array<{ detail: string }>;
+      expect(plan[0].detail).toContain('USING COVERING INDEX idx_alerts_instance_simulated_created (instance_id=? AND simulated=? AND created_at>? AND created_at<?)');
     } finally {
       controller.stopBackgroundTasks();
       database.close();
