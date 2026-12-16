@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { readAuthReturnTo } from '../shared/authReturnTo';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -163,6 +164,7 @@ const OIDC_STATE_COOKIE = 'crowdsec_web_ui_oidc_state';
 const OIDC_NONCE_COOKIE = 'crowdsec_web_ui_oidc_nonce';
 const OIDC_PKCE_COOKIE = 'crowdsec_web_ui_oidc_pkce';
 const OIDC_REDIRECT_COOKIE = 'crowdsec_web_ui_oidc_redirect_uri';
+const OIDC_RETURN_TO_COOKIE = 'crowdsec_web_ui_oidc_return_to';
 const OIDC_ID_TOKEN_COOKIE = 'crowdsec_web_ui_oidc_id_token';
 const OIDC_LINK_INTENT_COOKIE = 'crowdsec_web_ui_oidc_link_intent';
 const OIDC_LINK_PENDING_COOKIE = 'crowdsec_web_ui_oidc_link_pending';
@@ -1385,12 +1387,12 @@ export function createDashboardAuth(options: {
     return null;
   }
 
-  function setOidcLinkCookie(context: HonoContext, name: string, value: OidcLinkIntent | OidcLinkPending): void {
-    // Lax: both cookies must come back with the redirect from the identity provider.
+  function setOidcTransactionCookie(context: HonoContext, name: string, value: OidcLinkIntent | OidcLinkPending | { purpose: 'oidc-return-to'; state: string; returnTo: string; exp: number }): void {
+    // Lax: transaction cookies must come back with the redirect from the identity provider.
     setShortCookie(context, name, signShortValue(base64url(JSON.stringify(value)), sessionSecret), 'Lax');
   }
 
-  function readOidcLinkCookie(context: HonoContext, name: string, purpose: string): Record<string, unknown> | null {
+  function readOidcTransactionCookie(context: HonoContext, name: string, purpose: string): Record<string, unknown> | null {
     const encoded = verifyShortValue(getCookie(context, name), sessionSecret);
     if (!encoded) return null;
     try {
@@ -1406,14 +1408,14 @@ export function createDashboardAuth(options: {
   }
 
   function readOidcLinkIntent(context: HonoContext, state: string | undefined): OidcLinkIntent | null {
-    const intent = readOidcLinkCookie(context, OIDC_LINK_INTENT_COOKIE, 'oidc-link-intent');
+    const intent = readOidcTransactionCookie(context, OIDC_LINK_INTENT_COOKIE, 'oidc-link-intent');
     // A sign-in started after this link replaced the state, so it stays a sign-in.
     return intent && state && intent.state === state ? intent as unknown as OidcLinkIntent : null;
   }
 
   // The pending link of this account; a changed session version invalidates it.
   function readOidcLinkPending(context: HonoContext, user: AuthUserRow): OidcLinkPending | null {
-    const pending = readOidcLinkCookie(context, OIDC_LINK_PENDING_COOKIE, 'oidc-link-pending');
+    const pending = readOidcTransactionCookie(context, OIDC_LINK_PENDING_COOKIE, 'oidc-link-pending');
     return pending && pending.userId === user.id && pending.sessionVersion === user.session_version
       ? pending as unknown as OidcLinkPending
       : null;
@@ -1436,8 +1438,10 @@ export function createDashboardAuth(options: {
   }
 
   // A failed SSO sign-in returns to the login page with a fixed reason code; details stay in the server log.
-  function oidcLoginErrorUrl(context: HonoContext, reason: 'expired' | 'failed' | 'denied' | 'unavailable'): string {
-    return `${getPublicOrigin(context)}${basePath}/login?oidcError=${reason}`;
+  function oidcLoginErrorUrl(context: HonoContext, reason: 'expired' | 'failed' | 'denied' | 'unavailable', returnTo?: string | null): string {
+    const params = new URLSearchParams({ oidcError: reason });
+    if (returnTo) params.set('returnTo', returnTo);
+    return `${getPublicOrigin(context)}${basePath}/login?${params}`;
   }
 
   // The provider confirmed an identity for a link in progress. Nothing changes yet: the identity
@@ -1467,7 +1471,7 @@ export function createDashboardAuth(options: {
       if (!isOidcOnlyAccount(owner)) return oidcLinkOutcomeUrl(context, 'taken');
       if (owner.disabled) return oidcLinkOutcomeUrl(context, 'disabled');
     }
-    setOidcLinkCookie(context, OIDC_LINK_PENDING_COOKIE, {
+    setOidcTransactionCookie(context, OIDC_LINK_PENDING_COOKIE, {
       purpose: 'oidc-link-pending',
       attempt: crypto.randomUUID(),
       userId: user.id,
@@ -2299,29 +2303,43 @@ export function createDashboardAuth(options: {
 
     auth.get('/oidc/login', async (context) => {
       if (!enabled || !oidc.enabled) return context.json({ error: 'OIDC not configured' }, 400);
-      return context.redirect((await beginOidcRedirect(context)).url);
+      const { url, state } = await beginOidcRedirect(context);
+      const returnTo = readAuthReturnTo(context.req.query('returnTo'));
+      if (returnTo) {
+        setOidcTransactionCookie(context, OIDC_RETURN_TO_COOKIE, {
+          purpose: 'oidc-return-to', state, returnTo,
+          exp: Math.floor(Date.now() / 1000) + OIDC_LINK_MAX_AGE_SECONDS,
+        });
+      } else {
+        deleteCookie(context, OIDC_RETURN_TO_COOKIE, { path: cookiePath });
+      }
+      return context.redirect(url);
     });
 
     auth.get('/oidc/callback', async (context) => {
       // The callback is always a browser navigation, so every outcome redirects to a page.
       if (!enabled) return context.json({ error: 'OIDC not configured' }, 400);
-      if (!oidc.enabled) return context.redirect(oidcLoginErrorUrl(context, 'unavailable'));
       const nonce = getCookie(context, OIDC_NONCE_COOKIE);
       const state = getCookie(context, OIDC_STATE_COOKIE);
       const codeVerifier = getCookie(context, OIDC_PKCE_COOKIE);
       const redirectUri = getCookie(context, OIDC_REDIRECT_COOKIE);
       const linkIntent = readOidcLinkIntent(context, state);
+      const returnCookie = readOidcTransactionCookie(context, OIDC_RETURN_TO_COOKIE, 'oidc-return-to');
+      const returnTo = state && context.req.query('state') === state && returnCookie?.state === state
+        ? readAuthReturnTo(typeof returnCookie.returnTo === 'string' ? returnCookie.returnTo : null)
+        : null;
       // The login transaction is single-use, whether or not this callback succeeds.
-      for (const name of [OIDC_STATE_COOKIE, OIDC_NONCE_COOKIE, OIDC_PKCE_COOKIE, OIDC_REDIRECT_COOKIE, OIDC_LINK_INTENT_COOKIE]) {
+      for (const name of [OIDC_STATE_COOKIE, OIDC_NONCE_COOKIE, OIDC_PKCE_COOKIE, OIDC_REDIRECT_COOKIE, OIDC_LINK_INTENT_COOKIE, OIDC_RETURN_TO_COOKIE]) {
         deleteCookie(context, name, { path: cookiePath });
       }
+      if (!oidc.enabled) return context.redirect(oidcLoginErrorUrl(context, 'unavailable', returnTo));
       // Only the browser that started the login may finish it, so no one can sign it in with their own code.
       // A reload, the back button or a slow provider also arrives here: a signed-in browser goes to the
       // dashboard, any other starts again from the login page.
       if (!nonce || !state || !codeVerifier || !redirectUri) {
-        if (getSession(context)) return context.redirect(`${getPublicOrigin(context)}${basePath || '/'}`);
+        if (getSession(context)) return context.redirect(`${getPublicOrigin(context)}${returnTo ? `${basePath}${returnTo}` : basePath || '/'}`);
         console.info('OIDC callback without a login transaction; the sign-in has to start again');
-        return context.redirect(oidcLoginErrorUrl(context, 'expired'));
+        return context.redirect(oidcLoginErrorUrl(context, 'expired', returnTo));
       }
 
       try {
@@ -2332,7 +2350,7 @@ export function createDashboardAuth(options: {
         if (!result) {
           if (linkIntent) return context.redirect(oidcLinkOutcomeUrl(context, 'failed'));
           recordSignInFailureAudit(context, undefined, 'oidc', 'failed');
-          return context.redirect(oidcLoginErrorUrl(context, 'failed'));
+          return context.redirect(oidcLoginErrorUrl(context, 'failed', returnTo));
         }
         // A link in progress must not sign in, create an account or end sessions.
         if (linkIntent) return context.redirect(holdOidcLinkForConfirmation(context, linkIntent, result));
@@ -2341,7 +2359,7 @@ export function createDashboardAuth(options: {
           // End any SSO sessions the identity still holds from before it lost access, and stop counting that access.
           await writeDatabase(() => database.denyOidcIdentity(result.issuer, result.subject));
           recordSignInFailureAudit(context, result.username, 'oidc', 'denied', { issuer: result.issuer });
-          return context.redirect(oidcLoginErrorUrl(context, 'denied'));
+          return context.redirect(oidcLoginErrorUrl(context, 'denied', returnTo));
         }
         const oidcUser: OidcUserUpsertParams = {
           username: result.username,
@@ -2363,7 +2381,7 @@ export function createDashboardAuth(options: {
         // A disabled account would get a session that every request then rejects.
         if (user.disabled) {
           recordSignInFailureAudit(context, user.username, 'oidc', 'disabled', { target_user_id: user.id, issuer: result.issuer });
-          return context.redirect(oidcLoginErrorUrl(context, 'denied'));
+          return context.redirect(oidcLoginErrorUrl(context, 'denied', returnTo));
         }
         createSession(context, user, 'oidc', undefined, result.sessionId);
         recordSignInAudit(context, user, 'oidc');
@@ -2380,12 +2398,12 @@ export function createDashboardAuth(options: {
         } else {
           deleteCookie(context, OIDC_ID_TOKEN_COOKIE, { path: cookiePath });
         }
-        return context.redirect(`${getPublicOrigin(context)}${basePath || '/'}`);
+        return context.redirect(`${getPublicOrigin(context)}${returnTo ? `${basePath}${returnTo}` : basePath || '/'}`);
       } catch (error) {
         console.error('OIDC callback error:', error);
         if (linkIntent) return context.redirect(oidcLinkOutcomeUrl(context, 'failed'));
         recordSignInFailureAudit(context, undefined, 'oidc', 'failed');
-        return context.redirect(oidcLoginErrorUrl(context, 'failed'));
+        return context.redirect(oidcLoginErrorUrl(context, 'failed', returnTo));
       }
     });
 
@@ -2427,8 +2445,9 @@ export function createDashboardAuth(options: {
       try {
         // Asks the provider for a fresh sign-in where it supports that, so an SSO session
         // left open in this browser is not linked by accident.
+        deleteCookie(context, OIDC_RETURN_TO_COOKIE, { path: cookiePath });
         const { url, state } = await beginOidcRedirect(context, 'login');
-        setOidcLinkCookie(context, OIDC_LINK_INTENT_COOKIE, {
+        setOidcTransactionCookie(context, OIDC_LINK_INTENT_COOKIE, {
           purpose: 'oidc-link-intent',
           userId: user.id,
           sessionVersion: user.session_version,

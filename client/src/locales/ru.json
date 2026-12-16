@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "Уникальные IP",
   "pages.statistics.unknown": "Неизвестно",
   "pages.statistics.vsPrevious": "к предыдущему периоду",
-  "pages.statistics.yesterday": "Вчера"
+  "pages.statistics.yesterday": "Вчера",
+  "pages.alerts.deepLink.unavailable": "Это оповещение недоступно. Возможно, оно удалено или у вас нет доступа.",
+  "pages.alerts.deepLink.failed": "Не удалось загрузить оповещение. Попробуйте ещё раз.",
+  "pages.alerts.deepLink.instance": "Выберите экземпляр CrowdSec, которому принадлежит это оповещение.",
+  "pages.alerts.deepLink.selectInstance": "Выберите экземпляр",
+  "pages.alerts.deepLink.retry": "Повторить"
 }

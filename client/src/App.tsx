@@ -1,5 +1,5 @@
 import { lazy, Suspense, useContext, useEffect, type ReactNode } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Layout } from "./components/Layout";
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { BrandingProvider } from './contexts/BrandingContext';
@@ -8,6 +8,7 @@ import { RefreshProvider } from "./contexts/RefreshContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { useSyncStatus } from "./contexts/useSyncStatus";
 import { SyncOverlay } from "./components/SyncOverlay";
+import { readAuthReturnTo } from '../../shared/authReturnTo';
 import { getBasePath } from "./lib/basePath";
 import { normalizeLanguagePreference, useI18n } from "./lib/i18n";
 import { normalizeThemeMode, ThemeContext, useTheme } from "./lib/theme";
@@ -25,6 +26,15 @@ const Login = lazy(async () => ({ default: (await import('./pages/Login')).Login
 const Setup = lazy(async () => ({ default: (await import('./pages/Setup')).Setup }));
 const PasswordChange = lazy(async () => ({ default: (await import('./pages/PasswordChange')).PasswordChange }));
 const NoInstanceAccess = lazy(async () => ({ default: (await import('./pages/NoInstanceAccess')).NoInstanceAccess }));
+
+function LoginRedirect({ authenticated = false }: { authenticated?: boolean }) {
+  const location = useLocation();
+  const requested = `${location.pathname}${location.search}${location.hash}`;
+  const returnTo = authenticated
+    ? readAuthReturnTo(new URLSearchParams(location.search).get('returnTo'))
+    : readAuthReturnTo(requested);
+  return <Navigate to={authenticated ? (returnTo || '/') : `/login${returnTo ? `?${new URLSearchParams({ returnTo })}` : ''}`} replace />;
+}
 
 function RouteFallback() {
   const { t } = useI18n();
@@ -138,7 +148,7 @@ function ProtectedAppShell() {
           />
         </Route>
         <Route path="/setup" element={<Navigate to="/" replace />} />
-        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<LoginRedirect authenticated />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
@@ -169,7 +179,7 @@ function AuthenticatedRoutes() {
       <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/login" element={<Login />} />
-          <Route path="*" element={<Navigate to="/login" replace />} />
+          <Route path="*" element={<LoginRedirect />} />
         </Routes>
       </Suspense>
     );

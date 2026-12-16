@@ -79,6 +79,29 @@ describe('App lazy routes', () => {
     await waitFor(() => expect(screen.getByText('Settings Page')).toBeInTheDocument());
   });
 
+  test('preserves a protected deep link through the login redirect under a base path', async () => {
+    window.__BASE_PATH__ = '/crowdsec';
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ authEnabled: true, authenticated: false, setupRequired: false })));
+    window.history.replaceState({}, '', '/crowdsec/alerts?id=70&instance=west#events');
+    try {
+      render(<App />);
+      await screen.findByText('Login Page');
+      expect(window.location.pathname).toBe('/crowdsec/login');
+      expect(new URLSearchParams(window.location.search).get('returnTo')).toBe('/alerts?id=70&instance=west#events');
+    } finally {
+      delete window.__BASE_PATH__;
+    }
+  });
+
+  test.each(['/alerts?id=70&instance=west', '//evil.example/alerts', '/login'])('handles a login return destination %s after authentication', async (returnTo) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ authEnabled: true, authenticated: true, setupRequired: false, user: { userId: 1, username: 'admin', role: 'admin' } })));
+    window.history.replaceState({}, '', `/login?${new URLSearchParams({ returnTo })}`);
+    render(<App />);
+    const valid = returnTo.startsWith('/alerts');
+    await screen.findByText(valid ? 'Alerts Page' : 'Dashboard Page');
+    expect(window.location.pathname + window.location.search).toBe(valid ? returnTo : '/');
+  });
+
   test('redirects authenticated users away from setup', async () => {
     vi.stubGlobal(
       'fetch',

@@ -253,6 +253,24 @@ If startup reports reclaimable space in an older cache, stop the Web UI, enable 
 
 [![Star History Chart](https://api.star-history.com/chart?repos=TheDuffman85/crowdsec-web-ui&type=date&legend=top-left&sealed_token=9ExrBj959SHoYDVrUI2c-akdPv5Zyoz6uNjLtcB6zzaGFgbK82L19SN4RUbpWRpWB97X3DthMUv9EoqwSrVA9r-jdTRcE0Dudybq-lXBlytL5phHpuYGvQ)](https://www.star-history.com/?repos=TheDuffman85%2Fcrowdsec-web-ui&type=date&legend=top-left)
 
+## Sharing alerts and decisions
+
+Open an alert and copy the URL from your browser’s address bar to share it.
+Links include the CrowdSec instance because alert IDs can repeat across instances:
+
+```text
+https://your-host/alerts?id=70&instance=your-instance-id
+```
+
+Include your deployment base path before `/alerts` if configured. Recipients need
+an account with access to the instance; after signing in they return to the alert.
+Older `/alerts?id=70` links still work with one instance. With multiple instances,
+the recipient is asked to select the instance.
+
+Decision lists can also be linked using `/decisions?alert_id=70&instance=your-instance-id`
+or `/decisions?q=id%3A123&instance=your-instance-id`. Add `&include_expired=true` to
+include expired decisions.
+
 ## Related Projects
 
 [Linux Update Dashboard](https://github.com/TheDuffman85/linux-update-dashboard) checks and applies Linux package updates across multiple servers.

@@ -517,7 +517,7 @@ describe('Alerts page details history', () => {
     }
 
     render(
-      <MemoryRouter initialEntries={['/', '/alerts']} initialIndex={1}>
+      <MemoryRouter initialEntries={['/', '/alerts?instance=default']} initialIndex={1}>
         <HistoryProbe />
         <Routes>
           <Route path="/" element={<p>Home page</p>} />
@@ -579,7 +579,7 @@ describe('Alerts page decision form history', () => {
     }
 
     render(
-      <MemoryRouter initialEntries={['/', '/alerts']} initialIndex={1}>
+      <MemoryRouter initialEntries={['/', '/alerts?instance=default']} initialIndex={1}>
         <HistoryProbe />
         <Routes>
           <Route path="/" element={<p>Home page</p>} />

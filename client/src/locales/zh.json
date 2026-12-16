@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "唯一 IP",
   "pages.statistics.unknown": "未知",
   "pages.statistics.vsPrevious": "较上一周期",
-  "pages.statistics.yesterday": "昨天"
+  "pages.statistics.yesterday": "昨天",
+  "pages.alerts.deepLink.unavailable": "此告警不可用。它可能已被删除，或者您没有访问权限。",
+  "pages.alerts.deepLink.failed": "无法加载此告警，请重试。",
+  "pages.alerts.deepLink.instance": "请选择此告警所属的 CrowdSec 实例。",
+  "pages.alerts.deepLink.selectInstance": "选择实例",
+  "pages.alerts.deepLink.retry": "重试"
 }

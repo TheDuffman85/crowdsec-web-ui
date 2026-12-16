@@ -65,10 +65,17 @@ function clearGetCaches(): void {
     recentGetResponses.clear();
 }
 
+export class ApiError extends Error {
+    constructor(message: string, public readonly status: number) {
+        super(message);
+        this.name = 'ApiError';
+    }
+}
+
 async function requestJson<T>(url: string, init: RequestInit | undefined, defaultMsg: string | undefined): Promise<T> {
     const response = await sessionFetch(url, init);
     if (!response.ok) {
-        throw new Error(defaultMsg || 'Request failed');
+        throw new ApiError(defaultMsg || 'Request failed', response.status);
     }
     return response.json() as Promise<T>;
 }

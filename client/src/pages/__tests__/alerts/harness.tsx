@@ -101,7 +101,8 @@ vi.mock('../../../contexts/useRefresh', () => ({
   }),
 }));
 
-vi.mock('../../../lib/api', () => {
+vi.mock('../../../lib/api', async (importOriginal) => {
+  const { ApiError } = await importOriginal<typeof import('../../../lib/api')>();
   const defaultAlerts: SlimAlert[] = [
     {
       id: 1,
@@ -154,6 +155,7 @@ vi.mock('../../../lib/api', () => {
   });
 
   return {
+    ApiError,
     fetchFacet: vi.fn(async (_page: string, field: string) => ({
       field,
       values: field === 'country'

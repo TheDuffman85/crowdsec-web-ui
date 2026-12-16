@@ -103,8 +103,8 @@ function postLogoutToken(controller: ReturnType<typeof createController>['contro
 type Controller = ReturnType<typeof createController>['controller'];
 
 /** Runs the SSO login and callback against the stubbed provider and returns the session cookie. */
-async function signInThroughCallback(controller: Controller, idTokenClaims: JWTPayload = {}): Promise<string> {
-  const loginResponse = await controller.fetch(new Request('https://ui.example.com/crowdsec/api/auth/oidc/login'));
+async function signInThroughCallback(controller: Controller, idTokenClaims: JWTPayload = {}, destination?: { returnTo: string; expectedLocation: string }): Promise<string> {
+  const loginResponse = await controller.fetch(new Request(`https://ui.example.com/crowdsec/api/auth/oidc/login${destination ? `?${new URLSearchParams({ returnTo: destination.returnTo })}` : ''}`));
   const flowCookies = loginResponse.headers.getSetCookie().map((cookie) => cookie.split(';')[0]);
   const readFlowCookie = (name: string) => flowCookies.find((cookie) => cookie.startsWith(`${name}=`))!.slice(name.length + 1);
   const nonce = readFlowCookie('crowdsec_web_ui_oidc_nonce');
@@ -133,6 +133,8 @@ async function signInThroughCallback(controller: Controller, idTokenClaims: JWTP
       { headers: { cookie: flowCookies.join('; ') } },
     ));
     expect(callbackResponse.status).toBe(302);
+    if (destination) expect(callbackResponse.headers.get('location')).toBe(destination.expectedLocation);
+    expect(callbackResponse.headers.getSetCookie().some((cookie) => cookie.startsWith('crowdsec_web_ui_oidc_return_to=;'))).toBe(true);
     return callbackResponse.headers.getSetCookie()
       .map((cookie) => cookie.split(';')[0])
       .find((cookie) => cookie.startsWith('crowdsec_web_ui_session='))!;
@@ -164,6 +166,19 @@ describe('OIDC back-channel logout', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  test.each([
+    ['/alerts?id=70&instance=west#events', 'https://ui.example.com/crowdsec/alerts?id=70&instance=west#events'],
+    ['/alerts/?id=70&instance=west', 'https://ui.example.com/crowdsec/alerts/?id=70&instance=west'],
+    ['/ALERTS/?id=70&instance=west', 'https://ui.example.com/crowdsec/ALERTS/?id=70&instance=west'],
+    ['//evil.example/alerts', 'https://ui.example.com/crowdsec'],
+    ['/login?returnTo=/alerts', 'https://ui.example.com/crowdsec'],
+    ['/crowdsec/alerts?id=70', 'https://ui.example.com/crowdsec'],
+  ])('restores only a valid app destination after SSO: %s', async (returnTo, expectedLocation) => {
+    stubProvider();
+    const { controller } = createOidcController({ AUTH_OIDC_ADMIN_GROUPS: 'admins' });
+    await signInThroughCallback(controller, {}, { returnTo, expectedLocation });
   });
 
   test('ends every dashboard session when the logout token has no session ID', async () => {
@@ -498,6 +513,22 @@ describe('OIDC login transaction', () => {
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('https://ui.example.com/crowdsec');
     expect(tokenRequests).toHaveLength(0);
+  });
+
+  test.each(['valid', 'tampered', 'wrong-state'])('handles the signed return destination on a failed callback (%s)', async (mode) => {
+    stubProvider();
+    const { controller } = createOidcController();
+    const returnTo = '/alerts?id=70&instance=west';
+    const login = await controller.fetch(new Request(`https://ui.example.com/crowdsec/api/auth/oidc/login?${new URLSearchParams({ returnTo })}`));
+    const state = new URL(login.headers.get('location')!).searchParams.get('state');
+    const cookies = login.headers.getSetCookie().map((cookie) => cookie.split(';')[0]).map((cookie) =>
+      mode === 'tampered' && cookie.startsWith('crowdsec_web_ui_oidc_return_to=') ? `${cookie}tampered` : cookie);
+    stubTokenEndpoint();
+    const callback = await controller.fetch(new Request(`https://ui.example.com/crowdsec/api/auth/oidc/callback?code=bad-code&state=${mode === 'wrong-state' ? 'wrong' : state}`, { headers: { cookie: cookies.join('; ') } }));
+    const destination = new URL(callback.headers.get('location')!);
+    expect(destination.pathname).toBe('/crowdsec/login');
+    expect(destination.searchParams.get('oidcError')).toBe('failed');
+    expect(destination.searchParams.get('returnTo')).toBe(mode === 'valid' ? returnTo : null);
   });
 
   test('returns to the login page when the provider rejects the code', async () => {
