@@ -2431,6 +2431,9 @@ async function getDashboardChangePosition(): Promise<DashboardChangePosition> {
   };
 }
 
+/** Rows carried over between pauses that let requests through. */
+const DASHBOARD_COPY_YIELD_INTERVAL = 20_000;
+
 async function updateDashboardStatsIndex(
   cacheKey: string,
   stale: DashboardStatsCache,
@@ -2491,6 +2494,7 @@ async function updateDashboardStatsIndex(
   const changedAlertIds = new Set(changedAlerts.map((row) => String(row.changed_id)));
   const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema, stale.alerts);
   for (let index = 0; index < stale.alerts.length; index += 1) {
+    if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
     if (stale.alerts.get('timestamp', index) < sinceTimestamp) continue;
     if (changedAlertIds.has(String(stale.alerts.get('internalId', index)))) continue;
     alerts.copy(stale.alerts, index);
@@ -2502,6 +2506,7 @@ async function updateDashboardStatsIndex(
   const changedDecisionIds = new Set(changedDecisions.map((row) => String(row.changed_id)));
   const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema, stale.decisions);
   for (let index = 0; index < stale.decisions.length; index += 1) {
+    if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
     const stopTimestamp = stale.decisions.get('stopTimestamp', index);
     if (stale.decisions.get('timestamp', index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
     if (primaryOnly && stopTimestamp > nowTimestamp && stale.decisions.get('isDuplicate', index)) continue;
