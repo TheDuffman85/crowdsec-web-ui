@@ -256,6 +256,12 @@ export class DatabaseQueryWorker {
       return;
     }
     if (pending.worker !== slot) return;
+    const startedAt = pending.startedAt ?? pending.queuedAt;
+    const executionMs = Date.now() - startedAt;
+    const queueMs = startedAt - pending.queuedAt;
+    if (executionMs + queueMs >= 1_000) {
+      console.warn(`[query-worker] Slow ${pending.label}: queue=${queueMs}ms, execution=${executionMs}ms.`);
+    }
     this.pending.delete(message.id);
     if (pending.timeout) clearTimeout(pending.timeout);
     this.removeAbortListener(pending);
