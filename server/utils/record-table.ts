@@ -23,6 +23,8 @@ export interface RecordTable<T> {
 
 const MISSING = -1;
 const INITIAL_CAPACITY = 1024;
+/** How far a reused dictionary may grow, mostly with unused entries, before it is rebuilt. */
+const MAX_DICTIONARY_GROWTH = 1.25;
 
 type Column = Float64Array | Uint8Array | Int32Array;
 
@@ -59,6 +61,8 @@ class StoredTable<T> implements RecordTable<T> {
     readonly flagColumns: Uint8Array[],
     readonly valueColumns: Int32Array[],
     readonly dictionary: unknown[],
+    /** Dictionary size when it was last built from scratch. */
+    readonly compactDictionarySize: number,
   ) {
     schema.numbers.forEach((field, column) => this.locations.set(field, { kind: 'number', column }));
     schema.flags.forEach((field, column) => this.locations.set(field, { kind: 'flag', column }));
@@ -101,13 +105,25 @@ export class RecordTableBuilder<T> {
   private readonly numberColumns: Array<GrowableColumn<Float64Array>>;
   private readonly flagColumns: Array<GrowableColumn<Uint8Array>>;
   private readonly valueColumns: Array<GrowableColumn<Int32Array>>;
-  private readonly dictionary: unknown[] = [];
+  private readonly dictionary: unknown[];
+  /** Table whose dictionary this builder appends to, so its rows copy without lookups. */
+  private readonly extended?: StoredTable<T>;
   private readonly scalarIds = new Map<unknown, number>();
   private readonly listIds = new Map<string, number>();
   /** Per source table: where each of its dictionary entries lives in this one. */
   private readonly remaps = new Map<StoredTable<T>, Int32Array>();
 
-  constructor(private readonly schema: RecordTableSchema<T>) {
+  /**
+   * Pass the table most rows will be copied from as `previous` to reuse its
+   * dictionary. Appending leaves `previous` readable. A dictionary that has grown
+   * too far is not reused, which drops the entries no row refers to anymore.
+   */
+  constructor(private readonly schema: RecordTableSchema<T>, previous?: RecordTable<T>) {
+    const source = previous as StoredTable<T> | undefined;
+    if (source && source.dictionary.length <= source.compactDictionarySize * MAX_DICTIONARY_GROWTH) {
+      this.extended = source;
+    }
+    this.dictionary = this.extended?.dictionary ?? [];
     this.numberColumns = schema.numbers.map(() => new GrowableColumn((size) => new Float64Array(size)));
     this.flagColumns = schema.flags.map(() => new GrowableColumn((size) => new Uint8Array(size)));
     this.valueColumns = schema.values.map(() => new GrowableColumn((size) => new Int32Array(size)));
@@ -155,22 +171,24 @@ export class RecordTableBuilder<T> {
   /** Appends row `index` of a table made by a builder with the same schema. */
   copy(table: RecordTable<T>, index: number): void {
     const source = table as StoredTable<T>;
+    const row = this.length;
+    // Tables sharing this dictionary already use the right ids.
+    const sharesDictionary = source.dictionary === this.dictionary;
     let remap = this.remaps.get(source);
-    if (!remap) {
+    if (!sharesDictionary && !remap) {
       remap = new Int32Array(source.dictionary.length).fill(MISSING - 1);
       this.remaps.set(source, remap);
     }
-    const row = this.length;
     for (let column = 0; column < this.valueColumns.length; column += 1) {
       const id = source.valueColumns[column][index];
-      if (id === MISSING) {
-        this.valueColumns[column].set(row, MISSING);
+      if (sharesDictionary || id === MISSING) {
+        this.valueColumns[column].set(row, id);
         continue;
       }
-      let mapped = remap[id];
+      let mapped = remap![id];
       if (mapped === MISSING - 1) {
         mapped = this.idOf(source.dictionary[id]);
-        remap[id] = mapped;
+        remap![id] = mapped;
       }
       this.valueColumns[column].set(row, mapped);
     }
@@ -191,6 +209,7 @@ export class RecordTableBuilder<T> {
       this.flagColumns.map((column) => column.finish(this.length)),
       this.valueColumns.map((column) => column.finish(this.length)),
       this.dictionary,
+      this.extended?.compactDictionarySize ?? this.dictionary.length,
     );
   }
 }

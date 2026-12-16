@@ -2489,7 +2489,7 @@ async function updateDashboardStatsIndex(
   const sinceTimestamp = Date.now() - config.lookbackMs;
   const nowTimestamp = Date.now();
   const changedAlertIds = new Set(changedAlerts.map((row) => String(row.changed_id)));
-  const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema);
+  const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema, stale.alerts);
   for (let index = 0; index < stale.alerts.length; index += 1) {
     if (stale.alerts.get('timestamp', index) < sinceTimestamp) continue;
     if (changedAlertIds.has(String(stale.alerts.get('internalId', index)))) continue;
@@ -2500,7 +2500,7 @@ async function updateDashboardStatsIndex(
     if (record) alerts.add(record);
   }
   const changedDecisionIds = new Set(changedDecisions.map((row) => String(row.changed_id)));
-  const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema);
+  const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema, stale.decisions);
   for (let index = 0; index < stale.decisions.length; index += 1) {
     const stopTimestamp = stale.decisions.get('stopTimestamp', index);
     if (stale.decisions.get('timestamp', index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;

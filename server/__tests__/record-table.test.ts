@@ -67,6 +67,33 @@ describe('RecordTable', () => {
     expect([0, 1, 2].map((index) => table.get('name', index))).toEqual(['keep', 'keep', 'new']);
     expect(table.at(0)).toEqual({ id: 3, name: 'keep', tags: undefined, score: 4, active: true });
   });
+
+  test('appends to the previous table dictionary and leaves that table readable', () => {
+    const previous = build([
+      { id: 1, name: 'ssh', tags: ['a'], score: 2, active: true },
+      { id: 2, name: 'http', active: false },
+    ]);
+    const builder = new RecordTableBuilder<Sample>(schema, previous);
+    builder.copy(previous, 1);
+    builder.add({ id: 3, name: 'new', active: true });
+    const table = builder.build();
+    expect(table.at(0)).toEqual(previous.at(1));
+    expect(table.at(1)).toEqual({ id: 3, name: 'new', tags: undefined, score: undefined, active: true });
+    expect(previous.length).toBe(2);
+    expect(previous.at(0)).toEqual({ id: 1, name: 'ssh', tags: ['a'], score: 2, active: true });
+  });
+
+  test('keeps rows intact through refreshes that replace most values', () => {
+    let table = build(Array.from({ length: 10 }, (_, index): Sample => ({ id: index, name: `n${index}`, active: true })));
+    for (let refresh = 1; refresh <= 20; refresh += 1) {
+      const builder = new RecordTableBuilder<Sample>(schema, table);
+      builder.copy(table, table.length - 1);
+      builder.add({ id: refresh * 100, name: `r${refresh}`, active: false });
+      table = builder.build();
+      expect(table.get('name', 1)).toBe(`r${refresh}`);
+      expect(table.get('name', 0)).toBe(refresh === 1 ? 'n9' : `r${refresh - 1}`);
+    }
+  });
 });
 
 describe('dashboard record schemas', () => {
