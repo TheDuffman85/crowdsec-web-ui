@@ -1,8 +1,18 @@
 import type { RecordTableSchema } from '../utils/record-table';
 import type { DashboardAlertStatsRecord, DashboardDecisionStatsRecord } from './types';
 
-/** Every field of the dashboard records must appear in exactly one group. */
-export const dashboardAlertRecordSchema: RecordTableSchema<DashboardAlertStatsRecord> = {
+/**
+ * Returns a schema only if it names every field of `T`. A table silently drops
+ * unlisted fields, so leaving one out fails the type check and names it.
+ */
+function completeSchema<T>() {
+  return <const S extends RecordTableSchema<T>>(
+    schema: S & Record<Exclude<keyof T, S['numbers' | 'flags' | 'values'][number]>, 'missing from the schema'>,
+  ): RecordTableSchema<T> => schema;
+}
+
+/** Each field must appear in exactly one group. */
+export const dashboardAlertRecordSchema = completeSchema<DashboardAlertStatsRecord>()({
   numbers: ['timestamp', 'latitude', 'longitude'],
   flags: ['simulated'],
   values: [
@@ -10,9 +20,9 @@ export const dashboardAlertRecordSchema: RecordTableSchema<DashboardAlertStatsRe
     'asName', 'ip', 'sourceValue', 'sourceRange', 'target', 'targets', 'machine', 'machineId',
     'machineAlias', 'origins',
   ],
-};
+});
 
-export const dashboardDecisionRecordSchema: RecordTableSchema<DashboardDecisionStatsRecord> = {
+export const dashboardDecisionRecordSchema = completeSchema<DashboardDecisionStatsRecord>()({
   numbers: ['timestamp', 'stopTimestamp'],
   flags: ['isDuplicate', 'simulated'],
   values: [
@@ -20,4 +30,4 @@ export const dashboardDecisionRecordSchema: RecordTableSchema<DashboardDecisionS
     'city', 'scenario', 'asName', 'target', 'targets', 'type', 'origin', 'machine', 'machineId',
     'machineAlias', 'duration',
   ],
-};
+});
