@@ -193,6 +193,7 @@ export class LapiClient {
   public readonly lookbackPeriod: string;
   private requestToken: string | null = null;
   private loginPromise: Promise<boolean> | null = null;
+  private decisionDeletions = 0;
   private readonly lapiStatus: LapiStatus = {
     isConnected: false,
     lastCheck: null,
@@ -577,8 +578,29 @@ export class LapiClient {
     };
   }
 
+  /**
+   * Changes whenever a decision deletion is sent and again once it is answered.
+   * An alert list requested at one value and used at another may have been read
+   * before the deletion, and would then still show the decision as active.
+   */
+  get decisionDeletionRevision(): number {
+    return this.decisionDeletions;
+  }
+
+  private async trackDecisionDeletion<T>(request: () => Promise<T>): Promise<T> {
+    this.decisionDeletions += 1;
+    try {
+      return await request();
+    } finally {
+      // Also after a failure: LAPI may have deleted it although the answer was lost.
+      this.decisionDeletions += 1;
+    }
+  }
+
   async deleteDecision(decisionId: string | number): Promise<unknown> {
-    const response = await this.fetchLapi(`/v1/decisions/${decisionId}`, { method: 'DELETE' });
+    const response = await this.trackDecisionDeletion(
+      () => this.fetchLapi(`/v1/decisions/${decisionId}`, { method: 'DELETE' }),
+    );
     return response.data;
   }
 
@@ -589,7 +611,9 @@ export class LapiClient {
    */
   async deleteDecisionsByValue(value: string): Promise<number> {
     const params = new URLSearchParams({ value });
-    const response = await this.fetchLapi<unknown>(`/v1/decisions?${params.toString()}`, { method: 'DELETE' });
+    const response = await this.trackDecisionDeletion(
+      () => this.fetchLapi<unknown>(`/v1/decisions?${params.toString()}`, { method: 'DELETE' }),
+    );
     // Only LAPI's count confirms the expiry; without it, such as from a proxy's
     // sign-in page, the decisions may still be active and must stay cached.
     const nbDeleted = typeof response.data === 'object' && response.data !== null && 'nbDeleted' in response.data

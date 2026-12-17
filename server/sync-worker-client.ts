@@ -1,7 +1,7 @@
 import type { StatisticsOutboxRow, StatisticsPendingBound } from './statistics-capture';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseWorker as Worker } from './database-worker';
-import { isWorkerReadyMessage, terminateWorker, type WorkerReadyMessage } from './worker-lifecycle';
+import { isWorkerReadyMessage, terminateWorker, WORKER_IDLE_TIMEOUT_MS, type WorkerReadyMessage } from './worker-lifecycle';
 import type {
   AlertInsertParams,
   CachedAllowlist,
@@ -63,7 +63,7 @@ type SyncWorkerRequest =
   | { type: 'delete-cached-decisions'; ids: Array<string | number> }
   | { type: 'begin-deferred-search-indexes'; dropSecondaryIndexes: boolean; clearSearchIndexes: boolean }
   | { type: 'rebuild-search-indexes'; scope?: SearchIndexRebuildScope }
-  | { type: 'refresh-duplicate-flags'; now: string }
+  | { type: 'refresh-duplicate-flags'; now: string; initialSync?: boolean }
   | { type: 'cleanup-old-data'; cutoff: string; limit?: number }
   | ({ type: 'incremental-vacuum' } & IncrementalVacuumOptions)
   | { type: 'begin-transaction' }
@@ -125,6 +125,11 @@ export class DatabaseSyncWorker {
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private operationQueue: Promise<void> = Promise.resolve();
+  private activeOperations = 0;
+  /** The helper defers search index and change tracking updates until `rebuildSearchIndexes` runs. */
+  private deferredIndexWindowOpen = false;
+  private idleTimeout: NodeJS.Timeout | null = null;
+  private readonly idleTimeoutMs: number;
   private readonly transactionContext = new AsyncLocalStorage<{ worker: Worker; active: boolean }>();
 
   constructor(options: {
@@ -138,6 +143,7 @@ export class DatabaseSyncWorker {
      * cache size rather than with one batch of work.
      */
     maintenanceTimeoutMs?: number;
+    idleTimeoutMs?: number;
   }) {
     this.dbPath = options.dbPath;
     this.walEnabled = options.walEnabled ?? true;
@@ -145,6 +151,7 @@ export class DatabaseSyncWorker {
     this.journalSizeLimitBytes = options.journalSizeLimitBytes ?? 128 * 1024 * 1024;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maintenanceTimeoutMs = options.maintenanceTimeoutMs ?? DEFAULT_MAINTENANCE_TIMEOUT_MS;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? WORKER_IDLE_TIMEOUT_MS;
   }
 
   configureStatistics(enabled: boolean): Promise<void> {
@@ -196,15 +203,26 @@ export class DatabaseSyncWorker {
 
   beginDeferredSearchIndexUpdates(dropSecondaryIndexes = true, clearSearchIndexes = true): Promise<void> {
     // Clearing the search index deletes one entry per cached record.
-    return this.execute(
+    return this.execute<void>(
       { type: 'begin-deferred-search-indexes', dropSecondaryIndexes, clearSearchIndexes },
       clearSearchIndexes ? this.maintenanceTimeoutMs : this.timeoutMs,
-    );
+      // Not before: an operation queued ahead of this one may still close an
+      // earlier window, or fail and replace the helper, which resets the flag.
+      () => { this.deferredIndexWindowOpen = true; },
+    ).catch((error: unknown) => {
+      this.deferredIndexWindowOpen = false;
+      throw error;
+    });
   }
 
   rebuildSearchIndexes(scope?: SearchIndexRebuildScope): Promise<void> {
     // Without a scope every secondary index and the whole search index are rebuilt.
-    return this.execute({ type: 'rebuild-search-indexes', scope }, scope ? this.timeoutMs : this.maintenanceTimeoutMs);
+    return this.execute<void>(
+      { type: 'rebuild-search-indexes', scope },
+      scope ? this.timeoutMs : this.maintenanceTimeoutMs,
+    ).finally(() => {
+      this.deferredIndexWindowOpen = false;
+    });
   }
 
   /**
@@ -213,7 +231,7 @@ export class DatabaseSyncWorker {
    */
   refreshDecisionDuplicateFlags(now: string, options: { initialSync?: boolean } = {}): Promise<void> {
     return this.execute(
-      { type: 'refresh-duplicate-flags', now },
+      { type: 'refresh-duplicate-flags', now, initialSync: options.initialSync === true },
       options.initialSync ? this.maintenanceTimeoutMs : DUPLICATE_REFRESH_TIMEOUT_MS,
     );
   }
@@ -239,6 +257,8 @@ export class DatabaseSyncWorker {
   }
 
   runExclusive<T>(operation: () => T | Promise<T>): Promise<T> {
+    this.activeOperations += 1;
+    this.clearIdleTimeout();
     const result = this.operationQueue.then(() => {
       // Main-thread writes share this queue too. They must wait until a failed
       // worker has closed its SQLite connection and released its write lock.
@@ -249,6 +269,10 @@ export class DatabaseSyncWorker {
       return this.workerShutdown ? this.workerShutdown.then(run) : run();
     });
     this.operationQueue = result.then(() => undefined, () => undefined);
+    void this.operationQueue.then(() => {
+      this.activeOperations -= 1;
+      this.retireWhenIdle();
+    });
     return result;
   }
 
@@ -291,18 +315,49 @@ export class DatabaseSyncWorker {
     });
   }
 
+  private clearIdleTimeout(): void {
+    if (this.idleTimeout) clearTimeout(this.idleTimeout);
+    this.idleTimeout = null;
+  }
+
+  /**
+   * The helper holds no state that its database does not: duplicate tracking
+   * and deletion tombstones are reloaded from committed data, exactly as after
+   * an aborted refresh. Between refreshes it only occupies memory, so it exits
+   * once no operation or transaction has needed it for a while.
+   */
+  private retireWhenIdle(): void {
+    // The deferred-index window lives in the helper's memory until the rebuild
+    // ends it, so the helper must stay for the whole import.
+    if (this.activeOperations > 0 || this.deferredIndexWindowOpen || !this.worker || this.closed) return;
+    this.clearIdleTimeout();
+    const worker = this.worker;
+    this.idleTimeout = setTimeout(() => {
+      this.idleTimeout = null;
+      if (this.activeOperations > 0 || this.deferredIndexWindowOpen || this.worker !== worker) return;
+      this.retireWorker(worker, new Error('idle'), { quiet: true });
+    }, this.idleTimeoutMs);
+    this.idleTimeout.unref();
+  }
+
   close(): void {
     this.closed = true;
+    this.clearIdleTimeout();
     if (this.worker) this.retireWorker(this.worker, new Error('Database sync worker is closed'));
   }
 
-  private execute<T>(request: SyncWorkerRequest, timeoutMs = this.timeoutMs): Promise<T> {
+  /** `onStart` runs when the request leaves the queue, right before it is sent to the helper. */
+  private execute<T>(request: SyncWorkerRequest, timeoutMs = this.timeoutMs, onStart?: () => void): Promise<T> {
     const context = this.transactionContext.getStore();
     if (context) {
       if (!context.active) return Promise.reject(new Error('Database refresh transaction is no longer active'));
+      onStart?.();
       return this.dispatch<T>(request, timeoutMs, context.worker);
     }
-    return this.runExclusive(() => this.dispatch<T>(request, timeoutMs, this.getWorker()));
+    return this.runExclusive(() => {
+      onStart?.();
+      return this.dispatch<T>(request, timeoutMs, this.getWorker());
+    });
   }
 
   private dispatch<T>(request: SyncWorkerRequest, timeoutMs: number, worker: Worker): Promise<T> {
@@ -413,10 +468,11 @@ export class DatabaseSyncWorker {
     }
   }
 
-  private retireWorker(worker: Worker, error: Error): void {
+  private retireWorker(worker: Worker, error: Error, options: { quiet?: boolean } = {}): void {
     if (this.worker !== worker) return;
     this.worker = null;
-    if (!this.closed) console.warn(`Retiring database sync worker: ${error.message}`);
+    this.deferredIndexWindowOpen = false;
+    if (!this.closed && !options.quiet) console.warn(`Retiring database sync worker: ${error.message}`);
     const shutdown = new Promise<void>((resolve) => worker.once('exit', () => resolve()));
     this.workerShutdown = shutdown;
     void shutdown.then(() => {

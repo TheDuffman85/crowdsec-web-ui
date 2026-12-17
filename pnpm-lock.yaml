@@ -210,9 +210,6 @@ importers:
       jose:
         specifier: ^6.3.1
         version: 6.3.1
-      local-reverse-geocoder:
-        specifier: 0.17.0
-        version: 0.17.0
       mmdb-lib:
         specifier: 3.0.5
         version: 3.0.5
@@ -334,6 +331,9 @@ importers:
       jsdom:
         specifier: ^31.0.1
         version: 31.0.1(@noble/hashes@2.5.0)
+      local-reverse-geocoder:
+        specifier: 0.17.0
+        version: 0.17.0
       lucide-react:
         specifier: ^1.89.0
         version: 1.89.0(@types/react@19.3.3)(react@19.3.1)

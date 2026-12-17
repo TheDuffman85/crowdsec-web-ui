@@ -1,4 +1,4 @@
-import mqtt, { type IClientOptions } from 'mqtt';
+import type { IClientOptions } from 'mqtt';
 import type { LookupFunction } from 'node:net';
 
 export interface MqttPublishConfig {
@@ -16,6 +16,8 @@ export interface MqttPublishConfig {
 }
 
 export async function publishMqttNotification(config: MqttPublishConfig, payload: string): Promise<void> {
+  // The MQTT library is only needed once a notification is published.
+  const { default: mqtt } = await import('mqtt');
   const connectOptions = await resolveConnectOptions(config);
   await new Promise<void>((resolve, reject) => {
     const client = mqtt.connect(config.brokerUrl, {

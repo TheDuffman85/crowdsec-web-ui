@@ -1,4 +1,5 @@
 import { initStatisticsCaptureSchema } from './statistics-capture';
+import { SQLITE_BULK_PRAGMAS, SQLITE_MEMORY_PRAGMAS } from './sqlite-memory';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'node:crypto';
@@ -68,6 +69,16 @@ const STATE_SETTING_KEYS = new Set([
 const STATE_SETTING_PREFIXES = ['auth_', 'branding_'];
 const DECISION_DUPLICATE_RANK_VERSION = '2';
 const DEFAULT_JOURNAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+/** SQLite's default: checkpoint the WAL into the database once it holds 1000 pages. */
+export const DEFAULT_WAL_AUTOCHECKPOINT_PAGES = 1000;
+/**
+ * During a fresh bulk import, checkpoint only once the WAL holds 64k pages
+ * (256 MiB with 4 KiB pages). The import commits every 100 rows, and each
+ * default checkpoint copied the same hot pages back into the database again:
+ * that cost about 100 s of a 300k-alert import. The WAL stays bounded and is
+ * checkpointed once before the indexes are rebuilt.
+ */
+export const BULK_WAL_AUTOCHECKPOINT_PAGES = 65_536;
 const INCREMENTAL_VACUUM_META_KEY = 'sqlite_incremental_vacuum_at';
 const SQLITE_RECLAIM_WARNING_MIN_BYTES = 128 * 1024 * 1024;
 const SQLITE_RECLAIM_WARNING_MIN_RATIO = 0.25;
@@ -467,6 +478,7 @@ export class CrowdsecDatabase {
   // because it was cleared or because a write skipped it. When neither
   // happened, ending the deferral needs no rebuild.
   private deferredSearchIndexStale = false;
+  private bulkMemoryProfileActive = false;
   private dashboardChangeTrackingDeferred = false;
   private decisionDuplicateFlagsDirty = true;
   private decisionDuplicateFlagsInitialized = false;
@@ -559,6 +571,12 @@ export class CrowdsecDatabase {
   private readonly deleteDecisionSearchRowStatement: any | null;
   private readonly insertDecisionSearchIndexStatement: any | null;
   private readonly upsertDecisionSearchRowStatement: any | null;
+  // Internal id lookups run for every imported alert and decision.
+  private readonly alertIdByUpstreamStatement: any;
+  private readonly alertInstanceByIdStatement: any;
+  private readonly minimumAlertIdStatement: any;
+  private readonly decisionIdByUpstreamStatement: any;
+  private readonly decisionInstanceByIdStatement: any;
 
   constructor(options: DatabaseOptions = {}) {
     const paths = resolveDatabasePaths(options);
@@ -705,6 +723,11 @@ export class CrowdsecDatabase {
 
     this.countAlertsStatement = this.db.query('SELECT COUNT(*) as count FROM alerts');
     this.countDecisionsStatement = this.db.query('SELECT COUNT(*) as count FROM decisions');
+    this.alertIdByUpstreamStatement = this.db.prepare('SELECT id FROM alerts WHERE instance_id = ? AND upstream_id = ?');
+    this.alertInstanceByIdStatement = this.db.prepare('SELECT instance_id FROM alerts WHERE id = ?');
+    this.minimumAlertIdStatement = this.db.prepare('SELECT MIN(id) AS minimum FROM alerts');
+    this.decisionIdByUpstreamStatement = this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND upstream_id = ?');
+    this.decisionInstanceByIdStatement = this.db.prepare('SELECT instance_id FROM decisions WHERE id = ?');
 
     this.insertDecisionStatement = this.db.query(`
       INSERT INTO decisions (
@@ -1157,6 +1180,7 @@ export class CrowdsecDatabase {
     if (!this.searchIndexUpdatesDeferred) this.deferredSearchIndexStale = false;
     this.searchIndexUpdatesDeferred = true;
     if (dropSecondaryIndexes) {
+      this.enterBulkMemoryProfile();
       onPhase?.('pausing dashboard change tracking');
       const deferDashboardChanges = this.db.transaction(() => {
         this.db.prepare(`
@@ -1192,11 +1216,38 @@ export class CrowdsecDatabase {
     }
   }
 
+  /** Gives sorts a larger cache for a bulk import. Returns false when the profile was already active. */
+  private enterBulkMemoryProfile(): boolean {
+    if (this.bulkMemoryProfileActive) return false;
+    for (const pragma of SQLITE_BULK_PRAGMAS) this.db.exec(`PRAGMA ${pragma}`);
+    this.db.exec(`PRAGMA wal_autocheckpoint = ${BULK_WAL_AUTOCHECKPOINT_PAGES}`);
+    this.bulkMemoryProfileActive = true;
+    return true;
+  }
+
+  private leaveBulkMemoryProfile(): void {
+    if (!this.bulkMemoryProfileActive) return;
+    this.bulkMemoryProfileActive = false;
+    try {
+      for (const pragma of SQLITE_MEMORY_PRAGMAS) this.db.exec(`PRAGMA ${pragma}`);
+      this.db.exec(`PRAGMA wal_autocheckpoint = ${DEFAULT_WAL_AUTOCHECKPOINT_PAGES}`);
+      this.db.exec('PRAGMA shrink_memory');
+    } catch {
+      // The connection may already be closed; a new one starts with the steady profile.
+    }
+  }
+
   rebuildSearchIndexes(scope?: SearchIndexRebuildScope, onPhase?: MaintenancePhaseListener): void {
     try {
       if (scope) {
         this.rebuildScopedSearchIndexes(scope);
       } else {
+        // Start the rebuild from an empty WAL: reading the tables through a
+        // large WAL and appending the new indexes to it made the rebuild slower.
+        if (this.bulkMemoryProfileActive) {
+          onPhase?.('checkpointing the write-ahead log');
+          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        }
         // One statement per index, so a slow rebuild can name the index it is on.
         for (const statement of CREATE_SYNC_SECONDARY_INDEX_STATEMENTS) {
           onPhase?.(`secondary index ${statement.name}`);
@@ -1215,6 +1266,7 @@ export class CrowdsecDatabase {
     } finally {
       this.searchIndexUpdatesDeferred = false;
       this.deferredSearchIndexStale = false;
+      this.leaveBulkMemoryProfile();
       if (this.dashboardChangeTrackingDeferred) {
         const publishDashboardChanges = this.db.transaction(() => {
           this.db.prepare(`
@@ -1576,26 +1628,26 @@ export class CrowdsecDatabase {
   }
 
   private resolveAlertInternalId(instanceId: string, upstreamId: string | number): number {
-    const existing = this.db.prepare('SELECT id FROM alerts WHERE instance_id = ? AND upstream_id = ?')
+    const existing = this.alertIdByUpstreamStatement
       .get(instanceId, String(upstreamId)) as { id: number } | undefined;
     if (existing) return Number(existing.id);
     const numeric = Number(upstreamId);
     const primaryId = this.getMeta('multi_instance_primary_id')?.value || 'default';
     const numericOwner = Number.isSafeInteger(numeric) && numeric > 0
-      ? this.db.prepare('SELECT instance_id FROM alerts WHERE id = ?').get(numeric) as { instance_id: string } | undefined
+      ? this.alertInstanceByIdStatement.get(numeric) as { instance_id: string } | undefined
       : undefined;
     if (instanceId === primaryId && Number.isSafeInteger(numeric) && numeric > 0 && !numericOwner) return numeric;
-    const row = this.db.prepare('SELECT MIN(id) AS minimum FROM alerts').get() as { minimum: number | null };
+    const row = this.minimumAlertIdStatement.get() as { minimum: number | null };
     return row.minimum === null || row.minimum >= 0 ? -1 : row.minimum - 1;
   }
 
   private resolveDecisionInternalId(instanceId: string, upstreamId: string | number): string {
-    const existing = this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND upstream_id = ?')
+    const existing = this.decisionIdByUpstreamStatement
       .get(instanceId, String(upstreamId)) as { id: string } | undefined;
     if (existing) return String(existing.id);
     const rawId = String(upstreamId);
     const primaryId = this.getMeta('multi_instance_primary_id')?.value || 'default';
-    const owner = this.db.prepare('SELECT instance_id FROM decisions WHERE id = ?').get(rawId) as { instance_id: string } | undefined;
+    const owner = this.decisionInstanceByIdStatement.get(rawId) as { instance_id: string } | undefined;
     return instanceId === primaryId && !owner ? rawId : `${instanceId}\u001f${rawId}`;
   }
 
@@ -2183,7 +2235,23 @@ export class CrowdsecDatabase {
     }
   }
 
-  refreshDecisionDuplicateFlags(now: string, force = false, onPhase?: MaintenancePhaseListener): number {
+  refreshDecisionDuplicateFlags(
+    now: string,
+    force = false,
+    onPhase?: MaintenancePhaseListener,
+    options: { initialSync?: boolean } = {},
+  ): number {
+    // The pass after a cache load can rank every decision. Inside a bulk import
+    // window the larger cache is already active and its owner restores it.
+    const ownsBulkProfile = options.initialSync === true && this.enterBulkMemoryProfile();
+    try {
+      return this.refreshDecisionDuplicateFlagsNow(now, force, onPhase);
+    } finally {
+      if (ownsBulkProfile) this.leaveBulkMemoryProfile();
+    }
+  }
+
+  private refreshDecisionDuplicateFlagsNow(now: string, force: boolean, onPhase?: MaintenancePhaseListener): number {
     // Fresh bulk imports drop every secondary index. Build only the narrow
     // ranking index immediately before this pass instead of maintaining it
     // across every imported row.
@@ -2261,7 +2329,7 @@ export class CrowdsecDatabase {
       return 0;
     }
     if (uniqueKeys.size === 0 && this.decisionDuplicateFlagsDirty) {
-      return this.refreshDecisionDuplicateFlags(now, true, onPhase);
+      return this.refreshDecisionDuplicateFlagsNow(now, true, onPhase);
     }
 
     onPhase?.(`flagging duplicates for ${uniqueKeys.size} changed values`);
@@ -3326,10 +3394,8 @@ function configureDatabase(database: Database, walEnabled: boolean, journalSizeL
   }
   database.exec('PRAGMA foreign_keys = ON');
   database.exec('PRAGMA synchronous = NORMAL');
-  database.exec('PRAGMA cache_size = -32000');
-  database.exec('PRAGMA temp_store = MEMORY');
+  for (const pragma of SQLITE_MEMORY_PRAGMAS) database.exec(`PRAGMA ${pragma}`);
   database.exec('PRAGMA busy_timeout = 5000');
-  database.exec('PRAGMA mmap_size = 268435456');
   registerDatabaseFunctions(database);
   return database;
 }
