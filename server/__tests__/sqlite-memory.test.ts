@@ -3,7 +3,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { CrowdsecDatabase } from '../database';
-import { resolveTempStore, SQLITE_CACHE_KIB, sqliteMemoryPragmas } from '../sqlite-memory';
+import {
+  resolveTempStore,
+  SQLITE_BULK_CACHE_KIB,
+  SQLITE_CACHE_KIB,
+  sqliteBulkPragmas,
+  sqliteMemoryPragmas,
+  sqliteSteadyPragmas,
+} from '../sqlite-memory';
 
 const directories: string[] = [];
 
@@ -30,4 +37,64 @@ test('temporary tables stay in memory when no temporary directory is writable', 
   expect(resolveTempStore({ TMPDIR: '/ro' }, (directory) => directory === '/tmp' || process.platform === 'win32')).toBe('FILE');
   expect(sqliteMemoryPragmas('MEMORY')).toContain('temp_store = MEMORY');
   expect(sqliteMemoryPragmas('FILE')).toContain('temp_store = FILE');
+});
+
+test('the bulk profile only enlarges the sort cache and keeps the temp store', () => {
+  expect(SQLITE_BULK_CACHE_KIB).toBeGreaterThan(SQLITE_CACHE_KIB);
+  expect(sqliteBulkPragmas('FILE')).toEqual([`cache_size = -${SQLITE_BULK_CACHE_KIB}`, 'temp_store = FILE', 'mmap_size = 0']);
+  expect(sqliteBulkPragmas('MEMORY')).toContain('temp_store = MEMORY');
+  expect(sqliteSteadyPragmas('FILE')).toEqual(sqliteMemoryPragmas('FILE'));
+  expect(sqliteSteadyPragmas('MEMORY')).toContain(`cache_size = -${SQLITE_CACHE_KIB}`);
+});
+
+function openDatabase() {
+  const directory = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sqlite-bulk-'));
+  directories.push(directory);
+  const database = new CrowdsecDatabase({ cachePath: path.join(directory, 'cache.db') });
+  const cacheSize = () => Object.values(database.db.prepare('PRAGMA cache_size').get() as Record<string, number>)[0];
+  return { database, cacheSize };
+}
+
+test('a bulk import window enlarges the cache until the indexes are rebuilt', () => {
+  const { database, cacheSize } = openDatabase();
+  try {
+    expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+    database.beginDeferredSearchIndexUpdates(true);
+    expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
+    database.refreshDecisionDuplicateFlags(new Date().toISOString(), false, undefined, { initialSync: true });
+    expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
+    database.rebuildSearchIndexes();
+    expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+  } finally {
+    database.close();
+  }
+});
+
+test('the steady cache is restored when the rebuild throws', () => {
+  const { database, cacheSize } = openDatabase();
+  try {
+    database.beginDeferredSearchIndexUpdates(true);
+    expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
+    expect(() => database.rebuildSearchIndexes({} as never)).toThrow();
+    expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+  } finally {
+    database.close();
+  }
+});
+
+test('an initial duplicate refresh outside a window uses the bulk cache only while it runs', () => {
+  const { database, cacheSize } = openDatabase();
+  try {
+    const original = (database as unknown as { refreshDecisionDuplicateFlagsNow: (...args: unknown[]) => number }).refreshDecisionDuplicateFlagsNow;
+    let duringRefresh = 0;
+    (database as unknown as Record<string, unknown>).refreshDecisionDuplicateFlagsNow = function (this: unknown, ...args: unknown[]) {
+      duringRefresh = cacheSize();
+      return original.apply(this, args);
+    };
+    database.refreshDecisionDuplicateFlags(new Date().toISOString(), false, undefined, { initialSync: true });
+    expect(duringRefresh).toBe(-SQLITE_BULK_CACHE_KIB);
+    expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+  } finally {
+    database.close();
+  }
 });

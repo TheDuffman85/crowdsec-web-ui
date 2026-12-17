@@ -13,6 +13,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 export const SQLITE_CACHE_KIB = 8 * 1024;
+/**
+ * Larger cache for the bulk import window. SQLite caps the memory of a sort by
+ * the page cache size, so index builds and the duplicate ranking spill to
+ * temporary files with the steady profile. The sync worker exits when idle, so
+ * the extra memory goes back to the operating system after the import.
+ */
+export const SQLITE_BULK_CACHE_KIB = 64 * 1024;
 export const SQLITE_MMAP_BYTES = 0;
 
 /** Directories SQLite tries, in order, for temporary files on this platform. */
@@ -42,6 +49,16 @@ export function resolveTempStore(
 
 export function sqliteMemoryPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempStore()): string[] {
   return [`cache_size = -${SQLITE_CACHE_KIB}`, `temp_store = ${tempStore}`, `mmap_size = ${SQLITE_MMAP_BYTES}`];
+}
+
+/** Pragmas for a bulk import: the steady profile with a larger sort cache. */
+export function sqliteBulkPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempStore()): string[] {
+  return [`cache_size = -${SQLITE_BULK_CACHE_KIB}`, `temp_store = ${tempStore}`, `mmap_size = ${SQLITE_MMAP_BYTES}`];
+}
+
+/** Pragmas that end a bulk import window; same as the profile every connection starts with. */
+export function sqliteSteadyPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempStore()): string[] {
+  return sqliteMemoryPragmas(tempStore);
 }
 
 export const SQLITE_MEMORY_PRAGMAS = sqliteMemoryPragmas();

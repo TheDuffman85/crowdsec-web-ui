@@ -1,5 +1,5 @@
 import { initStatisticsCaptureSchema } from './statistics-capture';
-import { SQLITE_MEMORY_PRAGMAS } from './sqlite-memory';
+import { SQLITE_MEMORY_PRAGMAS, sqliteBulkPragmas } from './sqlite-memory';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'node:crypto';
@@ -468,6 +468,7 @@ export class CrowdsecDatabase {
   // because it was cleared or because a write skipped it. When neither
   // happened, ending the deferral needs no rebuild.
   private deferredSearchIndexStale = false;
+  private bulkMemoryProfileActive = false;
   private dashboardChangeTrackingDeferred = false;
   private decisionDuplicateFlagsDirty = true;
   private decisionDuplicateFlagsInitialized = false;
@@ -1158,6 +1159,7 @@ export class CrowdsecDatabase {
     if (!this.searchIndexUpdatesDeferred) this.deferredSearchIndexStale = false;
     this.searchIndexUpdatesDeferred = true;
     if (dropSecondaryIndexes) {
+      this.enterBulkMemoryProfile();
       onPhase?.('pausing dashboard change tracking');
       const deferDashboardChanges = this.db.transaction(() => {
         this.db.prepare(`
@@ -1193,6 +1195,25 @@ export class CrowdsecDatabase {
     }
   }
 
+  /** Gives sorts a larger cache for a bulk import. Returns false when the profile was already active. */
+  private enterBulkMemoryProfile(): boolean {
+    if (this.bulkMemoryProfileActive) return false;
+    for (const pragma of sqliteBulkPragmas()) this.db.exec(`PRAGMA ${pragma}`);
+    this.bulkMemoryProfileActive = true;
+    return true;
+  }
+
+  private leaveBulkMemoryProfile(): void {
+    if (!this.bulkMemoryProfileActive) return;
+    this.bulkMemoryProfileActive = false;
+    try {
+      for (const pragma of SQLITE_MEMORY_PRAGMAS) this.db.exec(`PRAGMA ${pragma}`);
+      this.db.exec('PRAGMA shrink_memory');
+    } catch {
+      // The connection may already be closed; a new one starts with the steady profile.
+    }
+  }
+
   rebuildSearchIndexes(scope?: SearchIndexRebuildScope, onPhase?: MaintenancePhaseListener): void {
     try {
       if (scope) {
@@ -1216,6 +1237,7 @@ export class CrowdsecDatabase {
     } finally {
       this.searchIndexUpdatesDeferred = false;
       this.deferredSearchIndexStale = false;
+      this.leaveBulkMemoryProfile();
       if (this.dashboardChangeTrackingDeferred) {
         const publishDashboardChanges = this.db.transaction(() => {
           this.db.prepare(`
@@ -2184,7 +2206,23 @@ export class CrowdsecDatabase {
     }
   }
 
-  refreshDecisionDuplicateFlags(now: string, force = false, onPhase?: MaintenancePhaseListener): number {
+  refreshDecisionDuplicateFlags(
+    now: string,
+    force = false,
+    onPhase?: MaintenancePhaseListener,
+    options: { initialSync?: boolean } = {},
+  ): number {
+    // The pass after a cache load can rank every decision. Inside a bulk import
+    // window the larger cache is already active and its owner restores it.
+    const ownsBulkProfile = options.initialSync === true && this.enterBulkMemoryProfile();
+    try {
+      return this.refreshDecisionDuplicateFlagsNow(now, force, onPhase);
+    } finally {
+      if (ownsBulkProfile) this.leaveBulkMemoryProfile();
+    }
+  }
+
+  private refreshDecisionDuplicateFlagsNow(now: string, force: boolean, onPhase?: MaintenancePhaseListener): number {
     // Fresh bulk imports drop every secondary index. Build only the narrow
     // ranking index immediately before this pass instead of maintaining it
     // across every imported row.
@@ -2262,7 +2300,7 @@ export class CrowdsecDatabase {
       return 0;
     }
     if (uniqueKeys.size === 0 && this.decisionDuplicateFlagsDirty) {
-      return this.refreshDecisionDuplicateFlags(now, true, onPhase);
+      return this.refreshDecisionDuplicateFlagsNow(now, true, onPhase);
     }
 
     onPhase?.(`flagging duplicates for ${uniqueKeys.size} changed values`);

@@ -136,7 +136,9 @@ function execute(request: WorkerRequest['request'], reportPhase: MaintenancePhas
     return undefined;
   }
   if (request.type === 'refresh-duplicate-flags') {
-    return database.refreshDecisionDuplicateFlags(String(request.now), false, reportPhase);
+    return database.refreshDecisionDuplicateFlags(String(request.now), false, reportPhase, {
+      initialSync: request.initialSync === true,
+    });
   }
   if (request.type === 'cleanup-old-data') {
     const cutoff = String(request.cutoff);

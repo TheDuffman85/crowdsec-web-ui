@@ -63,7 +63,7 @@ type SyncWorkerRequest =
   | { type: 'delete-cached-decisions'; ids: Array<string | number> }
   | { type: 'begin-deferred-search-indexes'; dropSecondaryIndexes: boolean; clearSearchIndexes: boolean }
   | { type: 'rebuild-search-indexes'; scope?: SearchIndexRebuildScope }
-  | { type: 'refresh-duplicate-flags'; now: string }
+  | { type: 'refresh-duplicate-flags'; now: string; initialSync?: boolean }
   | { type: 'cleanup-old-data'; cutoff: string; limit?: number }
   | ({ type: 'incremental-vacuum' } & IncrementalVacuumOptions)
   | { type: 'begin-transaction' }
@@ -229,7 +229,7 @@ export class DatabaseSyncWorker {
    */
   refreshDecisionDuplicateFlags(now: string, options: { initialSync?: boolean } = {}): Promise<void> {
     return this.execute(
-      { type: 'refresh-duplicate-flags', now },
+      { type: 'refresh-duplicate-flags', now, initialSync: options.initialSync === true },
       options.initialSync ? this.maintenanceTimeoutMs : DUPLICATE_REFRESH_TIMEOUT_MS,
     );
   }
