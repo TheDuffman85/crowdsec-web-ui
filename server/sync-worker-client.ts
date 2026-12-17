@@ -202,11 +202,13 @@ export class DatabaseSyncWorker {
   }
 
   beginDeferredSearchIndexUpdates(dropSecondaryIndexes = true, clearSearchIndexes = true): Promise<void> {
-    this.deferredIndexWindowOpen = true;
     // Clearing the search index deletes one entry per cached record.
     return this.execute<void>(
       { type: 'begin-deferred-search-indexes', dropSecondaryIndexes, clearSearchIndexes },
       clearSearchIndexes ? this.maintenanceTimeoutMs : this.timeoutMs,
+      // Not before: an operation queued ahead of this one may still close an
+      // earlier window, or fail and replace the helper, which resets the flag.
+      () => { this.deferredIndexWindowOpen = true; },
     ).catch((error: unknown) => {
       this.deferredIndexWindowOpen = false;
       throw error;
@@ -344,13 +346,18 @@ export class DatabaseSyncWorker {
     if (this.worker) this.retireWorker(this.worker, new Error('Database sync worker is closed'));
   }
 
-  private execute<T>(request: SyncWorkerRequest, timeoutMs = this.timeoutMs): Promise<T> {
+  /** `onStart` runs when the request leaves the queue, right before it is sent to the helper. */
+  private execute<T>(request: SyncWorkerRequest, timeoutMs = this.timeoutMs, onStart?: () => void): Promise<T> {
     const context = this.transactionContext.getStore();
     if (context) {
       if (!context.active) return Promise.reject(new Error('Database refresh transaction is no longer active'));
+      onStart?.();
       return this.dispatch<T>(request, timeoutMs, context.worker);
     }
-    return this.runExclusive(() => this.dispatch<T>(request, timeoutMs, this.getWorker()));
+    return this.runExclusive(() => {
+      onStart?.();
+      return this.dispatch<T>(request, timeoutMs, this.getWorker());
+    });
   }
 
   private dispatch<T>(request: SyncWorkerRequest, timeoutMs: number, worker: Worker): Promise<T> {

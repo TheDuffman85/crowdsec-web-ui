@@ -644,15 +644,24 @@ async function pruneCachedEntriesForCurrentAlertFilters(instanceId = primaryInst
   return pruned;
 }
 
+interface FetchedAlerts {
+  alerts: AlertRecord[];
+  /**
+   * When LAPI's answer arrived. LAPI sends a decision's remaining time, so its
+   * expiry counts from here, however much later the alerts are written.
+   */
+  observedAt: string;
+}
+
 async function fetchAlertsForSync(
   startMs: number,
   endMs: number,
   options: { requireComplete?: boolean; hasActiveDecision?: boolean } = {},
   runtime = getInstanceSyncRuntime(primaryInstance.id),
-): Promise<AlertRecord[]> {
+): Promise<FetchedAlerts> {
   const configuredQueries = getAlertSyncQueries();
   if (configuredQueries.length === 0 && config.alertFilterMode === 'new' && hasExplicitNewAlertIncludes()) {
-    return [];
+    return { alerts: [], observedAt: new Date().toISOString() };
   }
 
   const queries = configuredQueries.length === 0 ? [{ includeCapi: false }] : configuredQueries;
@@ -683,9 +692,11 @@ async function fetchAlertsForSync(
     }
   }
 
-  return Array.from(merged.values())
+  const observedAt = new Date().toISOString();
+  const alerts = Array.from(merged.values())
     .filter((alert) => shouldIncludeAlertByOrigin(alert))
     .filter((alert) => !shouldExcludeAlertByOrigin(alert));
+  return { alerts, observedAt };
 }
 
 function buildAlertMutation(
@@ -693,7 +704,7 @@ function buildAlertMutation(
   reconcileDecisions = true,
   decisionIdsToPersist: Set<string> | null = null,
   updateAlertRawDataOnly = false,
-  observedAt = new Date().toISOString(),
+  observedAt: string,
   instanceId = primaryInstance.id,
 ): SyncAlertMutation | null {
   if (!alert || !alert.id) return null;
@@ -813,7 +824,7 @@ function* createSyncWriteBatches(
   decisionIdsToPersistByAlertId: Map<string, Set<string>> | null = null,
   rawDataOnlyAlertIds: Set<string> | null = null,
   skipDecisionReconciliationAlertIds: Set<string> | null = null,
-  observedAt = new Date().toISOString(),
+  observedAt: string,
   instanceId = primaryInstance.id,
   freshBulkImport = false,
 ): Generator<SyncAlertMutation[]> {
@@ -886,14 +897,14 @@ function resolveDecisionStopAt(decision: AlertDecision, createdAt: string, obser
 }
 
 async function reconcileSyncedAlertWindow(
-  alerts: AlertRecord[],
+  { alerts, observedAt }: FetchedAlerts,
   start: string,
   end: string,
   runtime = getInstanceSyncRuntime(primaryInstance.id),
   freshBulkImport = false,
 ): Promise<{ alerts: number; decisions: number; changed: boolean }> {
   const keepIds = alerts.map((alert) => alert.id);
-  let changed = await persistChangedAlerts(alerts, runtime.instanceId, freshBulkImport);
+  let changed = await persistChangedAlerts({ alerts, observedAt }, runtime.instanceId, freshBulkImport);
   if (freshBulkImport) {
     return { alerts: 0, decisions: 0, changed };
   }
@@ -905,10 +916,12 @@ async function reconcileSyncedAlertWindow(
 }
 
 async function persistChangedAlerts(
-  alerts: AlertRecord[],
+  fetched: FetchedAlerts,
   instanceId = primaryInstance.id,
   freshBulkImport = false,
 ): Promise<boolean> {
+  const { observedAt } = fetched;
+  let { alerts } = fetched;
   // Enrichment happens before the metadata fingerprint is taken, so a stored
   // alert compares unchanged until its copied enrichment would change.
   alerts = await enrichAlertSourcesFromCache(alerts, (sql, params) => queryWorker.all<SourceEnrichmentRow>(sql, params, {
@@ -920,7 +933,7 @@ async function persistChangedAlerts(
   alerts = await enrichAlertRecordLocations(alerts);
   if (freshBulkImport) {
     let changed = false;
-    for (const mutations of createSyncWriteBatches(alerts, null, null, null, new Date().toISOString(), instanceId, true)) {
+    for (const mutations of createSyncWriteBatches(alerts, null, null, null, observedAt, instanceId, true)) {
       const result = await syncWorker.persistAlerts(mutations);
       changed = result.changed || changed;
     }
@@ -933,7 +946,6 @@ async function persistChangedAlerts(
   const skipDecisionReconciliationAlertIds = new Set<string>();
   const removedDecisionIds = new Set<string>();
   const affectedDecisionIds = new Set<string>();
-  const observedAt = new Date().toISOString();
   const deltas = await getAlertSyncDeltas(alerts, observedAt, instanceId);
   let decisionMutationCount = 0;
   for (let alertIndex = 0; alertIndex < alerts.length; alertIndex += 1) {
@@ -1193,9 +1205,16 @@ function splitWindow(startMs: number, endMs: number): [number, number, number] {
   return [startMs, midpoint, endMs];
 }
 
+interface PrefetchedAlertWindow {
+  startMs: number;
+  result: Promise<FetchedAlerts>;
+  /** The client's `decisionDeletionRevision` when the window was requested. */
+  deletionRevision: number;
+}
+
 interface AlertWindowFetchOptions {
   /** This window's alerts, already requested while the previous window was written. */
-  prefetched?: Promise<AlertRecord[]>;
+  prefetched?: PrefetchedAlertWindow;
   /** Runs once this window's alerts arrived, before they are written. */
   afterFetch?: () => void;
 }
@@ -1205,10 +1224,30 @@ function prefetchAlertWindow(
   startMs: number,
   endMs: number,
   runtime: InstanceSyncRuntime,
-): Promise<AlertRecord[]> {
-  const alerts = fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime);
-  alerts.catch(() => undefined);
-  return alerts;
+): PrefetchedAlertWindow {
+  const deletionRevision = runtime.client.decisionDeletionRevision;
+  const result = fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime);
+  result.catch(() => undefined);
+  return { startMs, result, deletionRevision };
+}
+
+/**
+ * A window's alerts, from its prefetch when there is one. A prefetch that a
+ * decision deletion overlapped is dropped and requested again: it may have been
+ * read before the deletion, and writing it would bring the decision back.
+ */
+async function resolveAlertWindow(
+  startMs: number,
+  endMs: number,
+  runtime: InstanceSyncRuntime,
+  prefetched?: PrefetchedAlertWindow,
+): Promise<FetchedAlerts> {
+  if (prefetched) {
+    // Waited for even when already outdated, so LAPI still serves one request at a time.
+    const fetched = await prefetched.result;
+    if (prefetched.deletionRevision === runtime.client.decisionDeletionRevision) return fetched;
+  }
+  return fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime);
 }
 
 async function syncAlertWindow(
@@ -1226,14 +1265,13 @@ async function syncAlertWindow(
     // LAPI accepts relative, whole-second boundaries. Pad both sides by the
     // request timeout so transport delay and duration rounding can only make
     // the response a superset, then constrain it to the exact SQLite window.
-    const fetchedAlerts = await (fetchOptions.prefetched
-      ?? fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime));
+    const fetched = await resolveAlertWindow(startMs, endMs, runtime, fetchOptions.prefetched);
     fetchOptions.afterFetch?.();
-    const alerts = fetchedAlerts.filter((alert) => isAlertInsideWindow(alert, startMs, endMs));
+    const alerts = fetched.alerts.filter((alert) => isAlertInsideWindow(alert, startMs, endMs));
     const decisionCount = countAlertDecisions(alerts);
     onFetched?.(windowLabel, alerts.length, decisionCount);
     const pruned = await reconcileSyncedAlertWindow(
-      alerts,
+      { alerts, observedAt: fetched.observedAt },
       new Date(startMs).toISOString(),
       new Date(endMs).toISOString(),
       runtime,
@@ -1288,18 +1326,22 @@ async function syncActiveDecisionsBeforeLookback(
 ): Promise<WindowSyncSummary> {
   const label = 'Active decisions older than the lookback';
   try {
-    const fetchedAlerts = await fetchAlertsForSync(
+    const fetched = await fetchAlertsForSync(
       lookbackStartMs,
       lookbackStartMs,
       { requireComplete: true, hasActiveDecision: true },
       runtime,
     );
-    const alerts = fetchedAlerts.filter((alert) => {
+    const alerts = fetched.alerts.filter((alert) => {
       const historyAt = Date.parse(resolveAlertHistoryAt(alert));
       return Number.isFinite(historyAt) && historyAt < lookbackStartMs;
     });
     const decisionCount = countAlertDecisions(alerts);
-    let changed = await persistChangedAlerts(alerts, runtime.instanceId, freshBulkImport);
+    let changed = await persistChangedAlerts(
+      { alerts, observedAt: fetched.observedAt },
+      runtime.instanceId,
+      freshBulkImport,
+    );
     let prunedAlerts = 0;
     let prunedDecisions = 0;
     if (!freshBulkImport) {
@@ -1667,16 +1709,16 @@ async function syncHistory(
   // LAPI answers while the current one is written. LAPI still serves one
   // request at a time, and a window only counts as synced once it is written.
   // Assigned in the fetch callback below, so declare it without narrowing to null.
-  let prefetched = null as { startMs: number; alerts: Promise<AlertRecord[]> } | null;
+  let prefetched = null as PrefetchedAlertWindow | null;
   while (currentStart < now) {
     const currentEnd = Math.min(currentStart + chunkSizeMs, now);
     const windowStart = currentStart;
-    const currentAlerts = prefetched?.startMs === windowStart ? prefetched.alerts : undefined;
+    const currentPrefetch = prefetched?.startMs === windowStart ? prefetched : undefined;
     prefetched = null;
     const prefetchNext = () => {
       if (currentEnd >= now) return;
       const nextEnd = Math.min(currentEnd + chunkSizeMs, now);
-      prefetched = { startMs: currentEnd, alerts: prefetchAlertWindow(currentEnd, nextEnd, runtime) };
+      prefetched = prefetchAlertWindow(currentEnd, nextEnd, runtime);
     };
     const progress = Math.round(((currentEnd - lookbackStart) / totalDuration) * 100);
     const windowLabel = formatSyncWindow(currentStart, currentEnd, now);
@@ -1702,7 +1744,7 @@ async function syncHistory(
           decisions,
         }),
       });
-    }, runtime, freshBulkImport, { prefetched: currentAlerts, afterFetch: prefetchNext });
+    }, runtime, freshBulkImport, { prefetched: currentPrefetch, afterFetch: prefetchNext });
     totalAlerts += result.alerts;
     totalDecisions += result.decisions;
     successfulWindows += result.successfulWindows;

@@ -81,6 +81,31 @@ describe('DatabaseSyncWorker', () => {
     database.close();
   }, 15_000);
 
+  test('keeps the helper for deferred index updates queued behind a failing operation', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    const database = new CrowdsecDatabase({ cachePath: dbPath });
+    const worker = new DatabaseSyncWorker({ dbPath, idleTimeoutMs: 50 });
+    workers.push(worker);
+    const helper = () => (worker as unknown as { worker: unknown }).worker;
+
+    // The failed transaction replaces the helper while the next operation is already queued.
+    const failing = worker.runTransaction(async () => { throw new Error('abort refresh'); });
+    const deferred = worker.beginDeferredSearchIndexUpdates();
+    await expect(failing).rejects.toThrow('abort refresh');
+    await deferred;
+    const started = helper();
+    expect(started).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(helper()).toBe(started);
+
+    await worker.rebuildSearchIndexes();
+    await expect.poll(helper, { timeout: 5_000 }).toBeNull();
+    worker.close();
+    database.close();
+  }, 15_000);
+
   test('keeps the helper while a transaction is open', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
     tempDirs.push(dir);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import path from 'path';
 import type { AlertRecord } from '../../../shared/contracts';
+import type { AppController } from '../../app';
 import { CrowdsecDatabase } from '../../database';
 import { parseGoDuration } from '../../utils/duration';
 import { createController, destroyTempDir, sampleAlert, tempDir } from './harness';
@@ -8,6 +9,8 @@ import { createController, destroyTempDir, sampleAlert, tempDir } from './harnes
 const HOUR_MS = 60 * 60 * 1_000;
 const CHUNK_HOURS = 6;
 const WINDOWS = 4;
+// Every window is requested unscoped, by IP and by range.
+const SCOPES = 3;
 
 // One alert in the middle of each 6 h window of a 24 h lookback, oldest first.
 function windowAlerts(now: number): AlertRecord[] {
@@ -63,9 +66,9 @@ describe('historical sync prefetch', () => {
 
   async function sync(
     database: CrowdsecDatabase,
-    resolver: (request: WindowRequest, url: string) => Response | Promise<Response> | undefined,
+    resolver: (request: WindowRequest, controller: AppController) => Response | Promise<Response> | undefined,
   ) {
-    const created = createController({
+    const created: ReturnType<typeof createController> = createController({
       database,
       env: {
         CROWDSEC_LOOKBACK_PERIOD: '24h',
@@ -74,7 +77,7 @@ describe('historical sync prefetch', () => {
       },
       fetchResolver: (url) => {
         const request = windowRequest(url);
-        return request ? resolver(request, url) : undefined;
+        return request ? resolver(request, created.controller) : undefined;
       },
     });
     cleanups.unshift(() => created.controller.stopBackgroundTasks());
@@ -132,5 +135,61 @@ describe('historical sync prefetch', () => {
       .map((row) => (JSON.parse(row.raw_data) as AlertRecord).uuid)
       .sort();
     expect(stored).toEqual(['alert-1', 'alert-2', 'alert-4']);
+  });
+
+  test.each([
+    ['by its ID', () => new Request('http://localhost/crowdsec/api/decisions/103', { method: 'DELETE' })],
+    ['in bulk', () => new Request('http://localhost/crowdsec/api/decisions/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ['103'] }),
+    })],
+  ])('requests a prefetched window again when a decision was deleted %s meanwhile', async (_label, deleteRequest) => {
+    const database = openDatabase();
+    const alerts = windowAlerts(Date.now());
+    const requests = [0, 0, 0, 0];
+    const controller = await sync(database, async (request, app) => {
+      const index = windowIndex(request);
+      requests[index] += 1;
+      // What LAPI read before the deletion, answered only after it.
+      const response = Response.json(alertsInRange(alerts, request));
+      if (index === 2 && requests[index] === SCOPES) {
+        expect((await app.fetch(deleteRequest())).status).toBe(200);
+        alerts[2].decisions = [];
+      }
+      return response;
+    });
+
+    expect(controller.getSyncStatus().state).toBe('complete');
+    expect(requests).toEqual([SCOPES, SCOPES, 2 * SCOPES, SCOPES]);
+    expect(database.countAlerts()).toBe(WINDOWS);
+    expect(database.getDecisionById('102')).not.toBeNull();
+    expect(database.getDecisionById('103')).toBeNull();
+  });
+
+  test('counts the remaining time of a decision from the response, not from the write', async () => {
+    const database = openDatabase();
+    const start = Date.now();
+    const alerts = windowAlerts(start).map((alert) => ({
+      ...alert,
+      decisions: alert.decisions?.map(({ stop_at: _stopAt, ...decision }) => ({ ...decision, duration: '48h' })),
+    }));
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
+    cleanups.push(() => vi.useRealTimers());
+    const answeredAt: number[] = [];
+    const controller = await sync(database, (request) => {
+      const index = windowIndex(request);
+      answeredAt[index] = Date.now();
+      const response = Response.json(alertsInRange(alerts, request));
+      // Writing the window before this one takes a minute once this one has arrived.
+      if (index > 0) setTimeout(() => vi.setSystemTime(answeredAt[index] + 60_000), 50);
+      return response;
+    });
+
+    expect(controller.getSyncStatus().state).toBe('complete');
+    for (let index = 0; index < WINDOWS; index += 1) {
+      const stored = database.db.prepare('SELECT stop_at FROM decisions WHERE id = ?').get(String(101 + index)) as { stop_at: string };
+      expect(Date.parse(stored.stop_at) - answeredAt[index]).toBe(48 * HOUR_MS);
+    }
   });
 });
