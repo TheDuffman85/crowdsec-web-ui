@@ -117,6 +117,22 @@ instances:
     })).toThrow(/prometheus has been renamed to instances\[0\]\.metrics/i);
   });
 
+  test('reserves the instance id "all" only when several instances are configured', () => {
+    const entry = (id: string) => `
+  - id: ${id}
+    name: Instance ${id}
+    lapi:
+      url: https://${id}.example:8080
+      auth: { type: none }`;
+    const load = (...ids: string[]) => createRuntimeConfig({
+      CROWDSEC_INSTANCES_CONFIG_FILE: createTempConfig(`instances:${ids.map(entry).join('')}\n`),
+    }).instances.map((instance) => instance.id);
+
+    expect(() => load('first', 'all')).toThrow(/instances\[1\]\.id "all" is reserved/);
+    expect(() => load('all', 'second')).toThrow(/instances\[0\]\.id "all" is reserved/);
+    expect(load('all')).toEqual(['all']);
+  });
+
   test('multi-instance YAML accepts direct secrets and rejects duplicate names and legacy connection variables', () => {
     const directSecretFile = createTempConfig(`
 instances:

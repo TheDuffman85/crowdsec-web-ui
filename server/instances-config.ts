@@ -338,6 +338,11 @@ export function parseInstancesConfig(parsed: unknown, env: NodeJS.ProcessEnv): C
     const input = record(raw, label);
     const id = endpointId(input.id === undefined ? String(instanceIndex) : input.id, `${label}.id`);
     const name = input.name === undefined ? `Instance ${instanceIndex}` : string(input.name, `${label}.name`);
+    // "all" selects every instance in URLs, the API, and stored filters. It is harmless on its own,
+    // so existing single-instance setups that use it keep starting.
+    if (id === 'all' && instanceInputs.length > 1) {
+      throw new Error(`Configuration error: ${label}.id "all" is reserved for selecting every instance; choose another id.`);
+    }
     if (ids.has(id)) throw new Error(`Configuration error: duplicate instance id "${id}".`);
     if (names.has(name.toLocaleLowerCase())) throw new Error(`Configuration error: duplicate instance name "${name}".`);
     ids.add(id);

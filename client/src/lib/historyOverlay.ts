@@ -20,7 +20,7 @@ export interface HistoryBackedOverlay {
     /** True while the overlay's history entry is the current one. */
     isActive: boolean;
     /** Pushes a history entry flagged with the overlay key, optionally at a new URL. */
-    open: (to?: To, state?: Record<string, unknown>) => void;
+    open: (to?: To) => void;
     /** Removes the overlay's history entry again; returns false when there is none. */
     close: (fallback?: To) => boolean;
 }
@@ -68,13 +68,13 @@ export function useHistoryBackedOverlay(key: string, onBack: () => void): Histor
         }
     }, [isActive, location.key]);
 
-    const open = useCallback((to?: To, state?: Record<string, unknown>) => {
+    const open = useCallback((to?: To) => {
         if (activeRef.current) return;
         activeRef.current = true;
         pushPendingRef.current = true;
         navigate(
             to ?? { pathname: location.pathname, search: location.search, hash: location.hash },
-            { state: { ...(isStateObject(location.state) ? location.state : {}), ...state, [key]: true } },
+            { state: { ...(isStateObject(location.state) ? location.state : {}), [key]: true } },
         );
     }, [key, location, navigate]);
 

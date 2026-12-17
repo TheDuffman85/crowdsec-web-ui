@@ -264,6 +264,14 @@ Links include the CrowdSec instance because alert IDs can repeat across instance
 https://your-host/alerts?id=70&instance=your-instance-id
 ```
 
+`instance` is the selection in the sidebar. When it differs from the alert's own
+instance, such as `instance=all`, or is absent because only one instance is
+configured, the link names the alert's instance separately:
+
+```text
+https://your-host/alerts?id=70&instance=all&alert_instance=your-instance-id
+```
+
 Include your deployment base path before `/alerts` if configured. Recipients need
 an account with access to the instance; after signing in they return to the alert.
 Older `/alerts?id=70` links still work with one instance. With multiple instances,
@@ -271,7 +279,7 @@ the recipient is asked to select the instance.
 
 Decision lists can also be linked using `/decisions?alert_id=70&instance=your-instance-id`
 or `/decisions?q=id%3A123&instance=your-instance-id`. Add `&include_expired=true` to
-include expired decisions.
+include expired decisions. `alert_id` links accept `alert_instance` in the same way.
 
 ## Related Projects
 

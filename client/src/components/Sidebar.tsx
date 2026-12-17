@@ -5,7 +5,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useNotificationUnreadCount } from "../contexts/useNotificationUnreadCount";
 import { useRefresh } from "../contexts/useRefresh";
 import { useState, useEffect } from "react";
-import { getListInstance, isAlertsPathname } from "../lib/alertLocation";
+import { getAlertInstance, isAlertsPathname, setAlertInstance } from "../lib/alertLocation";
 import { apiUrl } from "../lib/basePath";
 import { fetchConfig } from "../lib/api";
 import { sessionFetch } from "../lib/sessionFetch";
@@ -86,7 +86,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
     const location = useLocation();
     const navigate = useNavigate();
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
-    const requestedInstance = getListInstance(location);
+    const requestedInstance = new URLSearchParams(location.search).get('instance');
     const currentInstance = requestedInstance
         || (instances.length > 1 ? 'all' : instances[0]?.id || 'all');
 
@@ -131,7 +131,19 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
     const changeInstance = (instanceId: string) => {
         window.localStorage.setItem('crowdsec-web-ui:instance-scope', instanceId);
         const params = new URLSearchParams(location.search);
-        params.set('instance', instanceId);
+        // A linked alert belongs to one instance: keep it when the new scope includes
+        // that instance and drop it when another one is selected.
+        const alertInstance = params.has('alert_id') || params.has('id') ? getAlertInstance(params) : null;
+        if (alertInstance && (instanceId === 'all' || instanceId === alertInstance)) {
+            setAlertInstance(params, alertInstance, instanceId);
+        } else {
+            if (alertInstance) {
+                params.delete('alert_id');
+                params.delete('id');
+            }
+            params.delete('alert_instance');
+            params.set('instance', instanceId);
+        }
         // Keep the drawer's history entry so Back still closes it
         navigate(
             `${location.pathname}?${params.toString()}`,

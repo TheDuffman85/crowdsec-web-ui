@@ -3,7 +3,7 @@ import { useSearchParams, useLocation, Link, type SetURLSearchParams } from "rea
 import { ApiError, fetchAlertsPaginated, fetchAlertSessionsPaginated, fetchAlert, deleteAlert, bulkDeleteAlerts, cleanupByIp, fetchConfig, fetchDecisionsPaginated, checkAllowlist } from "../lib/api";
 import { isSimulatedAlert, isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
 import { useRefresh } from "../contexts/useRefresh";
-import { getListInstance, type AlertDetailsLocationState } from "../lib/alertLocation";
+import { getAlertInstance, setAlertInstance } from "../lib/alertLocation";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
 import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
@@ -254,11 +254,11 @@ function getAlertDecisionCounts(
 
 function buildDecisionListHref(
     alertId: string | number | string[],
-    options: { includeExpired?: boolean; simulation?: SimulationFilter; instanceId?: string } = {},
+    options: { includeExpired?: boolean; simulation?: SimulationFilter; instanceId?: string; listInstance?: string | null } = {},
 ) {
     const params = new URLSearchParams({ alert_id: Array.isArray(alertId) ? alertId.join(',') : String(alertId) });
 
-    if (options.instanceId) params.set('instance', options.instanceId);
+    if (options.instanceId) setAlertInstance(params, options.instanceId, options.listInstance);
 
     if (options.includeExpired) {
         params.set("include_expired", "true");
@@ -402,12 +402,11 @@ export function Alerts() {
     const metadataFieldRanks = useMetadataFieldRanks();
     const currentSimulationFilter = simulationsEnabled ? parseSimulationFilter(searchParams.get("simulation")) : 'all';
     const alertIdParam = searchParams.get("id");
-    const alertInstanceParam = searchParams.get('instance');
-    const listInstanceParam = getListInstance(location);
+    const alertInstanceParam = getAlertInstance(searchParams);
+    const listInstanceParam = searchParams.get('instance');
     const listParams = new URLSearchParams(searchParams);
     listParams.delete('id');
-    if (listInstanceParam === null) listParams.delete('instance');
-    else listParams.set('instance', listInstanceParam);
+    listParams.delete('alert_instance');
     const listSearch = listParams.toString();
     const groupParam = searchParams.get("group");
     const groupedView = groupParam === "ip" || (groupParam !== "none" && groupingPreference);
@@ -911,7 +910,7 @@ export function Alerts() {
                 }
                 const config = await loadConfig();
                 if (cancelled) return;
-                const explicitInstance = alertInstanceParam && alertInstanceParam !== 'all' ? alertInstanceParam : undefined;
+                const explicitInstance = alertInstanceParam || undefined;
                 if (!explicitInstance && config.multipleInstances) {
                     setSelectedAlert(null);
                     setAlertDetailError('instance');
@@ -1349,7 +1348,7 @@ export function Alerts() {
                 : PAGE_SIZE;
             const result = await fetchDecisionsPaginated(page, requestedPageSize, {
                 alert_id: alertId,
-                instance: selectedAlertInstanceIdRef.current || searchParams.get('instance') || 'all',
+                instance: selectedAlertInstanceIdRef.current || getAlertInstance(searchParams) || 'all',
                 include_expired: "true",
                 tz_offset: String(new Date().getTimezoneOffset()),
             });
@@ -1465,10 +1464,8 @@ export function Alerts() {
         setSelectedAlert({ ...alert, instance_id: instanceId });
         const params = new URLSearchParams(searchParams);
         params.set('id', String(alert.id));
-        params.set('instance', instanceId);
-        alertDetailsHistory.open({ pathname: '/alerts', search: params.toString() }, {
-            alertListInstance: listInstanceParam,
-        } satisfies AlertDetailsLocationState);
+        setAlertInstance(params, instanceId, listInstanceParam);
+        alertDetailsHistory.open({ pathname: '/alerts', search: params.toString() });
     };
 
     const toggleGroupedView = () => {
@@ -1973,8 +1970,8 @@ export function Alerts() {
         const simulation = getDecisionLinkFilter();
         return renderDecisionLinks(
             getAlertDecisionCounts(alert, simulationsEnabled, currentSimulationFilter),
-            buildDecisionListHref(alert.id, { simulation, instanceId: alert.instance_id }),
-            buildDecisionListHref(alert.id, { includeExpired: true, simulation, instanceId: alert.instance_id }),
+            buildDecisionListHref(alert.id, { simulation, instanceId: alert.instance_id, listInstance: listInstanceParam }),
+            buildDecisionListHref(alert.id, { includeExpired: true, simulation, instanceId: alert.instance_id, listInstance: listInstanceParam }),
         );
     };
 
@@ -1982,8 +1979,8 @@ export function Alerts() {
         const simulation = getDecisionLinkFilter();
         return renderDecisionLinks(
             getAlertDecisionCounts(session.latest, simulationsEnabled, currentSimulationFilter),
-            buildDecisionListHref(session.decision_alert_ids, { simulation, instanceId: session.latest.instance_id }),
-            buildDecisionListHref(session.decision_alert_ids, { includeExpired: true, simulation, instanceId: session.latest.instance_id }),
+            buildDecisionListHref(session.decision_alert_ids, { simulation, instanceId: session.latest.instance_id, listInstance: listInstanceParam }),
+            buildDecisionListHref(session.decision_alert_ids, { includeExpired: true, simulation, instanceId: session.latest.instance_id, listInstance: listInstanceParam }),
             session.decision_summary_partial ? '+' : '',
         );
     };
@@ -2778,7 +2775,7 @@ export function Alerts() {
                                     defaultValue=""
                                     onChange={(event) => {
                                         const params = new URLSearchParams(searchParams);
-                                        params.set('instance', event.target.value);
+                                        setAlertInstance(params, event.target.value, listInstanceParam || 'all');
                                         setSearchParams(params, { replace: true, state: location.state });
                                     }}
                                 >
@@ -3041,6 +3038,7 @@ export function Alerts() {
                                                                     replace={alertDetailsHistory.isActive || undefined}
                                                                     to={buildDecisionListHref(selectedAlert.id, {
                                                                         instanceId: selectedAlert.instance_id,
+                                                                        listInstance: listInstanceParam,
                                                                         simulation: simulationsEnabled
                                                                             ? (isSimulatedDecision(decision) ? 'simulated' : 'live')
                                                                             : undefined,
@@ -3057,6 +3055,7 @@ export function Alerts() {
                                                                     replace={alertDetailsHistory.isActive || undefined}
                                                                     to={buildDecisionListHref(selectedAlert.id, {
                                                                         instanceId: selectedAlert.instance_id,
+                                                                        listInstance: listInstanceParam,
                                                                         includeExpired: true,
                                                                         simulation: simulationsEnabled
                                                                             ? (isSimulatedDecision(decision) ? 'simulated' : 'live')
