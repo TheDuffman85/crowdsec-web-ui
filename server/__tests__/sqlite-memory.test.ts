@@ -9,7 +9,6 @@ import {
   SQLITE_CACHE_KIB,
   sqliteBulkPragmas,
   sqliteMemoryPragmas,
-  sqliteSteadyPragmas,
 } from '../sqlite-memory';
 
 const directories: string[] = [];
@@ -42,8 +41,6 @@ test('temporary tables stay in memory when no temporary directory is writable', 
 test('the bulk profile enlarges the sort cache and keeps temporary data in memory', () => {
   expect(SQLITE_BULK_CACHE_KIB).toBeGreaterThan(SQLITE_CACHE_KIB);
   expect(sqliteBulkPragmas()).toEqual([`cache_size = -${SQLITE_BULK_CACHE_KIB}`, 'temp_store = MEMORY', 'mmap_size = 0']);
-  expect(sqliteSteadyPragmas('FILE')).toEqual(sqliteMemoryPragmas('FILE'));
-  expect(sqliteSteadyPragmas('MEMORY')).toContain(`cache_size = -${SQLITE_CACHE_KIB}`);
 });
 
 function openDatabase() {

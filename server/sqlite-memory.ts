@@ -62,9 +62,4 @@ export function sqliteBulkPragmas(): string[] {
   return [`cache_size = -${SQLITE_BULK_CACHE_KIB}`, 'temp_store = MEMORY', `mmap_size = ${SQLITE_MMAP_BYTES}`];
 }
 
-/** Pragmas that end a bulk import window; same as the profile every connection starts with. */
-export function sqliteSteadyPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempStore()): string[] {
-  return sqliteMemoryPragmas(tempStore);
-}
-
 export const SQLITE_MEMORY_PRAGMAS = sqliteMemoryPragmas();
