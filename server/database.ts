@@ -561,6 +561,12 @@ export class CrowdsecDatabase {
   private readonly deleteDecisionSearchRowStatement: any | null;
   private readonly insertDecisionSearchIndexStatement: any | null;
   private readonly upsertDecisionSearchRowStatement: any | null;
+  // Internal id lookups run for every imported alert and decision.
+  private readonly alertIdByUpstreamStatement: any;
+  private readonly alertInstanceByIdStatement: any;
+  private readonly minimumAlertIdStatement: any;
+  private readonly decisionIdByUpstreamStatement: any;
+  private readonly decisionInstanceByIdStatement: any;
 
   constructor(options: DatabaseOptions = {}) {
     const paths = resolveDatabasePaths(options);
@@ -707,6 +713,11 @@ export class CrowdsecDatabase {
 
     this.countAlertsStatement = this.db.query('SELECT COUNT(*) as count FROM alerts');
     this.countDecisionsStatement = this.db.query('SELECT COUNT(*) as count FROM decisions');
+    this.alertIdByUpstreamStatement = this.db.prepare('SELECT id FROM alerts WHERE instance_id = ? AND upstream_id = ?');
+    this.alertInstanceByIdStatement = this.db.prepare('SELECT instance_id FROM alerts WHERE id = ?');
+    this.minimumAlertIdStatement = this.db.prepare('SELECT MIN(id) AS minimum FROM alerts');
+    this.decisionIdByUpstreamStatement = this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND upstream_id = ?');
+    this.decisionInstanceByIdStatement = this.db.prepare('SELECT instance_id FROM decisions WHERE id = ?');
 
     this.insertDecisionStatement = this.db.query(`
       INSERT INTO decisions (
@@ -1599,26 +1610,26 @@ export class CrowdsecDatabase {
   }
 
   private resolveAlertInternalId(instanceId: string, upstreamId: string | number): number {
-    const existing = this.db.prepare('SELECT id FROM alerts WHERE instance_id = ? AND upstream_id = ?')
+    const existing = this.alertIdByUpstreamStatement
       .get(instanceId, String(upstreamId)) as { id: number } | undefined;
     if (existing) return Number(existing.id);
     const numeric = Number(upstreamId);
     const primaryId = this.getMeta('multi_instance_primary_id')?.value || 'default';
     const numericOwner = Number.isSafeInteger(numeric) && numeric > 0
-      ? this.db.prepare('SELECT instance_id FROM alerts WHERE id = ?').get(numeric) as { instance_id: string } | undefined
+      ? this.alertInstanceByIdStatement.get(numeric) as { instance_id: string } | undefined
       : undefined;
     if (instanceId === primaryId && Number.isSafeInteger(numeric) && numeric > 0 && !numericOwner) return numeric;
-    const row = this.db.prepare('SELECT MIN(id) AS minimum FROM alerts').get() as { minimum: number | null };
+    const row = this.minimumAlertIdStatement.get() as { minimum: number | null };
     return row.minimum === null || row.minimum >= 0 ? -1 : row.minimum - 1;
   }
 
   private resolveDecisionInternalId(instanceId: string, upstreamId: string | number): string {
-    const existing = this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND upstream_id = ?')
+    const existing = this.decisionIdByUpstreamStatement
       .get(instanceId, String(upstreamId)) as { id: string } | undefined;
     if (existing) return String(existing.id);
     const rawId = String(upstreamId);
     const primaryId = this.getMeta('multi_instance_primary_id')?.value || 'default';
-    const owner = this.db.prepare('SELECT instance_id FROM decisions WHERE id = ?').get(rawId) as { instance_id: string } | undefined;
+    const owner = this.decisionInstanceByIdStatement.get(rawId) as { instance_id: string } | undefined;
     return instanceId === primaryId && !owner ? rawId : `${instanceId}\u001f${rawId}`;
   }
 
