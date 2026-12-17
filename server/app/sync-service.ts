@@ -1193,6 +1193,24 @@ function splitWindow(startMs: number, endMs: number): [number, number, number] {
   return [startMs, midpoint, endMs];
 }
 
+interface AlertWindowFetchOptions {
+  /** This window's alerts, already requested while the previous window was written. */
+  prefetched?: Promise<AlertRecord[]>;
+  /** Runs once this window's alerts arrived, before they are written. */
+  afterFetch?: () => void;
+}
+
+/** Starts fetching a window ahead of time; a failure surfaces when the result is awaited. */
+function prefetchAlertWindow(
+  startMs: number,
+  endMs: number,
+  runtime: InstanceSyncRuntime,
+): Promise<AlertRecord[]> {
+  const alerts = fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime);
+  alerts.catch(() => undefined);
+  return alerts;
+}
+
 async function syncAlertWindow(
   startMs: number,
   endMs: number,
@@ -1200,6 +1218,7 @@ async function syncAlertWindow(
   onFetched?: (windowLabel: string, alerts: number, decisions: number) => void,
   runtime = getInstanceSyncRuntime(primaryInstance.id),
   freshBulkImport = false,
+  fetchOptions: AlertWindowFetchOptions = {},
 ): Promise<WindowSyncSummary> {
   const windowLabel = formatSyncWindow(startMs, endMs, nowMs);
 
@@ -1207,7 +1226,9 @@ async function syncAlertWindow(
     // LAPI accepts relative, whole-second boundaries. Pad both sides by the
     // request timeout so transport delay and duration rounding can only make
     // the response a superset, then constrain it to the exact SQLite window.
-    const fetchedAlerts = await fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime);
+    const fetchedAlerts = await (fetchOptions.prefetched
+      ?? fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime));
+    fetchOptions.afterFetch?.();
     const alerts = fetchedAlerts.filter((alert) => isAlertInsideWindow(alert, startMs, endMs));
     const decisionCount = countAlertDecisions(alerts);
     onFetched?.(windowLabel, alerts.length, decisionCount);
@@ -1642,8 +1663,21 @@ async function syncHistory(
     });
   }
 
+  // The next window is requested as soon as the current one has arrived, so
+  // LAPI answers while the current one is written. LAPI still serves one
+  // request at a time, and a window only counts as synced once it is written.
+  // Assigned in the fetch callback below, so declare it without narrowing to null.
+  let prefetched = null as { startMs: number; alerts: Promise<AlertRecord[]> } | null;
   while (currentStart < now) {
     const currentEnd = Math.min(currentStart + chunkSizeMs, now);
+    const windowStart = currentStart;
+    const currentAlerts = prefetched?.startMs === windowStart ? prefetched.alerts : undefined;
+    prefetched = null;
+    const prefetchNext = () => {
+      if (currentEnd >= now) return;
+      const nextEnd = Math.min(currentEnd + chunkSizeMs, now);
+      prefetched = { startMs: currentEnd, alerts: prefetchAlertWindow(currentEnd, nextEnd, runtime) };
+    };
     const progress = Math.round(((currentEnd - lookbackStart) / totalDuration) * 100);
     const windowLabel = formatSyncWindow(currentStart, currentEnd, now);
     const progressMessage = t('components.syncOverlay.statusFetchingWindow', {
@@ -1668,7 +1702,7 @@ async function syncHistory(
           decisions,
         }),
       });
-    }, runtime, freshBulkImport);
+    }, runtime, freshBulkImport, { prefetched: currentAlerts, afterFetch: prefetchNext });
     totalAlerts += result.alerts;
     totalDecisions += result.decisions;
     successfulWindows += result.successfulWindows;
