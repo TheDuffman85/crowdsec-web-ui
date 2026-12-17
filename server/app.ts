@@ -336,8 +336,8 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => {
   if (ms === 0) setImmediate(resolve);
   else setTimeout(resolve, ms);
 });
-const DASHBOARD_LOOP_YIELD_INTERVAL = 250;
-const DASHBOARD_INDEX_BATCH_SIZE = 250;
+const DASHBOARD_LOOP_YIELD_INTERVAL = 4_000;
+const DASHBOARD_INDEX_BATCH_SIZE = 2_000;
 // Keep worker-message overhead reasonable while bounding each transaction so
 // interactive writes do not sit behind a long cache batch in the shared queue.
 const SYNC_WRITE_BATCH_SIZE = 100;

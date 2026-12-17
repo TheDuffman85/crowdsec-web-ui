@@ -137,4 +137,29 @@ describe('IP geolocator', () => {
     expect(disabled.lookup('8.8.8.8')).toBeNull();
     expect(disabled.version()).toBe('disabled');
   });
+
+  test('releases loaded databases after idleTimeoutMs while keeping status and version cached', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+    try {
+      writeFileSync(path.join(directory, 'dbip-city-lite.mmdb'), '');
+      const openDatabase = vi.fn(() => fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord }));
+      const geolocator = createIpGeolocator({ directory, openDatabase, idleTimeoutMs: 20 });
+
+      expect(geolocator.lookup('1.2.3.4')).toEqual(expect.objectContaining({ countryCode: 'DE' }));
+      expect(openDatabase).toHaveBeenCalledTimes(1);
+
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      // Metadata stays cached after the MMDB reader is unloaded.
+      expect(geolocator.status().available).toBe(true);
+      expect(geolocator.version()).toContain('DBIP-City-Lite');
+      expect(openDatabase).toHaveBeenCalledTimes(1);
+
+      // A new lookup reloads the database on demand.
+      expect(geolocator.lookup('1.2.3.4')).toEqual(expect.objectContaining({ countryCode: 'DE' }));
+      expect(openDatabase).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

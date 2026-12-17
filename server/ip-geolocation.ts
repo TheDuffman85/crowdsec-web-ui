@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BlockList, isIP } from 'node:net';
 import { Reader, type AsnResponse, type CityResponse } from 'mmdb-lib';
+import { WORKER_IDLE_TIMEOUT_MS } from './worker-lifecycle';
 
 /**
  * Looks IP addresses up in local MMDB databases. The image bundles the DB-IP
@@ -35,6 +36,8 @@ export interface IpGeolocationStatus {
 export interface IpGeolocator {
   /** Looks up a public address or the network address of a range; local addresses return null. */
   lookup: (value: string) => IpGeolocation | null;
+  /** Optional fast path for callers that already parsed the IP or range. */
+  lookupParsed?: (parsed: ParsedIpValue) => IpGeolocation | null;
   status: () => IpGeolocationStatus;
   /** Changes whenever the loaded databases change, so cached results can be told apart. */
   version: () => string;
@@ -42,7 +45,7 @@ export interface IpGeolocator {
 
 const CITY_DATABASE_FILES = ['GeoLite2-City.mmdb', 'dbip-city-lite.mmdb'];
 const ASN_DATABASE_FILES = ['GeoLite2-ASN.mmdb', 'dbip-asn-lite.mmdb'];
-const LOOKUP_CACHE_LIMIT = 100_000;
+const LOOKUP_CACHE_LIMIT = 16_384;
 
 // Addresses that never route on the internet, so no database knows where they are.
 const LOCAL_ADDRESS_RANGES: Array<[string, number, 'ipv4' | 'ipv6']> = [
@@ -61,12 +64,56 @@ const LOCAL_ADDRESS_RANGES: Array<[string, number, 'ipv4' | 'ipv6']> = [
   ['fe80::', 10, 'ipv6'],
 ];
 
-// One block per range, so a range can be checked to lie entirely inside one of them.
-const LOCAL_ADDRESS_BLOCKS = LOCAL_ADDRESS_RANGES.map(([address, prefix, family]) => {
-  const block = new BlockList();
-  block.addSubnet(address, prefix, family);
-  return { block, prefix, family };
-});
+// IPv6 local blocks checked via net.BlockList; IPv4 local ranges use fast integer checks below.
+const LOCAL_IPV6_BLOCKS = LOCAL_ADDRESS_RANGES
+  .filter(([, , family]) => family === 'ipv6')
+  .map(([address, prefix, family]) => {
+    const block = new BlockList();
+    block.addSubnet(address, prefix, family);
+    return { block, prefix };
+  });
+
+/** Parses an IPv4 address string into an unsigned 32-bit integer, or -1 if invalid. */
+function parseIpv4Int(address: string): number {
+  let value = 0;
+  let octet = 0;
+  let digits = 0;
+  let parts = 0;
+  for (let i = 0; i < address.length; i += 1) {
+    const code = address.charCodeAt(i);
+    if (code === 46) { // '.'
+      if (digits === 0 || octet > 255 || parts >= 3) return -1;
+      value = (value * 256) + octet;
+      octet = 0;
+      digits = 0;
+      parts += 1;
+    } else if (code >= 48 && code <= 57) {
+      if (digits > 0 && octet === 0) return -1;
+      octet = octet * 10 + (code - 48);
+      digits += 1;
+      if (digits > 3) return -1;
+    } else {
+      return -1;
+    }
+  }
+  if (parts !== 3 || digits === 0 || octet > 255) return -1;
+  return (value * 256) + octet;
+}
+
+function isLocalIpv4(address: string, prefix: number): boolean {
+  const ip = parseIpv4Int(address);
+  if (ip < 0) return false;
+  const first = (ip >>> 24) & 0xff;
+  if (first === 0 || first === 10 || first === 127) return prefix >= 8;
+  const second = (ip >>> 16) & 0xff;
+  if (first === 100 && (second & 0xc0) === 64) return prefix >= 10;
+  if (first === 169 && second === 254) return prefix >= 16;
+  if (first === 172 && (second & 0xf0) === 16) return prefix >= 12;
+  if (first === 192 && second === 168) return prefix >= 16;
+  if (first === 192 && second === 0 && ((ip >>> 8) & 0xff) === 0) return prefix >= 24;
+  if (first === 198 && (second & 0xfe) === 18) return prefix >= 15;
+  return false;
+}
 
 export interface ParsedIpValue {
   address: string;
@@ -81,11 +128,22 @@ export function parseIpValue(value: string | null | undefined): ParsedIpValue | 
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  const [rawAddress, rawPrefix, extra] = trimmed.split('/');
-  if (extra !== undefined) return null;
+  const slash = trimmed.indexOf('/');
+  let rawAddress: string;
+  let rawPrefix: string | undefined;
+  if (slash === -1) {
+    rawAddress = trimmed;
+  } else {
+    if (trimmed.indexOf('/', slash + 1) !== -1) return null;
+    rawAddress = trimmed.slice(0, slash);
+    rawPrefix = trimmed.slice(slash + 1);
+  }
   // IPv4-mapped IPv6 addresses are looked up as the IPv4 address they carry.
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(rawAddress);
-  const address = mapped && rawPrefix === undefined ? mapped[1] : rawAddress;
+  let address = rawAddress;
+  if (rawPrefix === undefined && rawAddress.charCodeAt(0) === 58) {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(rawAddress);
+    if (mapped) address = mapped[1];
+  }
   const version = isIP(address);
   if (version === 0) return null;
   const family = version === 4 ? 'ipv4' : 'ipv6';
@@ -157,8 +215,9 @@ export function isLocalIpValue(value: string | null | undefined): boolean {
 /** isLocalIpValue for a value that was already parsed. */
 export function isLocalParsedIpValue(parsed: ParsedIpValue): boolean {
   // A range is local only when all of it is: it must be no larger than the local block holding its network address.
-  return LOCAL_ADDRESS_BLOCKS.some(({ block, prefix, family }) => (
-    family === parsed.family && parsed.prefix >= prefix && block.check(parsed.address, parsed.family)
+  if (parsed.family === 'ipv4') return isLocalIpv4(parsed.address, parsed.prefix);
+  return LOCAL_IPV6_BLOCKS.some(({ block, prefix }) => (
+    parsed.prefix >= prefix && block.check(parsed.address, 'ipv6')
   ));
 }
 
@@ -231,16 +290,36 @@ export function createIpGeolocator(options: {
   directory: string | null;
   openDatabase?: (file: string) => IpDatabaseReader<CityResponse | AsnResponse>;
   warn?: (message: string) => void;
+  /** Release the in-memory MMDB buffers and lookup cache after this much idle time. */
+  idleTimeoutMs?: number;
 }): IpGeolocator {
   if (!options.directory) return createDisabledIpGeolocator();
   const directory = options.directory;
+  const customOpener = Boolean(options.openDatabase);
   const openDatabase = options.openDatabase
     || ((file: string) => new Reader<CityResponse | AsnResponse>(fs.readFileSync(file)));
   const warn = options.warn || ((message: string) => console.warn(message));
+  const idleTimeoutMs = options.idleTimeoutMs ?? (customOpener ? 0 : WORKER_IDLE_TIMEOUT_MS);
   let loaded = false;
+  let inspected = false;
   let city: LoadedDatabase<CityResponse> | null = null;
   let asn: LoadedDatabase<AsnResponse> | null = null;
+  let cachedDatabases: IpGeolocationDatabaseInfo[] = [];
+  let idleTimeout: ReturnType<typeof setTimeout> | null = null;
   const cache = new Map<string, IpGeolocation | null>();
+
+  function scheduleIdleUnload(): void {
+    if (idleTimeoutMs <= 0) return;
+    if (idleTimeout) clearTimeout(idleTimeout);
+    idleTimeout = setTimeout(() => {
+      idleTimeout = null;
+      city = null;
+      asn = null;
+      loaded = false;
+      cache.clear();
+    }, idleTimeoutMs);
+    idleTimeout.unref();
+  }
 
   function open<T extends CityResponse | AsnResponse>(candidates: string[]): LoadedDatabase<T> | null {
     const file = findDatabase(directory, candidates);
@@ -267,14 +346,25 @@ export function createIpGeolocator(options: {
     loaded = true;
     city = open<CityResponse>(CITY_DATABASE_FILES);
     asn = open<AsnResponse>(ASN_DATABASE_FILES);
-    if (!city && !asn) {
-      warn(`No IP geolocation database found in ${directory}; missing locations stay empty. Run "pnpm geoip:data" to download one.`);
+    if (!inspected) {
+      inspected = true;
+      cachedDatabases = [city, asn].flatMap((database) => database ? [database.info] : []);
+      if (cachedDatabases.length === 0) {
+        warn(`No IP geolocation database found in ${directory}; missing locations stay empty. Run "pnpm geoip:data" to download one.`);
+      }
     }
+    if (city || asn) scheduleIdleUnload();
+  }
+
+  function ensureMetadata(): IpGeolocationDatabaseInfo[] {
+    if (!inspected) load();
+    return cachedDatabases;
   }
 
   function lookupAddress(address: string): IpGeolocation | null {
     load();
     if (!city && !asn) return null;
+    scheduleIdleUnload();
     try {
       const result = {
         ...cityGeolocation(city?.reader.get(address) ?? null),
@@ -286,26 +376,30 @@ export function createIpGeolocator(options: {
     }
   }
 
+  function lookupParsed(parsed: ParsedIpValue): IpGeolocation | null {
+    if (isLocalParsedIpValue(parsed)) return null;
+    const key = parsed.address;
+    if (cache.has(key)) {
+      const cached = cache.get(key)!;
+      // Refresh the entry's position so frequently seen addresses stay cached.
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    const result = lookupAddress(key);
+    cache.set(key, result);
+    if (cache.size > LOOKUP_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+    return result;
+  }
+
   return {
     lookup(value) {
       const parsed = parseIpValue(value);
-      if (!parsed || isLocalIpValue(value)) return null;
-      const key = parsed.address;
-      if (cache.has(key)) {
-        const cached = cache.get(key)!;
-        // Refresh the entry's position so frequently seen addresses stay cached.
-        cache.delete(key);
-        cache.set(key, cached);
-        return cached;
-      }
-      const result = lookupAddress(parsed.address);
-      cache.set(key, result);
-      if (cache.size > LOOKUP_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
-      return result;
+      return parsed ? lookupParsed(parsed) : null;
     },
+    lookupParsed,
     status() {
-      load();
-      const databases = [city, asn].flatMap((database) => database ? [(database as LoadedDatabase<CityResponse | AsnResponse>).info] : []);
+      const databases = ensureMetadata();
       return {
         available: databases.length > 0,
         databases,
@@ -313,8 +407,7 @@ export function createIpGeolocator(options: {
       };
     },
     version() {
-      load();
-      const databases = [city, asn].flatMap((database) => database ? [(database as LoadedDatabase<CityResponse | AsnResponse>).info] : []);
+      const databases = ensureMetadata();
       return databases.length > 0
         ? databases.map((database) => `${database.type}@${database.buildDate}`).join('+')
         : 'none';

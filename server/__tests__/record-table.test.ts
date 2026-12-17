@@ -110,7 +110,13 @@ describe('dashboard record schemas', () => {
       simulated: true,
     };
     for (const [record, recordSchema] of [[alert, dashboardAlertRecordSchema], [decision, dashboardDecisionRecordSchema]] as const) {
-      const fields = [...recordSchema.numbers, ...recordSchema.flags, ...recordSchema.values].sort();
+      const fields = [
+        ...recordSchema.numbers,
+        ...recordSchema.flags,
+        ...recordSchema.values,
+        ...(recordSchema.ids || []),
+        ...Object.keys(recordSchema.isoTimestamps || {}),
+      ].sort();
       expect(fields).toEqual(Object.keys(record).sort());
       const builder = new RecordTableBuilder<any>(recordSchema as RecordTableSchema<any>);
       builder.add(record);
@@ -154,5 +160,105 @@ describe('compiled writer and column readers', () => {
       for (let index = 0; index < table.length; index += 1) expect(read(index)).toEqual(table.get(field, index));
     }
     expect(() => table.column('missing' as 'id')).toThrow('Unknown record field');
+  });
+});
+
+describe('compact id, isoTimestamp, and widening value columns', () => {
+  interface CompactRecord {
+    internalId?: string | number;
+    id?: string | number;
+    timestamp?: number;
+    createdAt?: string;
+    stopTimestamp?: number;
+    stopAt?: string;
+    label?: string;
+  }
+
+  const compactSchema: RecordTableSchema<CompactRecord> = {
+    numbers: ['timestamp', 'stopTimestamp'],
+    flags: [],
+    ids: ['internalId', 'id'],
+    isoTimestamps: { createdAt: 'timestamp', stopAt: 'stopTimestamp' },
+    values: ['label'],
+  };
+
+  test('round-trips numbers, numeric strings, big ints, prefixed ids, fallbacks and missing ids', () => {
+    const bigInt = 9_007_199_254_740_991;
+    const records: CompactRecord[] = [
+      { internalId: 1, id: '0' },
+      { internalId: -42, id: '12345' },
+      { internalId: bigInt, id: String(bigInt) },
+      { internalId: 'secondary\u001f987', id: '01' },
+      { internalId: 'edge\u001f-5', id: '-0' },
+      { internalId: 'custom-uuid', id: undefined },
+      { internalId: undefined, id: 77 },
+    ];
+    const builder = new RecordTableBuilder<CompactRecord>(compactSchema);
+    for (const record of records) builder.add(record);
+    const table = builder.build();
+
+    for (let i = 0; i < records.length; i += 1) {
+      expect(table.get('internalId', i)).toBe(records[i].internalId);
+      expect(table.get('id', i)).toBe(records[i].id);
+      expect(table.at(i).internalId).toBe(records[i].internalId);
+      expect(table.at(i).id).toBe(records[i].id);
+    }
+
+    const copiedBuilder = new RecordTableBuilder<CompactRecord>(compactSchema, table);
+    for (let i = records.length - 1; i >= 0; i -= 1) copiedBuilder.copy(table, i);
+    const copied = copiedBuilder.build();
+    const readInternal = copied.column('internalId');
+    const readId = copied.column('id');
+    for (let i = 0; i < records.length; i += 1) {
+      const expected = records[records.length - 1 - i];
+      expect(readInternal(i)).toBe(expected.internalId);
+      expect(readId(i)).toBe(expected.id);
+    }
+  });
+
+  test('round-trips canonical, non-canonical, mismatched and missing isoTimestamps through at(), get(), column() and copy()', () => {
+    const leapIso = '2024-02-29T23:59:59.999Z';
+    const leapTs = Date.parse(leapIso);
+    const normalIso = '2026-12-17T21:14:32.123Z';
+    const normalTs = Date.parse(normalIso);
+    const records: CompactRecord[] = [
+      { timestamp: normalTs, createdAt: normalIso, stopTimestamp: 0, stopAt: undefined },
+      { timestamp: leapTs, createdAt: leapIso, stopTimestamp: normalTs, stopAt: normalIso },
+      // Non-canonical and mismatched strings stay lossless via overrides.
+      { timestamp: normalTs, createdAt: '2026-12-17T21:14:32+00:00', stopTimestamp: 0, stopAt: '1970-01-01T00:00:00.000Z' },
+      { timestamp: normalTs, createdAt: undefined, stopTimestamp: normalTs, stopAt: '2026-02-29T00:00:00.000Z' },
+    ];
+    const builder = new RecordTableBuilder<CompactRecord>(compactSchema);
+    for (const record of records) builder.add(record);
+    const table = builder.build();
+
+    const readCreatedAt = table.column('createdAt');
+    const readStopAt = table.column('stopAt');
+    for (let i = 0; i < records.length; i += 1) {
+      expect(table.get('createdAt', i)).toBe(records[i].createdAt);
+      expect(table.get('stopAt', i)).toBe(records[i].stopAt);
+      expect(readCreatedAt(i)).toBe(records[i].createdAt);
+      expect(readStopAt(i)).toBe(records[i].stopAt);
+      expect(table.at(i).createdAt).toBe(records[i].createdAt);
+      expect(table.at(i).stopAt).toBe(records[i].stopAt);
+    }
+
+    const copiedBuilder = new RecordTableBuilder<CompactRecord>(compactSchema, table);
+    for (let i = 0; i < records.length; i += 1) copiedBuilder.copy(table, i);
+    const copied = copiedBuilder.build();
+    for (let i = 0; i < records.length; i += 1) {
+      expect(copied.at(i).createdAt).toBe(records[i].createdAt);
+      expect(copied.at(i).stopAt).toBe(records[i].stopAt);
+    }
+  });
+
+  test('widens value columns past 255 distinct entries without losing earlier rows', () => {
+    const builder = new RecordTableBuilder<CompactRecord>(compactSchema);
+    builder.add({ label: undefined });
+    for (let i = 0; i < 300; i += 1) builder.add({ label: `val-${i}` });
+    const table = builder.build();
+    expect(table.get('label', 0)).toBeUndefined();
+    expect(table.get('label', 1)).toBe('val-0');
+    expect(table.get('label', 300)).toBe('val-299');
   });
 });

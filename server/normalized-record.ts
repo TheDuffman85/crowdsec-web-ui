@@ -142,28 +142,33 @@ export function parseAlertPayload(rawData: string | null | undefined): AlertReco
 
 export function serializeAlertExtras(alert: AlertRecord | null | undefined): string | null {
   if (!alert) return null;
-  const extras: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(alert)) {
-    if (!NORMALIZED_ALERT_KEYS.has(key)) extras[key] = value;
+  let extras: Record<string, unknown> | null = null;
+  for (const key in alert) {
+    if (Object.prototype.hasOwnProperty.call(alert, key) && !NORMALIZED_ALERT_KEYS.has(key)) {
+      (extras ??= {})[key] = alert[key];
+    }
   }
-  return Object.keys(extras).length > 0 ? JSON.stringify(extras) : null;
+  return extras ? JSON.stringify(extras) : null;
 }
 
 export function serializeAlertSourceExtras(source: AlertSource | null | undefined): string | null {
   if (!source) return null;
-  const extras: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (!NORMALIZED_SOURCE_KEYS.has(key)) extras[key] = value;
+  let extras: Record<string, unknown> | null = null;
+  for (const key in source) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && !NORMALIZED_SOURCE_KEYS.has(key)) {
+      (extras ??= {})[key] = source[key];
+    }
   }
-  return Object.keys(extras).length > 0 ? JSON.stringify(extras) : null;
+  return extras ? JSON.stringify(extras) : null;
 }
 
 export function alertMetadataFingerprint(alert: AlertRecord | null | undefined): string | null {
   if (!alert) return null;
-  const { decisions: _decisions, ...metadata } = alert;
   // Invalidate legacy fingerprints once so the next sync also repairs cached
   // decisions whose creation time incorrectly inherited the bucket start.
-  return `2:${crypto.createHash('sha256').update(stableSerialize(metadata)).digest('hex')}`;
+  const hash = crypto.createHash('sha256');
+  updateStableHashObject(hash, alert as Record<string, unknown>, 'decisions');
+  return `2:${hash.digest('hex')}`;
 }
 
 export function alertFromRow(row: NormalizedAlertRow): AlertRecord {
@@ -215,11 +220,13 @@ export function parseDecisionPayload(rawData: string | null | undefined): (Alert
 
 export function serializeDecisionExtras(decision: (AlertDecision & Record<string, unknown>) | null | undefined): string | null {
   if (!decision) return null;
-  const extras: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(decision)) {
-    if (!NORMALIZED_DECISION_KEYS.has(key)) extras[key] = value;
+  let extras: Record<string, unknown> | null = null;
+  for (const key in decision) {
+    if (Object.prototype.hasOwnProperty.call(decision, key) && !NORMALIZED_DECISION_KEYS.has(key)) {
+      (extras ??= {})[key] = decision[key];
+    }
   }
-  return Object.keys(extras).length > 0 ? JSON.stringify(extras) : null;
+  return extras ? JSON.stringify(extras) : null;
 }
 
 export function decisionFromRow(row: NormalizedDecisionRow): AlertDecision & Record<string, unknown> {
@@ -278,11 +285,41 @@ function assignDefined(target: Record<string, unknown>, key: string, value: unkn
   if (value !== undefined && value !== null) target[key] = value;
 }
 
-function stableSerialize(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key])}`).join(',')}}`;
+function updateStableHashObject(hash: crypto.Hash, record: Record<string, unknown>, omitKey?: string): void {
+  const keys = Object.keys(record);
+  keys.sort();
+  hash.update('{');
+  let written = 0;
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
+    if (key === omitKey) continue;
+    if (written > 0) hash.update(',');
+    written += 1;
+    hash.update(JSON.stringify(key));
+    hash.update(':');
+    updateStableHash(hash, record[key], false);
   }
-  return JSON.stringify(value);
+  hash.update('}');
+}
+
+function updateStableHash(hash: crypto.Hash, value: unknown, inArray: boolean): void {
+  if (Array.isArray(value)) {
+    hash.update('[');
+    for (let index = 0; index < value.length; index += 1) {
+      if (index > 0) hash.update(',');
+      updateStableHash(hash, value[index], true);
+    }
+    hash.update(']');
+    return;
+  }
+  if (value && typeof value === 'object') {
+    updateStableHashObject(hash, value as Record<string, unknown>);
+    return;
+  }
+  const serialized = JSON.stringify(value);
+  if (serialized !== undefined) {
+    hash.update(serialized);
+  } else if (!inArray) {
+    hash.update('undefined');
+  }
 }

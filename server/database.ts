@@ -485,10 +485,14 @@ export class CrowdsecDatabase {
   private dashboardChangeTrackingDeferred = false;
   private decisionDuplicateFlagsDirty = true;
   private decisionDuplicateFlagsInitialized = false;
+  private decisionDuplicateRefreshStateLoaded = false;
   private lastDecisionDuplicateRefreshAt: string | null = null;
   private ownsDecisionDuplicateDirtyMarker = false;
   private decisionDuplicateDirtyKeys = new Map<string, DecisionDuplicateKeyRow>();
   private alertDeletionTombstones = new Set<string>();
+  private cachedPrimaryInstanceId: string | undefined = undefined;
+  private lastResolvedAlertKey: string | null = null;
+  private lastResolvedAlertInternalId = 0;
 
   private readonly insertAlertStatement: any;
   private readonly getAllAlertsStatement: any;
@@ -1153,9 +1157,11 @@ export class CrowdsecDatabase {
       this.db.prepare('DELETE FROM meta WHERE key = ? OR key LIKE ?').run(SYNC_WATERMARK_META_KEY, `${SYNC_WATERMARK_META_KEY}:%`);
       this.decisionDuplicateFlagsDirty = true;
       this.decisionDuplicateFlagsInitialized = false;
+      this.decisionDuplicateRefreshStateLoaded = false;
       this.lastDecisionDuplicateRefreshAt = null;
       this.ownsDecisionDuplicateDirtyMarker = false;
       this.decisionDuplicateDirtyKeys.clear();
+      this.lastResolvedAlertKey = null;
       this.db.prepare(`
         DELETE FROM meta
         WHERE key IN (
@@ -1433,11 +1439,13 @@ export class CrowdsecDatabase {
       ? deriveAlertIndexValuesFromRecord(params.$record, fallback)
       : deriveAlertIndexValues(rawData, fallback);
     const { $record, $raw_data: _rawData, ...dbParams } = params;
+    const upstreamId = String(params.$id);
+    const internalId = this.resolveAlertInternalId(instanceId, upstreamId);
     const result = this.insertAlertStatement.run({
       ...dbParams,
-      $id: String(params.$id),
+      $id: upstreamId,
       $instance_id: instanceId,
-      $internal_id: this.resolveAlertInternalId(instanceId, params.$id),
+      $internal_id: internalId,
       $created_at: index.historyAt,
       $start_at: normalizeOptionalTimestamp(alert?.start_at),
       $stop_at: normalizeOptionalTimestamp(alert?.stop_at),
@@ -1470,8 +1478,9 @@ export class CrowdsecDatabase {
       $simulated: index.simulated,
       $search_text: index.searchText,
     });
+    this.lastResolvedAlertKey = `${instanceId}\u0000${upstreamId}`;
+    this.lastResolvedAlertInternalId = internalId;
     if (result.changes > 0) {
-      const internalId = this.resolveAlertInternalId(instanceId, params.$id);
       this.upsertAlertSearchIndex(internalId, index.searchText);
       return true;
     }
@@ -1539,6 +1548,7 @@ export class CrowdsecDatabase {
     this.markDecisionDuplicateKeysByAlertIds(staleIds);
     const decisions = runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE alert_id IN', staleIds);
     const alerts = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', staleIds);
+    if (alerts > 0) this.lastResolvedAlertKey = null;
     this.deleteAlertSearchIndexes(staleIds);
     return { alerts, decisions };
   }
@@ -1578,6 +1588,7 @@ export class CrowdsecDatabase {
       changes += runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', ids);
       this.deleteAlertSearchIndexes(ids);
     }
+    if (changes > 0) this.lastResolvedAlertKey = null;
     return changes;
   }
 
@@ -1596,13 +1607,17 @@ export class CrowdsecDatabase {
       ? deriveDecisionIndexValuesFromRecord(decision, fallback)
       : deriveDecisionIndexValues(rawData, fallback);
     const { $record, $raw_data: _rawData, ...dbParams } = params;
+    const upstreamId = String(params.$id);
+    const upstreamAlertId = String(params.$alert_id);
+    const internalId = this.resolveDecisionInternalId(instanceId, upstreamId);
+    const internalAlertId = this.resolveAlertInternalId(instanceId, upstreamAlertId);
     const result = this.insertDecisionStatement.run({
       ...dbParams,
-      $id: String(params.$id),
-      $alert_id: String(params.$alert_id),
+      $id: upstreamId,
+      $alert_id: upstreamAlertId,
       $instance_id: instanceId,
-      $internal_id: this.resolveDecisionInternalId(instanceId, params.$id),
-      $internal_alert_id: this.resolveAlertInternalId(instanceId, params.$alert_id),
+      $internal_id: internalId,
+      $internal_alert_id: internalAlertId,
       $created_at: normalizeIsoTimestamp(params.$created_at),
       $stop_at: normalizeIsoTimestamp(params.$stop_at),
       $value: params.$value ?? readOptionalString(decision?.value),
@@ -1624,34 +1639,50 @@ export class CrowdsecDatabase {
     });
     if (result.changes > 0) {
       this.markDecisionDuplicateKey(params.$value ?? readOptionalString(decision?.value), index.simulated);
-      this.upsertDecisionSearchIndex(this.resolveDecisionInternalId(instanceId, params.$id), index.searchText);
+      this.upsertDecisionSearchIndex(internalId, index.searchText);
       return true;
     }
     return false;
   }
 
+  private getPrimaryInstanceId(): string {
+    if (this.cachedPrimaryInstanceId === undefined) {
+      this.cachedPrimaryInstanceId = this.getMeta('multi_instance_primary_id')?.value || 'default';
+    }
+    return this.cachedPrimaryInstanceId;
+  }
+
   private resolveAlertInternalId(instanceId: string, upstreamId: string | number): number {
+    const rawId = String(upstreamId);
+    const cacheKey = `${instanceId}\u0000${rawId}`;
+    if (this.lastResolvedAlertKey === cacheKey) return this.lastResolvedAlertInternalId;
     const existing = this.alertIdByUpstreamStatement
-      .get(instanceId, String(upstreamId)) as { id: number } | undefined;
-    if (existing) return Number(existing.id);
+      .get(instanceId, rawId) as { id: number } | undefined;
+    if (existing) {
+      const id = Number(existing.id);
+      this.lastResolvedAlertKey = cacheKey;
+      this.lastResolvedAlertInternalId = id;
+      return id;
+    }
     const numeric = Number(upstreamId);
-    const primaryId = this.getMeta('multi_instance_primary_id')?.value || 'default';
-    const numericOwner = Number.isSafeInteger(numeric) && numeric > 0
-      ? this.alertInstanceByIdStatement.get(numeric) as { instance_id: string } | undefined
-      : undefined;
-    if (instanceId === primaryId && Number.isSafeInteger(numeric) && numeric > 0 && !numericOwner) return numeric;
+    const primaryId = this.getPrimaryInstanceId();
+    if (instanceId === primaryId && Number.isSafeInteger(numeric) && numeric > 0) {
+      const numericOwner = this.alertInstanceByIdStatement.get(numeric) as { instance_id: string } | undefined;
+      if (!numericOwner) return numeric;
+    }
     const row = this.minimumAlertIdStatement.get() as { minimum: number | null };
     return row.minimum === null || row.minimum >= 0 ? -1 : row.minimum - 1;
   }
 
   private resolveDecisionInternalId(instanceId: string, upstreamId: string | number): string {
-    const existing = this.decisionIdByUpstreamStatement
-      .get(instanceId, String(upstreamId)) as { id: string } | undefined;
-    if (existing) return String(existing.id);
     const rawId = String(upstreamId);
-    const primaryId = this.getMeta('multi_instance_primary_id')?.value || 'default';
+    const existing = this.decisionIdByUpstreamStatement
+      .get(instanceId, rawId) as { id: string } | undefined;
+    if (existing) return String(existing.id);
+    const primaryId = this.getPrimaryInstanceId();
+    if (instanceId !== primaryId) return `${instanceId}\u001f${rawId}`;
     const owner = this.decisionInstanceByIdStatement.get(rawId) as { instance_id: string } | undefined;
-    return instanceId === primaryId && !owner ? rawId : `${instanceId}\u001f${rawId}`;
+    return !owner ? rawId : `${instanceId}\u001f${rawId}`;
   }
 
   updateDecision(params: DecisionUpdateParams): void {
@@ -1707,6 +1738,7 @@ export class CrowdsecDatabase {
     this.markDecisionDuplicateKeysByAlertIds(staleIds);
     const decisions = runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE alert_id IN', staleIds);
     const alerts = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', staleIds);
+    if (alerts > 0) this.lastResolvedAlertKey = null;
     this.deleteAlertSearchIndexes(staleIds);
     return { alerts, decisions };
   }
@@ -1769,6 +1801,7 @@ export class CrowdsecDatabase {
     this.markDecisionDuplicateKeysByAlertIds(normalizedIds);
     const decisions = runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE alert_id IN', normalizedIds);
     const alerts = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', normalizedIds);
+    if (alerts > 0) this.lastResolvedAlertKey = null;
     this.deleteAlertSearchIndexes(normalizedIds);
     return { alerts, decisions };
   }
@@ -2042,6 +2075,7 @@ export class CrowdsecDatabase {
 
   deleteAlert(id: string | number): void {
     this.deleteAlertStatement.run({ $id: id });
+    this.lastResolvedAlertKey = null;
     this.deleteAlertSearchIndex(id);
   }
 
@@ -2189,12 +2223,27 @@ export class CrowdsecDatabase {
     this.lastDecisionDuplicateRefreshAt = refreshAt;
     this.decisionDuplicateFlagsInitialized = refreshAt !== null && !dirty;
     this.decisionDuplicateFlagsDirty = dirty || refreshAt === null;
+    this.decisionDuplicateRefreshStateLoaded = true;
     this.ownsDecisionDuplicateDirtyMarker = false;
   }
 
   private markDecisionDuplicateKey(value: string | null | undefined, simulated: number | boolean | null | undefined): void {
-    if (!this.decisionDuplicateFlagsInitialized && this.decisionDuplicateDirtyKeys.size === 0) {
+    if (!this.decisionDuplicateRefreshStateLoaded && !this.decisionDuplicateFlagsInitialized && this.decisionDuplicateDirtyKeys.size === 0) {
       this.loadDecisionDuplicateRefreshState();
+    }
+    if (!this.decisionDuplicateFlagsInitialized) {
+      // A full duplicate pass is already required; skip tracking individual keys
+      // so bulk imports do not retain hundreds of thousands of map entries.
+      if (!this.decisionDuplicateFlagsDirty) {
+        this.db.prepare(`
+          INSERT INTO meta(key, value)
+          VALUES ('decision_duplicate_flags_dirty', 'true')
+          ON CONFLICT(key) DO UPDATE SET value = 'true'
+        `).run();
+        this.ownsDecisionDuplicateDirtyMarker = true;
+      }
+      this.decisionDuplicateFlagsDirty = true;
+      return;
     }
     const key: DecisionDuplicateKeyRow = {
       value: value ?? null,
@@ -2263,7 +2312,7 @@ export class CrowdsecDatabase {
       CREATE INDEX IF NOT EXISTS idx_decisions_duplicate_primary
       ON decisions(value, simulated, stop_at DESC, id)
     `);
-    if (!this.decisionDuplicateFlagsInitialized && this.decisionDuplicateDirtyKeys.size === 0) {
+    if (!this.decisionDuplicateRefreshStateLoaded && !this.decisionDuplicateFlagsInitialized && this.decisionDuplicateDirtyKeys.size === 0) {
       this.loadDecisionDuplicateRefreshState();
     }
     const mustRefreshAll = force
@@ -2271,40 +2320,45 @@ export class CrowdsecDatabase {
       || (this.decisionDuplicateFlagsDirty && !this.ownsDecisionDuplicateDirtyMarker && this.decisionDuplicateDirtyKeys.size === 0);
     if (mustRefreshAll) {
       onPhase?.('flagging duplicates across all decisions');
-      const result = this.db.prepare(`
-      WITH ranked AS (
-        SELECT
-          id,
-          ROW_NUMBER() OVER (
-            PARTITION BY instance_id, value, simulated
-            ORDER BY
-              stop_at DESC,
-              CASE WHEN id GLOB '[0-9]*' THEN CAST(id AS INTEGER) ELSE -1 END DESC,
-              id DESC
-          ) AS duplicate_rank
-        FROM decisions
-        WHERE stop_at > ?
-      ), desired AS (
-        SELECT
-          decisions.id,
-          CASE WHEN ranked.duplicate_rank > 1 THEN 1 ELSE 0 END AS is_duplicate
-        FROM decisions
-        LEFT JOIN ranked ON ranked.id = decisions.id
-      )
-      UPDATE decisions
-      SET is_duplicate = desired.is_duplicate
-      FROM desired
-      WHERE decisions.id = desired.id
-        AND decisions.is_duplicate <> desired.is_duplicate
-      `).run(now);
+      const refreshAll = this.db.transaction((timestamp: string) => {
+        const expired = this.db.prepare(`
+          UPDATE decisions
+          SET is_duplicate = 0
+          WHERE is_duplicate <> 0
+            AND stop_at <= ?
+        `).run(timestamp).changes;
+        const active = this.db.prepare(`
+          WITH ranked AS (
+            SELECT
+              id,
+              ROW_NUMBER() OVER (
+                PARTITION BY instance_id, value, simulated
+                ORDER BY
+                  stop_at DESC,
+                  CASE WHEN id GLOB '[0-9]*' THEN CAST(id AS INTEGER) ELSE -1 END DESC,
+                  id DESC
+              ) AS duplicate_rank
+            FROM decisions
+            WHERE stop_at > ?
+          )
+          UPDATE decisions
+          SET is_duplicate = CASE WHEN ranked.duplicate_rank > 1 THEN 1 ELSE 0 END
+          FROM ranked
+          WHERE decisions.id = ranked.id
+            AND decisions.is_duplicate <> (CASE WHEN ranked.duplicate_rank > 1 THEN 1 ELSE 0 END)
+        `).run(timestamp).changes;
+        return expired + active;
+      });
+      const changes = refreshAll(now);
       this.decisionDuplicateDirtyKeys.clear();
       this.decisionDuplicateFlagsDirty = false;
       this.decisionDuplicateFlagsInitialized = true;
+      this.decisionDuplicateRefreshStateLoaded = true;
       this.lastDecisionDuplicateRefreshAt = now;
       this.ownsDecisionDuplicateDirtyMarker = false;
       onPhase?.('saving duplicate refresh state');
       this.persistDecisionDuplicateRefreshState(now);
-      return result.changes;
+      return changes;
     }
 
     const uniqueKeys = new Map<string, DecisionDuplicateKeyRow>(this.decisionDuplicateDirtyKeys);
@@ -2450,6 +2504,9 @@ export class CrowdsecDatabase {
   setMeta(key: string, value: string): void {
     const statement = isStateSettingKey(key) ? this.setSettingStatement : this.setMetaStatement;
     statement.run(key, value);
+    if (key === 'multi_instance_primary_id') {
+      this.cachedPrimaryInstanceId = value || 'default';
+    }
   }
 
   isAuthMigrationDefaultDisabled(): boolean {

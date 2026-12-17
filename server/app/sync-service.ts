@@ -711,8 +711,10 @@ function buildAlertMutation(
   const decisions = alert.decisions || [];
   const alertSource = alert.source || null;
   const sourceValue = getAlertSourceValue(alertSource);
-  const targetSummary = getAlertTargetSummary(alert);
   const targets = getAlertTargets(alert);
+  const targetSummary = targets.length === 0
+    ? { target: '', count: 0 }
+    : { target: targets[0] || 'Unknown', count: Math.max(1, targets.length) };
   const target = targetSummary.target;
   const machine = resolveMachineName(alert);
   const simulated = isAlertSimulated(alert);
@@ -737,6 +739,10 @@ function buildAlertMutation(
 
   const currentDecisionIds: string[] = [];
   const decisionData: DecisionInsertParams[] = [];
+  const observedAtMs = Date.parse(observedAt);
+  const observedAtValid = Number.isFinite(observedAtMs);
+  let lastDuration: string | undefined;
+  let lastStopAt = '';
   for (const decision of decisions) {
     const decisionId = String(decision.id);
     if (reconcileDecisions) currentDecisionIds.push(decisionId);
@@ -747,7 +753,20 @@ function buildAlertMutation(
     // Bucket start time is for alert history; a decision is issued when the
     // alert is created, potentially many hours after the bucket started.
     const createdAt = decision.created_at || alert.created_at || alertHistoryAt;
-    const stopAt = resolveDecisionStopAt(decision, createdAt, observedAt);
+    let stopAt: string;
+    if (decision.stop_at) {
+      stopAt = decision.stop_at;
+    } else if (decision.duration && observedAtValid) {
+      if (decision.duration === lastDuration) {
+        stopAt = lastStopAt;
+      } else {
+        stopAt = new Date(observedAtMs + parseGoDuration(decision.duration)).toISOString();
+        lastDuration = decision.duration;
+        lastStopAt = stopAt;
+      }
+    } else {
+      stopAt = createdAt;
+    }
 
     const enrichedDecision = {
       ...decision,
@@ -881,19 +900,6 @@ function* createSyncWriteBatches(
   }
 
   if (batch.length > 0) yield batch;
-}
-
-function resolveDecisionStopAt(decision: AlertDecision, createdAt: string, observedAt: string): string {
-  if (decision.stop_at) {
-    return decision.stop_at;
-  }
-  if (decision.duration) {
-    const observedAtMs = Date.parse(observedAt);
-    if (Number.isFinite(observedAtMs)) {
-      return new Date(observedAtMs + parseGoDuration(decision.duration)).toISOString();
-    }
-  }
-  return createdAt;
 }
 
 async function reconcileSyncedAlertWindow(
@@ -1057,8 +1063,10 @@ function buildAlertDecisionComparison(
   }
 
   const { decisions: _incomingDecisions, ...incomingAlertMetadata } = alert;
-  const targetSummary = getAlertTargetSummary(alert);
   const targets = getAlertTargets(alert);
+  const targetSummary = targets.length === 0
+    ? { target: '', count: 0 }
+    : { target: targets[0] || 'Unknown', count: Math.max(1, targets.length) };
   const incomingMetadata = {
     ...incomingAlertMetadata,
     target: targetSummary.target,
@@ -1113,8 +1121,10 @@ function getAlertSyncDelta(
   }
 
   const { decisions: _incomingDecisions, ...incomingAlertMetadata } = alert;
-  const targetSummary = getAlertTargetSummary(alert);
   const targets = getAlertTargets(alert);
+  const targetSummary = targets.length === 0
+    ? { target: '', count: 0 }
+    : { target: targets[0] || 'Unknown', count: Math.max(1, targets.length) };
   const incomingMetadata = {
     ...incomingAlertMetadata,
     target: targetSummary.target,

@@ -32,7 +32,56 @@ function getCachedFormatter(
   return formatter;
 }
 
+function readPositiveDigits(value: string, start: number, count: number): number {
+  let result = 0;
+  for (let offset = 0; offset < count; offset += 1) {
+    const digit = value.charCodeAt(start + offset) - 48;
+    if (digit < 0 || digit > 9) return -1;
+    result = result * 10 + digit;
+  }
+  return result;
+}
+
+/** Fast check for canonical `YYYY-MM-DDTHH:MM:SS.sssZ` strings so already-normalized timestamps skip Date allocation. */
+function isCanonicalIsoTimestamp(value: string): boolean {
+  if (
+    value.length !== 24
+    || value.charCodeAt(23) !== 90
+    || value.charCodeAt(10) !== 84
+    || value.charCodeAt(19) !== 46
+    || value.charCodeAt(4) !== 45
+    || value.charCodeAt(7) !== 45
+    || value.charCodeAt(13) !== 58
+    || value.charCodeAt(16) !== 58
+  ) {
+    return false;
+  }
+  const year = readPositiveDigits(value, 0, 4);
+  const month = readPositiveDigits(value, 5, 2);
+  const day = readPositiveDigits(value, 8, 2);
+  const hour = readPositiveDigits(value, 11, 2);
+  const minute = readPositiveDigits(value, 14, 2);
+  const second = readPositiveDigits(value, 17, 2);
+  const ms = readPositiveDigits(value, 20, 3);
+  if (
+    year < 0
+    || month < 1 || month > 12
+    || day < 1
+    || hour < 0 || hour > 23
+    || minute < 0 || minute > 59
+    || second < 0 || second > 59
+    || ms < 0
+  ) {
+    return false;
+  }
+  const maxDay = month === 2
+    ? ((year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28)
+    : (month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31);
+  return day <= maxDay;
+}
+
 export function normalizeIsoTimestamp(value: string): string {
+  if (isCanonicalIsoTimestamp(value)) return value;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : value;
 }
@@ -96,13 +145,12 @@ export function formatDateTime(
   return `${formatCustomDate(date, dateFormat, timeZone)}, ${date.toLocaleTimeString(undefined, options)}`;
 }
 
-export function getDateTimeKey(
-  isoString: string,
+export function getDateTimeKeyFromTimestamp(
+  timestamp: number,
   includeHour: boolean,
   timezoneOffsetMinutes: number,
   timeZone: string | null = null,
 ): string {
-  const source = new Date(isoString);
   if (timeZone) {
     const formatterKey = `${timeZone}\u0000${includeHour ? 'hour' : 'day'}`;
     const parts = getCachedFormatter(dateTimeKeyFormatters, formatterKey, {
@@ -111,7 +159,7 @@ export function getDateTimeKey(
       month: '2-digit',
       day: '2-digit',
       ...(includeHour ? { hour: '2-digit' as const, hourCycle: 'h23' as const } : {}),
-    }).formatToParts(source);
+    }).formatToParts(timestamp);
     let year = '';
     let month = '';
     let day = '';
@@ -126,13 +174,22 @@ export function getDateTimeKey(
     return includeHour ? `${dateKey}T${hour}` : dateKey;
   }
 
-  const localDate = new Date(source.getTime() - timezoneOffsetMinutes * 60_000);
+  const localDate = new Date(timestamp - timezoneOffsetMinutes * 60_000);
   const year = localDate.getUTCFullYear();
   const month = String(localDate.getUTCMonth() + 1).padStart(2, '0');
   const day = String(localDate.getUTCDate()).padStart(2, '0');
   return includeHour
     ? `${year}-${month}-${day}T${String(localDate.getUTCHours()).padStart(2, '0')}`
     : `${year}-${month}-${day}`;
+}
+
+export function getDateTimeKey(
+  isoString: string,
+  includeHour: boolean,
+  timezoneOffsetMinutes: number,
+  timeZone: string | null = null,
+): string {
+  return getDateTimeKeyFromTimestamp(Date.parse(isoString), includeHour, timezoneOffsetMinutes, timeZone);
 }
 
 export function getTimeZoneOffsetMs(date: Date, timeZone: string): number {

@@ -85,6 +85,8 @@ export interface DashboardStatsCache {
   alerts: RecordTable<DashboardAlertStatsRecord>;
   decisions: RecordTable<DashboardDecisionStatsRecord>;
   totals: DashboardStatsTotals;
+  /** False when every decision row already carries a valid 2-letter country code. */
+  hasDecisionsWithoutCountry?: boolean;
 }
 
 export interface DashboardAlertStatsRecord {

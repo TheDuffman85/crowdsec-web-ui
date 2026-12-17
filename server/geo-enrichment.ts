@@ -102,6 +102,18 @@ function locatableScope(scope: unknown): boolean {
   return normalized === 'ip' || normalized === 'range';
 }
 
+function locatableParsedSourceValue(source: AlertSource | null | undefined): ParsedIpValue | null {
+  if (!source || !locatableScope(source.scope)) return null;
+  for (const candidate of [source.ip, source.value]) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (!trimmed || isUnspecifiedAddress(trimmed)) continue;
+    const parsed = parseIpValue(trimmed);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 /** The address or range an alert source names, if it can be located. */
 export function locatableSourceValue(source: AlertSource | null | undefined): string | undefined {
   if (!source || !locatableScope(source.scope)) return undefined;
@@ -190,7 +202,9 @@ export function createGeoEnricher(options: {
       };
     }
     // A range is looked up by its network address.
-    const geolocation = geolocator.lookup(parsed.address);
+    const geolocation = geolocator.lookupParsed
+      ? geolocator.lookupParsed(parsed)
+      : geolocator.lookup(parsed.address);
     return geolocation ? { ...geolocation, source: 'ip-database', range: parsed.range, local: false } : null;
   }
 
@@ -272,8 +286,7 @@ export function createGeoEnricher(options: {
       for (const alert of alerts) {
         if (slicer.due()) await slicer.pause();
         let next = alert;
-        const sourceValue = locatableSourceValue(alert.source);
-        const parsedSource = sourceValue ? parseIpValue(sourceValue) : null;
+        const parsedSource = locatableParsedSourceValue(alert.source);
         if (alert.source && parsedSource && sourceNeedsLocation(alert.source)) {
           const located = locateParsed(parsedSource, location);
           const source = located ? enrichSource(alert.source, located) : null;

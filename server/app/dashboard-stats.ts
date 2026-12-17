@@ -8,7 +8,7 @@ import type {
 import { normalizeMachineId } from '../../shared/machine';
 import { matchesIpSearchValue } from '../../shared/search';
 import { isUnspecifiedSourceAddress } from '../../shared/source';
-import { getDateTimeKey, getTimeZoneOffsetMs, getZonedHourlyBucketKeys } from '../utils/date-time';
+import { getDateTimeKey, getDateTimeKeyFromTimestamp, getTimeZoneOffsetMs, getZonedHourlyBucketKeys } from '../utils/date-time';
 import {
   addDashboardAttackLocation,
   dashboardAttackLocationData,
@@ -140,21 +140,103 @@ export function matchesDashboardDateRange(
  * accumulators whose top lists are never read (the date slider), so a
  * Dashboard build does not fill those maps for every alert a second time.
  */
+export function addDashboardAlertBucketsFields(
+  accumulator: DashboardStatsAccumulator,
+  simulated: boolean,
+  bucketKey: string,
+): void {
+  accumulator.alerts += 1;
+
+  const bucketMap = simulated ? accumulator.simulatedAlertBuckets : accumulator.liveAlertBuckets;
+  incrementCount(bucketMap, bucketKey);
+
+  if (simulated) {
+    accumulator.simulatedAlerts += 1;
+  } else {
+    accumulator.liveAlerts += 1;
+  }
+}
+
 export function addDashboardAlertBuckets(
   accumulator: DashboardStatsAccumulator,
   alert: DashboardAlertStatsRecord,
   filters: DashboardStatsFilters,
   bucketKey = getDashboardBucketKey(alert.createdAt, filters),
 ): void {
-  accumulator.alerts += 1;
+  addDashboardAlertBucketsFields(accumulator, alert.simulated, bucketKey);
+}
 
-  const bucketMap = alert.simulated ? accumulator.simulatedAlertBuckets : accumulator.liveAlertBuckets;
-  incrementCount(bucketMap, bucketKey);
+export function addDashboardAlertFields(
+  accumulator: DashboardStatsAccumulator,
+  simulated: boolean,
+  country: string | undefined,
+  scenario: string | undefined,
+  asName: string | undefined,
+  ip: string | undefined,
+  target: string | undefined,
+  machineId: string | undefined,
+  machine: string | undefined,
+  bucketKey: string,
+): void {
+  addDashboardAlertBucketsFields(accumulator, simulated, bucketKey);
 
-  if (alert.simulated) {
-    accumulator.simulatedAlerts += 1;
-  } else {
-    accumulator.liveAlerts += 1;
+  // Country codes are stored uppercased, so CrowdSec's "Unknown" arrives as UNKNOWN.
+  if (country && country.toUpperCase() !== 'UNKNOWN') {
+    const current = accumulator.countries.get(country);
+    if (current) {
+      current.count += 1;
+      if (simulated) current.simulatedCount += 1;
+      else current.liveCount += 1;
+    } else {
+      accumulator.countries.set(country, {
+        count: 1,
+        liveCount: simulated ? 0 : 1,
+        simulatedCount: simulated ? 1 : 0,
+      });
+    }
+  }
+
+  if (scenario) {
+    incrementCount(accumulator.scenarios, scenario);
+  }
+
+  if (asName && asName !== 'Unknown') {
+    incrementCount(accumulator.asNames, asName);
+  }
+
+  // Blocklist alerts carry a placeholder source, which is not an attacker.
+  if (ip && !isUnspecifiedSourceAddress(ip)) {
+    const current = accumulator.ips.get(ip);
+    if (current) {
+      current.count += 1;
+      if (current.countryCode === undefined && country) {
+        current.countryCode = normalizeDashboardCountryCode(country);
+      }
+    } else {
+      accumulator.ips.set(ip, {
+        count: 1,
+        countryCode: country ? normalizeDashboardCountryCode(country) : undefined,
+      });
+    }
+  }
+
+  if (target && target !== 'Unknown' && target !== 'N/A') {
+    incrementCount(accumulator.targets, target);
+  }
+
+  // Rank by the same value the `machine` Quick Filter facet uses (the
+  // normalized machine ID, falling back to the resolved name) so card rows and
+  // stored selections refer to the same machine. `machine` is resolved at
+  // index time (alias, then ID) and is shown as the label.
+  const machineKey = normalizeMachineId(machineId) || machine;
+  if (machineKey) {
+    const current = accumulator.machines.get(machineKey);
+    if (current) {
+      current.count += 1;
+      if (machine) current.label = machine;
+    } else {
+      accumulator.machines.set(machineKey, { count: 1, label: machine || machineKey });
+    }
   }
 }
 
@@ -164,53 +246,33 @@ export function addDashboardAlert(
   filters: DashboardStatsFilters,
   bucketKey = getDashboardBucketKey(alert.createdAt, filters),
 ): void {
-  addDashboardAlertBuckets(accumulator, alert, filters, bucketKey);
+  addDashboardAlertFields(
+    accumulator,
+    alert.simulated,
+    alert.country,
+    alert.scenario,
+    alert.asName,
+    alert.ip,
+    alert.target,
+    alert.machineId,
+    alert.machine,
+    bucketKey,
+  );
+}
 
-  // Country codes are stored uppercased, so CrowdSec's "Unknown" arrives as UNKNOWN.
-  if (alert.country && alert.country.toUpperCase() !== 'UNKNOWN') {
-    const current = accumulator.countries.get(alert.country) || { count: 0, liveCount: 0, simulatedCount: 0 };
-    current.count += 1;
-    if (alert.simulated) {
-      current.simulatedCount += 1;
-    } else {
-      current.liveCount += 1;
-    }
-    accumulator.countries.set(alert.country, current);
-  }
-
-  if (alert.scenario) {
-    incrementCount(accumulator.scenarios, alert.scenario);
-  }
-
-  if (alert.asName && alert.asName !== 'Unknown') {
-    incrementCount(accumulator.asNames, alert.asName);
-  }
-
-  // Blocklist alerts carry a placeholder source, which is not an attacker.
-  if (alert.ip && !isUnspecifiedSourceAddress(alert.ip)) {
-    const current = accumulator.ips.get(alert.ip) || { count: 0 };
-    current.count += 1;
-    current.countryCode ??= normalizeDashboardCountryCode(alert.country);
-    accumulator.ips.set(alert.ip, current);
-  }
-
-  if (alert.target && alert.target !== 'Unknown' && alert.target !== 'N/A') {
-    incrementCount(accumulator.targets, alert.target);
-  }
-
-  // Rank by the same value the `machine` Quick Filter facet uses (the
-  // normalized machine ID, falling back to the resolved name) so card rows and
-  // stored selections refer to the same machine. `machine` is resolved at
-  // index time (alias, then ID) and is shown as the label.
-  const machineKey = normalizeMachineId(alert.machineId) || alert.machine;
-  if (machineKey) {
-    const current = accumulator.machines.get(machineKey);
-    if (current) {
-      current.count += 1;
-      if (alert.machine) current.label = alert.machine;
-    } else {
-      accumulator.machines.set(machineKey, { count: 1, label: alert.machine || machineKey });
-    }
+export function addDashboardDecisionFields(
+  accumulator: DashboardDecisionAccumulator,
+  simulated: boolean,
+  isActive: boolean,
+  bucketKey: string,
+): void {
+  const bucketMap = simulated ? accumulator.simulatedDecisionBuckets : accumulator.liveDecisionBuckets;
+  incrementCount(bucketMap, bucketKey);
+  if (isActive) {
+    const activeBucketMap = simulated
+      ? accumulator.activeSimulatedDecisionBuckets
+      : accumulator.activeLiveDecisionBuckets;
+    incrementCount(activeBucketMap, bucketKey);
   }
 }
 
@@ -221,14 +283,7 @@ export function addDashboardDecision(
   isActive: boolean,
   bucketKey = getDashboardBucketKey(decision.createdAt, filters),
 ): void {
-  const bucketMap = decision.simulated ? accumulator.simulatedDecisionBuckets : accumulator.liveDecisionBuckets;
-  incrementCount(bucketMap, bucketKey);
-  if (isActive) {
-    const activeBucketMap = decision.simulated
-      ? accumulator.activeSimulatedDecisionBuckets
-      : accumulator.activeLiveDecisionBuckets;
-    incrementCount(activeBucketMap, bucketKey);
-  }
+  addDashboardDecisionFields(accumulator, decision.simulated, isActive, bucketKey);
 }
 
 export function selectDashboardDecisionPrimary(
@@ -272,39 +327,80 @@ export function normalizeDashboardCoordinate(value: unknown, minimum: number, ma
   return Number.isFinite(coordinate) && coordinate >= minimum && coordinate <= maximum ? coordinate : undefined;
 }
 
-export function addDashboardDecisionCountry(
+export function addDashboardDecisionCountryFields(
   accumulator: DashboardDecisionAccumulator,
-  decision: DashboardDecisionStatsRecord,
+  simulated: boolean,
   country: string | undefined,
   isActive: boolean,
 ): void {
   const countryCode = normalizeDashboardCountryCode(country);
   if (!countryCode) return;
 
-  const current = accumulator.countries.get(countryCode) || {
-    liveDecisionCount: 0,
-    simulatedDecisionCount: 0,
-    activeLiveDecisionCount: 0,
-    activeSimulatedDecisionCount: 0,
-  };
-  if (decision.simulated) {
-    current.simulatedDecisionCount += 1;
-    if (isActive) current.activeSimulatedDecisionCount += 1;
-  } else {
-    current.liveDecisionCount += 1;
-    if (isActive) current.activeLiveDecisionCount += 1;
+  const current = accumulator.countries.get(countryCode);
+  if (current) {
+    if (simulated) {
+      current.simulatedDecisionCount += 1;
+      if (isActive) current.activeSimulatedDecisionCount += 1;
+    } else {
+      current.liveDecisionCount += 1;
+      if (isActive) current.activeLiveDecisionCount += 1;
+    }
+    return;
   }
-  accumulator.countries.set(countryCode, current);
+
+  accumulator.countries.set(countryCode, {
+    liveDecisionCount: simulated ? 0 : 1,
+    simulatedDecisionCount: simulated ? 1 : 0,
+    activeLiveDecisionCount: !simulated && isActive ? 1 : 0,
+    activeSimulatedDecisionCount: simulated && isActive ? 1 : 0,
+  });
+}
+
+export function addDashboardDecisionCountry(
+  accumulator: DashboardDecisionAccumulator,
+  decision: DashboardDecisionStatsRecord,
+  country: string | undefined,
+  isActive: boolean,
+): void {
+  addDashboardDecisionCountryFields(accumulator, decision.simulated, country, isActive);
 }
 
 export function incrementCount(map: Map<string, number>, key: string): void {
   map.set(key, (map.get(key) || 0) + 1);
 }
 
+/**
+ * Picks the `limit` entries with the highest score in one pass without
+ * materializing or sorting the whole map. Ties keep insertion order, matching
+ * a stable descending sort.
+ */
+function selectTopEntries<K, V>(
+  map: Map<K, V>,
+  limit: number,
+  scoreOf: (value: V) => number,
+): Array<[K, V]> {
+  if (limit <= 0 || map.size === 0) return [];
+  const top: Array<[K, V]> = [];
+  const scores: number[] = [];
+  for (const entry of map.entries()) {
+    const score = scoreOf(entry[1]);
+    if (top.length === limit && score <= scores[limit - 1]) continue;
+    let position = top.length;
+    while (position > 0 && scores[position - 1] < score) position -= 1;
+    if (position < limit) {
+      top.splice(position, 0, entry);
+      scores.splice(position, 0, score);
+      if (top.length > limit) {
+        top.pop();
+        scores.pop();
+      }
+    }
+  }
+  return top;
+}
+
 export function topDashboardEntries(map: Map<string, number>, limit = 10): DashboardStatListItem[] {
-  return Array.from(map.entries())
-    .sort((left, right) => right[1] - left[1])
-    .slice(0, limit)
+  return selectTopEntries(map, limit, (count) => count)
     .map(([label, count]) => ({ label, count }));
 }
 
@@ -312,9 +408,7 @@ export function dashboardCountryList(
   countries: DashboardStatsAccumulator['countries'],
   limit: number,
 ): DashboardStatListItem[] {
-  return Array.from(countries.entries())
-    .sort((left, right) => right[1].count - left[1].count)
-    .slice(0, limit)
+  return selectTopEntries(countries, limit, (summary) => summary.count)
     .map(([code, summary]) => ({
       label: getCountryName(code) || code,
       value: code,
@@ -327,9 +421,7 @@ export function dashboardMachineList(
   machines: DashboardStatsAccumulator['machines'],
   limit: number,
 ): DashboardStatListItem[] {
-  return Array.from(machines.entries())
-    .sort((left, right) => right[1].count - left[1].count)
-    .slice(0, limit)
+  return selectTopEntries(machines, limit, (summary) => summary.count)
     .map(([machineId, summary]) => ({
       label: summary.label,
       value: machineId,
@@ -341,9 +433,7 @@ export function dashboardIpList(
   ips: DashboardStatsAccumulator['ips'],
   limit: number,
 ): DashboardStatListItem[] {
-  return Array.from(ips.entries())
-    .sort((left, right) => right[1].count - left[1].count)
-    .slice(0, limit)
+  return selectTopEntries(ips, limit, (summary) => summary.count)
     .map(([ip, summary]) => ({
       label: ip,
       count: summary.count,
@@ -447,6 +537,15 @@ export function getDashboardBucketKeys(
 
 export function getDashboardBucketKey(isoString: string, filters: DashboardStatsFilters): string {
   return getDateTimeKey(isoString, filters.granularity === 'hour', filters.timezoneOffsetMinutes, filters.timeZone);
+}
+
+export function getDashboardBucketKeyFromTimestamp(timestamp: number, filters: DashboardStatsFilters): string {
+  return getDateTimeKeyFromTimestamp(
+    timestamp,
+    filters.granularity === 'hour',
+    filters.timezoneOffsetMinutes,
+    filters.timeZone,
+  );
 }
 
 export function parseDashboardWallKey(key: string): Date {
