@@ -3169,7 +3169,7 @@ async function buildDashboardStatsResponse(
   );
   const alertInstanceIdAt = statsIndex.alerts.column('instanceId');
   const dashboardAlertKindByRef = new Map<string, string>();
-  if (compiledDashboardDecisionSearch.ok) {
+  if (compiledDashboardDecisionSearch.ok && compiledDashboardDecisionSearch.ast !== null) {
     const alertKindAt = statsIndex.alerts.column('kind');
     const alertIdAt = statsIndex.alerts.column('id');
     for (let index = 0; index < statsIndex.alerts.length; index += 1) {
@@ -3179,7 +3179,7 @@ async function buildDashboardStatsResponse(
       }
     }
   }
-  const dashboardSearchPredicate = compiledDashboardSearch.ok
+  const dashboardSearchPredicate = compiledDashboardSearch.ok && compiledDashboardSearch.ast !== null
     ? (alert: DashboardAlertStatsRecord) => compiledDashboardSearch.predicate({
       id: alert.id,
       instance_id: alert.instanceId,
@@ -3208,7 +3208,7 @@ async function buildDashboardStatsResponse(
       simulated: alert.simulated,
     })
     : null;
-  const dashboardDecisionSearchPredicate = compiledDashboardDecisionSearch.ok
+  const dashboardDecisionSearchPredicate = compiledDashboardDecisionSearch.ok && compiledDashboardDecisionSearch.ast !== null
     ? (decision: DashboardDecisionStatsRecord) => compiledDashboardDecisionSearch.predicate({
       id: decision.id,
       instance_id: decision.instanceId,
