@@ -1,5 +1,5 @@
 import { DatabaseWorker } from './database-worker';
-import { isWorkerReadyMessage } from './worker-lifecycle';
+import { isWorkerReadyMessage, WORKER_IDLE_TIMEOUT_MS } from './worker-lifecycle';
 
 // Separate instances isolate consolidation from historical reads and from all
 // existing application query pools. Each process handles one request at a time.
@@ -9,19 +9,29 @@ export class StatisticsWorkerClient {
   private pending = 0;
   private nextId = 0;
   private closed = false;
+  private idleTimeout?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly options: { dbPath: string; timeZone?: string; readonly?: boolean; walEnabled: boolean; incrementalVacuumEnabled: boolean; journalSizeLimitBytes: number }) {}
+  constructor(private readonly options: { dbPath: string; timeZone?: string; readonly?: boolean; walEnabled: boolean; incrementalVacuumEnabled: boolean; journalSizeLimitBytes: number; idleTimeoutMs?: number }) {}
 
   request<T>(request: Record<string, unknown>): Promise<T> {
     if (this.closed) return Promise.reject(new Error('Statistics worker closed'));
     if (this.pending >= 8) return Promise.reject(new Error('Statistics query queue is full; retry shortly'));
     this.pending++;
+    clearTimeout(this.idleTimeout);
     const operation = this.queue.then(() => this.dispatch<T>(request));
-    this.queue = operation.catch(() => undefined).finally(() => { this.pending--; });
+    this.queue = operation.catch(() => undefined).finally(() => { if (--this.pending === 0) this.retireWhenIdle(); });
     return operation;
   }
 
-  close(): void { this.closed = true; void this.worker?.terminate(); this.worker = null; }
+  close(): void { this.closed = true; clearTimeout(this.idleTimeout); this.retire(); }
+
+  private retire(): void { void this.worker?.terminate(); this.worker = null; }
+
+  private retireWhenIdle(): void {
+    if (this.closed) return;
+    this.idleTimeout = setTimeout(() => this.retire(), this.options.idleTimeoutMs ?? WORKER_IDLE_TIMEOUT_MS);
+    this.idleTimeout.unref();
+  }
 
   private dispatch<T>(request: Record<string, unknown>): Promise<T> {
     if (this.closed) return Promise.reject(new Error('Statistics worker closed'));

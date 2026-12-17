@@ -1,5 +1,5 @@
 import { DatabaseWorker as Worker } from './database-worker';
-import { isWorkerReadyMessage, terminateWorker, type WorkerReadyMessage } from './worker-lifecycle';
+import { isWorkerReadyMessage, terminateWorker, WORKER_IDLE_TIMEOUT_MS, type WorkerReadyMessage } from './worker-lifecycle';
 
 type QueryMethod = 'all' | 'get';
 
@@ -29,6 +29,7 @@ type WorkerSlot = {
   worker: Worker;
   currentId: number | null;
   retiring: boolean;
+  idleTimeout?: ReturnType<typeof setTimeout>;
 };
 
 type QueryOptions = {
@@ -57,6 +58,7 @@ export class DatabaseQueryWorker {
   private readonly timeoutMs: number;
   private readonly queueTimeoutMs: number;
   private readonly maxWorkers: number;
+  private readonly idleTimeoutMs: number;
   private nextId = 1;
   private closed = false;
   private readonly pending = new Map<number, PendingQuery>();
@@ -68,11 +70,13 @@ export class DatabaseQueryWorker {
     timeoutMs?: number;
     queueTimeoutMs?: number;
     maxWorkers?: number;
+    idleTimeoutMs?: number;
   }) {
     this.dbPath = options.dbPath;
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.queueTimeoutMs = options.queueTimeoutMs ?? this.timeoutMs;
     this.maxWorkers = Math.max(1, options.maxWorkers ?? 3);
+    this.idleTimeoutMs = options.idleTimeoutMs ?? WORKER_IDLE_TIMEOUT_MS;
   }
 
   all<T>(sql: string, params: unknown[] = [], options: QueryOptions = {}): Promise<T[]> {
@@ -87,6 +91,7 @@ export class DatabaseQueryWorker {
     this.closed = true;
     this.rejectPending(new Error('Database query worker closed'));
     for (const slot of this.workers) {
+      clearTimeout(slot.idleTimeout);
       terminateWorker(slot.worker);
     }
     this.workers.clear();
@@ -166,6 +171,7 @@ export class DatabaseQueryWorker {
         continue;
       }
 
+      clearTimeout(slot.idleTimeout);
       pending.worker = slot;
       pending.startedAt = Date.now();
       if (pending.timeout) clearTimeout(pending.timeout);
@@ -263,6 +269,13 @@ export class DatabaseQueryWorker {
       pending.resolve(message.rows);
     }
     this.dispatch();
+    this.retireWhenIdle(slot);
+  }
+
+  private retireWhenIdle(slot: WorkerSlot): void {
+    if (slot.retiring || slot.currentId !== null) return;
+    slot.idleTimeout = setTimeout(() => this.restartWorker(slot), this.idleTimeoutMs);
+    slot.idleTimeout.unref();
   }
 
   private handleWorkerFailure(slot: WorkerSlot, error: Error): void {
@@ -284,6 +297,7 @@ export class DatabaseQueryWorker {
     // Retiring processes count toward capacity until exit, preventing timeout
     // storms from spawning an unbounded number of native SQLite operations.
     slot.retiring = true;
+    clearTimeout(slot.idleTimeout);
     slot.currentId = null;
     terminateWorker(slot.worker);
     this.dispatch();

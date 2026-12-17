@@ -155,6 +155,12 @@ ENV DOCKER_IMAGE_REF=$DOCKER_IMAGE_REF
 ENV NODE_ENV=production
 # The server records the port it listens on here for the health check
 ENV HEALTHCHECK_PORT_FILE=/tmp/crowdsec-web-ui.port
+# glibc keeps freed memory in per-thread arenas and only returns large blocks
+# lazily. Fewer arenas and a lower mmap threshold hand memory back to the OS
+# after query bursts. Only applies to the glibc based image.
+ENV MALLOC_ARENA_MAX=2 \
+    MALLOC_TRIM_THRESHOLD_=131072 \
+    MALLOC_MMAP_THRESHOLD_=131072
 
 # Copy backend dependencies built for this platform
 COPY --from=prod-deps /app/node_modules ./node_modules

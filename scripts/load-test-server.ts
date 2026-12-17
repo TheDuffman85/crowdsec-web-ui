@@ -78,6 +78,8 @@ const metricsFleetBouncers = parseIntegerEnv('LOADTEST_METRICS_BOUNCERS', 0);
 const metricsFleetMachines = parseIntegerEnv('LOADTEST_METRICS_MACHINES', 0);
 const metricsFleetEnabled = metricsFleetBouncers > 0 || metricsFleetMachines > 0;
 const statisticsProfile = process.env.LOADTEST_STATISTICS === 'true';
+/** Simulated LAPI response time for alert lists, like a LAPI reached over the network. */
+const lapiAlertLatencyMs = parseIntegerEnv('LOADTEST_LAPI_LATENCY_MS', 0);
 /** Statistics profiles: CrowdSec issues no decision for in-band AppSec blocks or unprofiled scenarios. */
 const receivesDecisions = (alert: AlertRecord) => !statisticsProfile || statisticsScenarioBans(alert.scenario);
 
@@ -1242,7 +1244,10 @@ const fakeLapiClient = {
     since: string | null = null,
     until: string | null = null,
     filters: LoadTestFetchFilters = {},
-  ) => loadSyntheticAlerts(since, until, filters),
+  ) => {
+    if (lapiAlertLatencyMs > 0) await new Promise((resolve) => setTimeout(resolve, lapiAlertLatencyMs));
+    return loadSyntheticAlerts(since, until, filters);
+  },
   getAlertById: async (alertId: string | number) => {
     const dynamicAlert = dynamicAlerts.get(String(alertId));
     if (dynamicAlert) return dynamicAlert;
