@@ -86,6 +86,11 @@ describe('createApp API responses', () => {
       expect(secondPage.data.map((alert) => alert.id)).not.toEqual(firstPage.data.map((alert) => alert.id));
       expect(countCalls()).toHaveLength(2);
       expect(windowCalls()).toHaveLength(1);
+      const other = await controller.fetch(new Request(
+        'http://localhost/crowdsec/api/alerts/sessions?country=NL',
+      ));
+      expect(await other.json()).toMatchObject({ pagination: { total_alerts: 0, unfiltered_total_alerts: 25 } });
+      expect(countCalls()).toHaveLength(3);
 
       const q = encodeURIComponent('date>=2026-12-16T06 AND date<=2026-12-16T17');
       const range = await controller.fetch(new Request(
