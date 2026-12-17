@@ -100,6 +100,7 @@ const SYNC_SECONDARY_INDEX_NAMES = [
   'idx_alerts_scenario_created_at',
   'idx_alerts_filters',
   'idx_alerts_instance_created',
+  'idx_alerts_instance_simulated_created',
   'idx_decisions_stop_at',
   'idx_decisions_alert_summary',
   'idx_decisions_value',
@@ -143,6 +144,7 @@ const CREATE_SYNC_SECONDARY_INDEXES_SQL = `
     region, city, machine, origins, message, upstream_id, simulated, created_at DESC, id DESC
   );
   CREATE INDEX IF NOT EXISTS idx_alerts_instance_created ON alerts(instance_id, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_alerts_instance_simulated_created ON alerts(instance_id, simulated, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_decisions_stop_at ON decisions(stop_at);
   CREATE INDEX IF NOT EXISTS idx_decisions_alert_summary ON decisions(alert_id, origin, simulated, stop_at);
   CREATE INDEX IF NOT EXISTS idx_decisions_value ON decisions(value);
