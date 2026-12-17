@@ -14,6 +14,26 @@ afterEach(() => {
 });
 
 describe('DatabaseQueryWorker', () => {
+  test('reports slow reads by label without logging SQL or parameters', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-query-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    new CrowdsecDatabase({ cachePath: dbPath }).close();
+    const worker = new DatabaseQueryWorker({ dbPath });
+    workers.push(worker);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const read = worker.get('SELECT ? AS value', ['private'], { label: 'alert page IDs' });
+      now.mockReturnValue(1200);
+      await read;
+      expect(warn.mock.calls).toEqual([['[query-worker] Slow alert page IDs: queue=0ms, execution=1100ms.']]);
+    } finally {
+      now.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   test('falls back to SQLite planning while optional bootstrap indexes are absent', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-query-worker-'));
     tempDirs.push(dir);

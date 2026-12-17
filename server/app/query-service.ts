@@ -449,7 +449,7 @@ async function queryAlertListCounts(
   const basePromise = queryAlertCountAndOldest(baseWhere);
   const promise = Promise.all([
     basePromise,
-    sameQuery ? basePromise : queryAlertCountAndOldest(filteredWhere, filteredIndexHint),
+    sameQuery ? basePromise : queryAlertCountAndOldest(filteredWhere, filteredIndexHint, 'filtered alert count'),
   ]).then(([base, filtered]) => {
     const oldest = [base.oldestCreatedAt, filtered.oldestCreatedAt]
       .filter((value): value is string => Boolean(value))
@@ -480,10 +480,12 @@ async function queryAlertListCounts(
 async function queryAlertCountAndOldest(
   where: SqlWhere,
   indexHint: '' | 'INDEXED BY idx_alerts_filters' = '',
+  label = 'baseline alert count',
 ): Promise<{ count: number; oldestCreatedAt: string | null }> {
   const row = await queryWorker.get<{ count: number; oldest_created_at: string | null }>(
     `SELECT COUNT(*) AS count, MIN(created_at) AS oldest_created_at FROM alerts ${indexHint} ${where.toSql()}`,
     where.params,
+    { label },
   );
   return {
     count: Number(row.count) || 0,
@@ -514,7 +516,7 @@ async function queryAlertPageWindow(
         ORDER BY created_at DESC, id DESC
         LIMIT ? OFFSET ?
       )
-    `, [...where.params, limit, offset]),
+    `, [...where.params, limit, offset], { label: 'alert page IDs' }),
   ]).then(([counts, row]) => {
     const ids = JSON.parse(row.ids || '[]') as number[];
     const entry = alertListPageWindowCache.get(cacheKey);
@@ -540,7 +542,7 @@ async function queryAlertRowsByInternalIds(internalIds: number[]): Promise<Norma
       SELECT ${ALERT_RECORD_COLUMNS}
       FROM alerts
       WHERE id IN (${chunk.map(() => '?').join(',')})
-    `, chunk));
+    `, chunk, { label: 'alert page rows' }));
   }
   const order = new Map(internalIds.map((id, index) => [String(id), index]));
   rows.sort((left, right) => (
@@ -640,7 +642,7 @@ async function scanAlertSessions(where: SqlWhere, windowSize: number): Promise<A
       ${batchWhere.toSql()}
       ORDER BY created_at DESC, id DESC
       LIMIT ?
-    `, [...batchWhere.params, ALERT_SESSION_SCAN_BATCH_SIZE]);
+    `, [...batchWhere.params, ALERT_SESSION_SCAN_BATCH_SIZE], { label: 'alert session scan' });
 
     for (const row of rows) walker.add(row);
     if (rows.length < ALERT_SESSION_SCAN_BATCH_SIZE) {
