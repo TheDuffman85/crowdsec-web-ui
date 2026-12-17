@@ -448,6 +448,19 @@ describe('alert sessions API', () => {
     expect(response.status).toBe(400);
   });
 
+  test.each(['?page=1&page_size=10', '/sessions'])('handles a shared count timeout for concurrent alerts%s requests', async (suffix) => {
+    const { controller, queryWorker } = seededController([sessionAlert(1, 1)]);
+    let rejectCount!: (error: Error) => void;
+    const count = new Promise<never>((_, reject) => { rejectCount = reject; });
+    const get = vi.spyOn(queryWorker, 'get').mockReturnValueOnce(count);
+    const request = () => controller.fetch(new Request(`http://localhost/crowdsec/api/alerts${suffix}`));
+    const responses = Promise.all([request(), request()]);
+    await vi.waitFor(() => expect(get).toHaveBeenCalled());
+    rejectCount(new QueryWorkerTimeoutError(1));
+    expect((await responses).map(response => response.status)).toEqual([504, 504]);
+    expect((await request()).status).toBe(200);
+  });
+
   test('maps query worker timeouts to 504', async () => {
     const { controller, facetQueryWorker } = seededController([sessionAlert(1, 1)]);
     vi.spyOn(facetQueryWorker, 'all').mockRejectedValue(new QueryWorkerTimeoutError(1));
