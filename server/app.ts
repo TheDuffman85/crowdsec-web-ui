@@ -326,9 +326,9 @@ interface ReconcileWindowState {
 const API_BODY_LIMIT_BYTES = 1024 * 1024;
 // Applies the saved theme before first paint, so a dark-mode refresh doesn't
 // flash the light background while the app bundle loads. Mirrors
-// readStoredMode() in client/src/lib/theme.ts: a missing or unknown value means
-// "system". Runs as an inline script under the page's CSP nonce.
-export const THEME_BOOTSTRAP_SCRIPT = "(function(){try{var m=localStorage.getItem('theme');var d=m==='dark'||(m!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})();";
+// client/src/lib/theme.ts: a missing or unknown value means "system", and the
+// login and setup pages always follow the system. Runs as an inline script under the page's CSP nonce.
+export const THEME_BOOTSTRAP_SCRIPT = "(function(){try{var m=/\\/(login|setup)\\/?$/.test(location.pathname)?null:localStorage.getItem('theme');var d=m==='dark'||(m!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})();";
 const delay = (ms: number): Promise<void> => new Promise((resolve) => {
   if (ms === 0) setImmediate(resolve);
   else setTimeout(resolve, ms);

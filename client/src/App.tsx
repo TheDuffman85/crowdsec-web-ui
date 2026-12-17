@@ -11,7 +11,7 @@ import { SyncOverlay } from "./components/SyncOverlay";
 import { readAuthReturnTo } from '../../shared/authReturnTo';
 import { getBasePath } from "./lib/basePath";
 import { normalizeLanguagePreference, useI18n } from "./lib/i18n";
-import { normalizeThemeMode, ThemeContext, useTheme } from "./lib/theme";
+import { isSignedOutPath, normalizeThemeMode, ThemeContext, useTheme } from "./lib/theme";
 import { normalizeFontPreference, useFont } from "./lib/font";
 
 const Statistics = lazy(async () => ({ default: (await import('./pages/Statistics')).Statistics }));
@@ -65,9 +65,11 @@ function useUserPreferenceSync() {
 }
 
 function ProtectedProviders({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   return (
     <ToastProvider>
-      <RefreshProvider>
+      {/* Data, controls and live updates depend on the account and its role, so a change loads the page again. */}
+      <RefreshProvider key={user ? `${user.userId}:${user.role}` : 'anonymous'}>
         <NotificationUnreadProvider>
           {children}
         </NotificationUnreadProvider>
@@ -208,18 +210,23 @@ function AuthenticatedRoutes() {
   );
 }
 
+function ThemeProvider({ children }: { children: ReactNode }) {
+  const { authEnabled, authenticated, loading } = useAuth();
+  const theme = useTheme(loading ? isSignedOutPath() : authEnabled && !authenticated);
+  return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
+}
+
 function App() {
-  const theme = useTheme();
   return (
-    <ThemeContext.Provider value={theme}>
-      <BrandingProvider>
-        <AuthProvider>
+    <BrandingProvider>
+      <AuthProvider>
+        <ThemeProvider>
           <BrowserRouter basename={getBasePath() || '/'}>
             <AuthenticatedRoutes />
           </BrowserRouter>
-        </AuthProvider>
-      </BrandingProvider>
-    </ThemeContext.Provider>
+        </ThemeProvider>
+      </AuthProvider>
+    </BrandingProvider>
   );
 }
 

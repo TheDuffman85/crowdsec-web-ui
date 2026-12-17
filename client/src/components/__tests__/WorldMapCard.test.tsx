@@ -51,7 +51,12 @@ vi.mock('@nivo/geo', async () => {
       return (
         <svg data-testid="choropleth">
           {features?.map((feature) => (
-            <path key={feature.id} data-feature-id={feature.id} fill="#ccc" />
+            <path
+              key={feature.id}
+              data-feature-id={feature.id}
+              data-intensity={data?.find((item) => item.id === feature.id)?.intensity as number | undefined}
+              fill="#ccc"
+            />
           ))}
           {Tooltip && firstFeature ? (
             <Tooltip
@@ -176,6 +181,24 @@ describe('WorldMapCard', () => {
 
     await waitFor(() => expect(screen.getByTestId('choropleth')).toBeInTheDocument());
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('shades countries on a log scale so skewed alert counts stay distinguishable', async () => {
+    render(
+      <WorldMapCard
+        data={[
+          { label: 'United States', countryCode: 'US', count: 999 },
+          { label: 'Germany', countryCode: 'DE', count: 9 },
+        ]}
+        onCountrySelect={vi.fn()}
+        selectedCountry={null}
+      />,
+    );
+
+    const map = await screen.findByTestId('choropleth');
+    const intensity = (id: string) => Number(map.querySelector(`[data-feature-id="${id}"]`)?.getAttribute('data-intensity'));
+    expect(intensity('US')).toBe(1);
+    expect(intensity('DE')).toBeCloseTo(1 / 3);
   });
 
   test('renders projected markers at aggregated source locations when animation is enabled', async () => {

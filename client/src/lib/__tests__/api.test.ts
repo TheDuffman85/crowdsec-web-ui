@@ -3,6 +3,7 @@ import {
   addDecision,
   addDecisions,
   checkAllowlist,
+  clearGetCaches,
   bulkDeleteAlerts,
   bulkDeleteNotifications,
   bulkDeleteDecisions,
@@ -51,6 +52,45 @@ function mockFetch(handler: typeof fetch): void {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('clearGetCaches', () => {
+  function delayedFetch() {
+    const answers: Array<(body: unknown) => void> = [];
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => {
+      answers.push((body) => resolve(Response.json(body)));
+    }));
+    mockFetch(fetchMock as unknown as typeof fetch);
+    return { answers, fetchMock };
+  }
+
+  test('a read still running when the caches are cleared does not replace a newer one', async () => {
+    const { answers, fetchMock } = delayedFetch();
+    const earlier = fetchAlerts();
+    clearGetCaches();
+    const later = fetchAlerts();
+
+    answers[1]([{ id: 'read-only' }]);
+    await later;
+    answers[0]([{ id: 'admin' }]);
+    await earlier;
+
+    await expect(fetchAlerts()).resolves.toEqual([{ id: 'read-only' }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test('a read still running when the caches are cleared is not kept for later reads', async () => {
+    const { answers, fetchMock } = delayedFetch();
+    const earlier = fetchAlerts();
+    clearGetCaches();
+    answers[0]([{ id: 'admin' }]);
+    await earlier;
+
+    const later = fetchAlerts();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    answers[1]([{ id: 'read-only' }]);
+    await expect(later).resolves.toEqual([{ id: 'read-only' }]);
+  });
 });
 
 describe('api helpers', () => {

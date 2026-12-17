@@ -892,7 +892,7 @@ export class CrowdsecDatabase {
           auth_provider = 'oidc',
           oidc_issuer = $oidc_issuer,
           oidc_subject = $oidc_subject,
-          session_version = CASE WHEN role IS NOT $role THEN session_version + 1 ELSE session_version END,
+          session_version = session_version + CASE WHEN oidc_subject IS NULL THEN 1 ELSE 0 END,
           updated_at = $updated_at
       WHERE id = $id
     `);
@@ -2615,6 +2615,11 @@ export class CrowdsecDatabase {
     }).changes > 0;
   }
 
+  /**
+   * Records an allowed SSO sign-in. The account's sessions on other devices stay signed in and
+   * follow the new role, which is read on every request. Only claiming an account that had no
+   * identity yet ends its earlier sessions.
+   */
   upsertOidcUser(params: OidcUserUpsertParams): AuthUserRow {
     const now = new Date().toISOString();
     let user = this.getAuthUserByOidcIdentity(params.issuer, params.subject);
@@ -2625,7 +2630,6 @@ export class CrowdsecDatabase {
         UPDATE auth_users
         SET oidc_username = $username,
             oidc_role = $role,
-            oidc_session_version = CASE WHEN oidc_role IS NOT $role THEN oidc_session_version + 1 ELSE oidc_session_version END,
             updated_at = $updated_at
         WHERE id = $id
       `).run({ $id: user.id, $username: params.username, $role: params.role, $updated_at: now });

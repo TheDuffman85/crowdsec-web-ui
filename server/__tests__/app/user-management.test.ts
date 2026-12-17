@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { SESSION_ROLE_HEADER } from '../../../shared/session-role';
 import { createAuthSessionCookie, createController } from './harness';
 
 type Controller = ReturnType<typeof createController>['controller'];
@@ -99,17 +100,24 @@ test('administrators change roles, disable accounts and reset passwords', async 
   const operatorCookie = operatorLogin.headers.get('set-cookie') || '';
   const operatorConfig = await controller.fetch(new Request('http://localhost/crowdsec/api/config', { headers: { cookie: operatorCookie } }));
   expect(operatorConfig.status).toBe(200);
+  expect(operatorConfig.headers.get(SESSION_ROLE_HEADER)).toBe('read-only');
+  // A denied request states the role too, so a demoted browser learns about it.
+  const denied = await controller.fetch(new Request(`${BASE}/users`, { headers: { cookie: operatorCookie } }));
+  expect(denied.status).toBe(403);
+  expect(denied.headers.get(SESSION_ROLE_HEADER)).toBe('read-only');
 
   const promoted = await controller.fetch(jsonRequest(`/users/${operatorId}`, 'PATCH', { role: 'admin' }, adminCookie));
   expect(promoted.status).toBe(200);
   // The role change applies to the existing session right away.
   const promotedConfig = await controller.fetch(new Request('http://localhost/crowdsec/api/config', { headers: { cookie: operatorCookie } }));
+  expect(promotedConfig.headers.get(SESSION_ROLE_HEADER)).toBe('admin');
   expect((await promotedConfig.json() as { permissions: { mode: string } }).permissions.mode).toBe('admin');
 
   const disabled = await controller.fetch(jsonRequest(`/users/${operatorId}`, 'PATCH', { disabled: true }, adminCookie));
   expect(disabled.status).toBe(200);
   const afterDisable = await controller.fetch(new Request('http://localhost/crowdsec/api/config', { headers: { cookie: operatorCookie } }));
   expect(afterDisable.status).toBe(401);
+  expect(afterDisable.headers.get(SESSION_ROLE_HEADER)).toBeNull();
   const disabledLogin = await login(controller, 'operator', 'Initial123');
   expect(disabledLogin.status).toBe(403);
 
