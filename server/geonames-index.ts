@@ -28,11 +28,24 @@ function toDegrees(radians: number): number {
   return radians * 180 / Math.PI;
 }
 
-function distanceKm(latitude: number, longitude: number, place: GeoNamesPlace): number {
+/** Haversine distance; the cosines of both latitudes are computed once by the caller. */
+function distanceKm(
+  latitude: number,
+  longitude: number,
+  cosLatitude: number,
+  place: GeoNamesPlace,
+  cosPlaceLatitude: number,
+): number {
   const a = Math.sin(toRadians(place.latitude - latitude) / 2) ** 2
-    + Math.cos(toRadians(latitude)) * Math.cos(toRadians(place.latitude))
+    + cosLatitude * cosPlaceLatitude
     * Math.sin(toRadians(place.longitude - longitude) / 2) ** 2;
   return 2 * EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/** Places of one grid cell, with the cosine of each latitude kept beside it. */
+interface GeoNamesCell {
+  places: GeoNamesPlace[];
+  cosLatitudes: number[];
 }
 
 /** Key of the one-degree grid cell; columns wrap around the antimeridian. */
@@ -63,7 +76,7 @@ export async function loadGeoNamesIndex(dumpDirectory: string): Promise<GeoNames
     if (code && name) regions.set(code, copyString(name));
   });
 
-  const cells = new Map<number, GeoNamesPlace[]>();
+  const cells = new Map<number, GeoNamesCell>();
   await readTabSeparated(path.join(dumpDirectory, 'cities5000', 'cities5000.txt'), (columns) => {
     // https://download.geonames.org/export/dump/readme.txt describes the columns.
     const [, name, , , rawLatitude, rawLongitude, , featureCode, countryCode, , admin1Code] = columns;
@@ -73,8 +86,8 @@ export async function loadGeoNamesIndex(dumpDirectory: string): Promise<GeoNames
 
     const key = cellKey(Math.floor(latitude), Math.floor(longitude));
     let cell = cells.get(key);
-    if (!cell) cells.set(key, cell = []);
-    cell.push({
+    if (!cell) cells.set(key, cell = { places: [], cosLatitudes: [] });
+    cell.places.push({
       latitude,
       longitude,
       name: copyString(name),
@@ -82,6 +95,7 @@ export async function loadGeoNamesIndex(dumpDirectory: string): Promise<GeoNames
       countryCode: copyString(countryCode || ''),
       featureCode: copyString(featureCode || ''),
     });
+    cell.cosLatitudes.push(Math.cos(toRadians(latitude)));
   });
   if (cells.size === 0) throw new Error('GeoNames cities5000 snapshot contains no places');
 
@@ -94,18 +108,32 @@ export async function loadGeoNamesIndex(dumpDirectory: string): Promise<GeoNames
       const longitudeSpan = Math.abs(latitude) + latitudeSpan >= 90 || ratio >= 1 ? 180 : toDegrees(Math.asin(ratio));
       const firstColumn = Math.floor(longitude - longitudeSpan);
       const columnCount = Math.min(360, Math.floor(longitude + longitudeSpan) - firstColumn + 1);
-      const found: NearbyPlace[] = [];
+      const cosLatitude = Math.cos(toRadians(latitude));
+      // Nearest first; a place only passes strictly farther ones, so equal
+      // distances keep the cell order, as a stable sort of every match would.
+      const nearest: Array<{ place: GeoNamesPlace; distance: number }> = [];
 
       for (let row = Math.floor(latitude - latitudeSpan); row <= Math.floor(latitude + latitudeSpan); row += 1) {
         for (let offset = 0; offset < columnCount; offset += 1) {
-          for (const place of cells.get(cellKey(row, firstColumn + offset)) ?? []) {
-            const distance = distanceKm(latitude, longitude, place);
-            if (distance <= maxDistanceKm) found.push({ ...place, distanceKm: distance });
+          const cell = cells.get(cellKey(row, firstColumn + offset));
+          if (!cell) continue;
+          const { places, cosLatitudes } = cell;
+          for (let index = 0; index < places.length; index += 1) {
+            const place = places[index];
+            // A place farther away in latitude alone is out of range.
+            if (Math.abs(place.latitude - latitude) > latitudeSpan) continue;
+            const distance = distanceKm(latitude, longitude, cosLatitude, place, cosLatitudes[index]);
+            if (distance > maxDistanceKm) continue;
+            if (nearest.length === limit && distance >= nearest[limit - 1].distance) continue;
+            let position = nearest.length;
+            while (position > 0 && nearest[position - 1].distance > distance) position -= 1;
+            nearest.splice(position, 0, { place, distance });
+            if (nearest.length > limit) nearest.pop();
           }
         }
       }
 
-      return found.sort((left, right) => left.distanceKm - right.distanceKm).slice(0, limit);
+      return nearest.map(({ place, distance }) => ({ ...place, distanceKm: distance }));
     },
   };
 }

@@ -26,6 +26,8 @@ describe('GeoNames index', () => {
       city('West of the antimeridian', 0, 179.8),
       city('East of the antimeridian', 0, -179.9),
       city('Across the pole', 89.8, 170),
+      city('First twin', -30, -30),
+      city('Second twin', -30, -30),
     ].join('\r\n'));
     index = await loadGeoNamesIndex(dumpDirectory);
   });
@@ -36,6 +38,11 @@ describe('GeoNames index', () => {
     expect(names(10, 20)).toEqual(['Near', 'Far']);
     expect(names(10, 20, 1)).toEqual(['Near']);
     expect(names(-40, -40)).toEqual([]);
+  });
+
+  test('keeps places at the same distance in file order', () => {
+    expect(names(-30.1, -30.1)).toEqual(['First twin', 'Second twin']);
+    expect(names(-30.1, -30.1, 1)).toEqual(['First twin']);
   });
 
   test('labels a place with its admin region when the code is known', () => {
