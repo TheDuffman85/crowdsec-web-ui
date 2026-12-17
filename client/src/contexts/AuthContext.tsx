@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiUrl } from '../lib/basePath';
 import { setOidcAutoLoginRetried, setOidcAutoLoginSuppressed } from '../lib/oidcAutoLogin';
-import { AUTH_SESSION_INVALIDATED_EVENT } from '../lib/sessionFetch';
+import { AUTH_SESSION_INVALIDATED_EVENT, AUTH_SESSION_ROLE_EVENT, startSessionGeneration } from '../lib/sessionFetch';
+import { clearGetCaches } from '../lib/api';
 import { resetExternalLinksCache } from '../lib/externalLinks';
 
 export type AuthRole = 'admin' | 'operator' | 'read-only';
@@ -83,12 +84,44 @@ async function readJson<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+/** Identifies what a session may see: its account and role, or null without a session. */
+function getAccess(status: AuthStatus): string | null {
+  if (!status.authenticated) return null;
+  return status.user ? `${status.user.userId}:${status.user.role}` : 'anonymous';
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>(DEFAULT_STATUS);
   const [loading, setLoading] = useState(true);
 
+  // Requests and cached responses belong to the account and role they were sent with. Both are left
+  // behind before a change is rendered, so pages that open with the new access load their data again
+  // and late answers to the previous session do not affect the new one.
+  const currentAccess = useRef<string | null>(null);
+  const updateAccess = useCallback((access: string | null) => {
+    if (currentAccess.current === access) return;
+    if (currentAccess.current !== null) {
+      resetExternalLinksCache();
+      clearGetCaches();
+    }
+    currentAccess.current = access;
+    startSessionGeneration();
+  }, []);
+
+  const applyStatus = useCallback((nextStatus: AuthStatus) => {
+    updateAccess(getAccess(nextStatus));
+    setStatus(nextStatus);
+    setLoading(false);
+  }, [updateAccess]);
+
+  // Status requests are numbered in the order they start: the latest one started, the latest one
+  // applied, and the latest one that had started when the session was last reported as ended.
+  const statusRequests = useRef({ started: 0, applied: 0, invalidated: 0 });
+
   useEffect(() => {
     const invalidateSession = () => {
+      statusRequests.current.invalidated = statusRequests.current.started;
+      updateAccess(null);
       setStatus((current) => ({
         ...current,
         authenticated: false,
@@ -100,16 +133,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     window.addEventListener(AUTH_SESSION_INVALIDATED_EVENT, invalidateSession);
     return () => window.removeEventListener(AUTH_SESSION_INVALIDATED_EVENT, invalidateSession);
-  }, []);
-
-  // The account the cached external links belong to. They are forgotten whenever it changes, such as
-  // when the session expires or another user signs in, since accounts may see different instances.
-  const account = status.authenticated ? (status.user ? `user:${status.user.userId}` : 'anonymous') : null;
-  const linksAccount = useRef<string | null>(null);
-  useEffect(() => {
-    if (linksAccount.current !== null && linksAccount.current !== account) resetExternalLinksCache();
-    linksAccount.current = account;
-  }, [account]);
+  }, [updateAccess]);
 
   useEffect(() => {
     if (status.authEnabled && status.authenticated) {
@@ -119,31 +143,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [status.authEnabled, status.authenticated]);
 
   const refresh = useCallback(async () => {
-    const nextStatus = await readJson<AuthStatus>('/api/auth/status', { cache: 'no-store' });
-    setStatus(nextStatus);
-    setLoading(false);
-  }, []);
+    const requests = statusRequests.current;
+    for (;;) {
+      requests.started += 1;
+      const request = requests.started;
+      const nextStatus = await readJson<AuthStatus>('/api/auth/status', { cache: 'no-store' });
+      // A request that started later has already answered.
+      if (request < requests.applied) return;
+      // The session was reported as ended meanwhile. This answer may be older than that, so it must
+      // not sign the browser in again, but a new sign-in must not be lost either: ask once more.
+      if (nextStatus.authenticated && request <= requests.invalidated) continue;
+      requests.applied = request;
+      applyStatus(nextStatus);
+      return;
+    }
+  }, [applyStatus]);
+
+  // The role can change while the session stays valid, for example through an SSO sign-in on another
+  // device or by an administrator. Without this check, pages would keep controls of the old role.
+  const role = status.authenticated ? status.user?.role : undefined;
+  useEffect(() => {
+    if (!role) return;
+    let checking = false;
+    const checkRole = (event: Event) => {
+      if (checking || (event as CustomEvent<string>).detail === role) return;
+      checking = true;
+      // After a failed check, the next response that states another role tries again.
+      void refresh().catch(() => undefined).finally(() => {
+        checking = false;
+      });
+    };
+
+    window.addEventListener(AUTH_SESSION_ROLE_EVENT, checkRole);
+    return () => window.removeEventListener(AUTH_SESSION_ROLE_EVENT, checkRole);
+  }, [refresh, role]);
 
   useEffect(() => {
     let cancelled = false;
-    void readJson<AuthStatus>('/api/auth/status', { cache: 'no-store' })
-      .then((nextStatus) => {
-        if (!cancelled) {
-          setStatus(nextStatus);
-          setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setStatus(DEFAULT_STATUS);
-          setLoading(false);
-        }
-      });
+    void refresh().catch(() => {
+      if (!cancelled) applyStatus(DEFAULT_STATUS);
+    });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyStatus, refresh]);
 
   const login = useCallback(async (username: string, password: string, totpCode?: string) => {
     const response = await fetch(apiUrl('/api/auth/login'), {

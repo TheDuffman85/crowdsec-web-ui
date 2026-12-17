@@ -1,0 +1,6 @@
+# Docker Hub intermittently rejects pulls from GitHub's runners at its login
+# endpoint (401 or 429), although these workflows never log in to it. Pull
+# Docker Hub images through Google's mirror instead. BuildKit falls back to
+# Docker Hub if the mirror fails.
+[registry."docker.io"]
+  mirrors = ["mirror.gcr.io"]

@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "Eindeutige IPs",
   "pages.statistics.unknown": "Unbekannt",
   "pages.statistics.vsPrevious": "ggü. vorherigem Zeitraum",
-  "pages.statistics.yesterday": "Gestern"
+  "pages.statistics.yesterday": "Gestern",
+  "pages.alerts.deepLink.unavailable": "Dieser Alarm ist nicht verfügbar. Er wurde möglicherweise gelöscht oder du hast keinen Zugriff.",
+  "pages.alerts.deepLink.failed": "Dieser Alarm konnte nicht geladen werden. Bitte versuche es erneut.",
+  "pages.alerts.deepLink.instance": "Wähle die CrowdSec-Instanz aus, zu der dieser Alarm gehört.",
+  "pages.alerts.deepLink.selectInstance": "Instanz auswählen",
+  "pages.alerts.deepLink.retry": "Erneut versuchen"
 }

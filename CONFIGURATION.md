@@ -499,7 +499,8 @@ https://<crowdsec-web-ui-host>/api/auth/oidc/callback
 - `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
 - Identities use stable issuer and subject claims. Username collisions with local accounts remain separate.
 - Sessions have a 24-hour absolute lifetime. OIDC-only users cannot add local passkeys; password-backed local accounts retain passkey support.
-- Existing OIDC rows migrate on their next successful SSO login.
+- Signing in on another device keeps existing SSO sessions. They follow the role from the latest SSO sign-in, also while a page is open. A denied sign-in ends them.
+- Existing OIDC rows migrate on their next successful SSO login, which ends their earlier sessions.
 - If the provider cannot be reached, local sign-in keeps working and SSO comes back without a restart once the provider responds.
 
 #### Logout

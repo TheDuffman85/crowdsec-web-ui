@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { KeyRound, LogIn, ShieldCheck } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { readAuthReturnTo } from '../../../shared/authReturnTo';
 import { apiUrl } from '../lib/basePath';
 import { claimOidcAutoLoginRetry, hasOidcAutoLoginRetried, isOidcAutoLoginSuppressed } from '../lib/oidcAutoLogin';
 import { AuthLayout } from '../components/AuthLayout';
@@ -28,6 +29,8 @@ export function Login() {
   const [totpCode, setTotpCode] = useState('');
   const [requiresTotp, setRequiresTotp] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  const returnTo = readAuthReturnTo(searchParams.get('returnTo'));
+  const oidcLoginUrl = apiUrl(`/api/auth/oidc/login${returnTo ? `?${new URLSearchParams({ returnTo })}` : ''}`);
   const [oidcError] = useState(() => readOidcLoginError(searchParams.get('oidcError')));
   // ?local=1 keeps the login page reachable, for example to sign in with a passkey. After a failed
   // SSO sign-in only an expired one starts again on its own, and only once; any other failure would
@@ -54,8 +57,8 @@ export function Login() {
         return;
       }
     }
-    window.location.replace(apiUrl('/api/auth/oidc/login'));
-  }, [oidcError, redirectingToSso]);
+    window.location.replace(oidcLoginUrl);
+  }, [oidcError, oidcLoginUrl, redirectingToSso]);
 
   // The reason is shown once; a reload must not show it again.
   useEffect(() => {
@@ -68,7 +71,7 @@ export function Login() {
   }, [oidcError, redirectingToSso, setSearchParams]);
 
   if (!authEnabled || authenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={returnTo || '/'} replace />;
   }
 
   const shownError = error || (oidcMessage && oidcMessage !== 'expired' ? t(`pages.login.oidcError.${oidcMessage}`) : '');
@@ -292,7 +295,7 @@ export function Login() {
           )}
           {oidcEnabled && (
             <a
-              href={apiUrl('/api/auth/oidc/login')}
+              href={oidcLoginUrl}
               className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-gray-300 px-4 text-sm font-medium hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700"
             >
               <ShieldCheck className="h-4 w-4" />

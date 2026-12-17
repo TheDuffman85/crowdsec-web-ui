@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../lib/I18nProvider';
 import { LANGUAGE_SETTING_KEY } from '../../lib/i18n';
@@ -80,6 +80,56 @@ describe('Login', () => {
     );
     return replace;
   }
+
+  test('passes the deep link to manual and automatic SSO sign-in', async () => {
+    const returnTo = '/alerts?id=70&instance=west#events';
+    const replace = renderWithAutoLogin({}, `/login?${new URLSearchParams({ returnTo })}`);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(`/api/auth/oidc/login?${new URLSearchParams({ returnTo })}`));
+  });
+
+  test('keeps the return destination after an SSO error and in the manual SSO link', async () => {
+    const returnTo = '/alerts?id=70&instance=west';
+    renderWithAutoLogin({ oidcAutoLogin: false }, `/login?${new URLSearchParams({ oidcError: 'failed', returnTo })}`);
+    expect(screen.getByRole('link', { name: 'Continue with SSO' })).toHaveAttribute('href', `/api/auth/oidc/login?${new URLSearchParams({ returnTo })}`);
+  });
+
+  test('returns to the alert after password and TOTP authentication', async () => {
+    const user = userEvent.setup();
+    loginMock.mockRejectedValueOnce(Object.assign(new Error('Authenticator code required'), { requiresTotp: true })).mockResolvedValueOnce(undefined);
+    function Destination() { return <p>{useLocation().search}</p>; }
+    const tree = <MemoryRouter initialEntries={['/login?returnTo=%2Falerts%3Fid%3D70%26instance%3Dwest']}><Routes><Route path="/login" element={<Login />} /><Route path="/alerts" element={<Destination />} /></Routes></MemoryRouter>;
+    const { rerender } = render(tree);
+    await user.type(screen.getByLabelText('Username'), 'admin');
+    await user.type(screen.getByLabelText('Password'), 'Secret123');
+    await user.click(screen.getByRole('button', { name: 'Sign In' }));
+    await user.type(await screen.findByLabelText('Authenticator code'), '123456');
+    await user.click(screen.getByRole('button', { name: 'Sign In' }));
+    useAuthMock.mockReturnValue(createAuthState({ authenticated: true }));
+    // Clone the element to re-render with the newly authenticated context.
+    rerender(<MemoryRouter initialEntries={['/login']}><Routes><Route path="/login" element={<Login />} /><Route path="/alerts" element={<Destination />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('?id=70&instance=west')).toBeInTheDocument();
+  });
+
+  test('returns to the deep link after passkey authentication', async () => {
+    const user = userEvent.setup();
+    const bytes = new Uint8Array([1, 2, 3]).buffer;
+    const credential = { id: 'key', type: 'public-key', rawId: bytes, response: { authenticatorData: bytes, clientDataJSON: bytes, signature: bytes } };
+    vi.stubGlobal('isSecureContext', true);
+    Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get: vi.fn().mockResolvedValue(credential) } });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ challenge: 'AQID', allowCredentials: [] })));
+    useAuthMock.mockReturnValue(createAuthState({ passkeysEnabled: true }));
+    function Destination() { return <p>{useLocation().search}</p>; }
+    function Tree() {
+      return <MemoryRouter initialEntries={['/login?returnTo=%2Falerts%3Fid%3D70%26instance%3Dwest']}><Routes><Route path="/login" element={<Login />} /><Route path="/alerts" element={<Destination />} /></Routes></MemoryRouter>;
+    }
+    const { rerender } = render(<Tree />);
+    await user.click(screen.getByRole('button', { name: 'Sign In with Passkey' }));
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled());
+    useAuthMock.mockReturnValue(createAuthState({ authenticated: true, authMethod: 'passkey' }));
+    rerender(<Tree />);
+    expect(await screen.findByText('?id=70&instance=west')).toBeInTheDocument();
+    Reflect.deleteProperty(navigator, 'credentials');
+  });
 
   test('shows the version below the form with the build date as tooltip', () => {
     render(

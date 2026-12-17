@@ -41,6 +41,22 @@ test('dashboard auth protects API routes and allows initial setup login', async 
   expect(payload.permissions?.mode).toBe('admin');
 });
 
+test.each([
+  ['/crowdsec/', 'light', false],
+  ['/crowdsec/', null, true],
+  ['/crowdsec/login', 'light', true],
+  ['/setup', 'light', true],
+])('the theme bootstrap script on %s with saved theme %s and a dark system sets dark to %s', (pathname, saved, dark) => {
+  const toggle = vi.fn();
+  new Function('localStorage', 'location', 'window', 'document', THEME_BOOTSTRAP_SCRIPT)(
+    { getItem: () => saved },
+    { pathname },
+    { matchMedia: () => ({ matches: true }) },
+    { documentElement: { classList: { toggle } } },
+  );
+  expect(toggle).toHaveBeenCalledWith('dark', dark);
+});
+
 test('security middleware applies CSP, private API caching, origin checks, and body limits', async () => {
   const { controller } = createController();
 

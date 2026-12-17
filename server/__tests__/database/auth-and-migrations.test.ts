@@ -51,7 +51,9 @@ describe('CrowdsecDatabase auth and migrations', () => {
     });
     expect(renamedOidcUser.id).toBe(oidcUser.id);
     expect(renamedOidcUser.username).toBe('renamed-operator');
-    expect(renamedOidcUser.session_version).toBe(oidcUser.session_version + 1);
+    expect(renamedOidcUser.role).toBe('admin');
+    // Sessions on other devices follow the new role instead of ending.
+    expect(renamedOidcUser.session_version).toBe(oidcUser.session_version);
 
     db.close();
   });
@@ -81,6 +83,8 @@ describe('CrowdsecDatabase auth and migrations', () => {
       authProvider: 'oidc',
     });
 
+    const legacy = db.getAuthUserById(legacyId)!;
+
     const migrated = db.upsertOidcUser({
       username: 'legacy-oidc',
       role: 'read-only',
@@ -91,6 +95,8 @@ describe('CrowdsecDatabase auth and migrations', () => {
     expect(migrated).toMatchObject({
       oidc_issuer: 'https://idp.example.com',
       oidc_subject: 'legacy-subject',
+      // Sessions from before the account had an identity end.
+      session_version: legacy.session_version + 1,
     });
 
     db.close();

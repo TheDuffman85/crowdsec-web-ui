@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "一意の IP",
   "pages.statistics.unknown": "不明",
   "pages.statistics.vsPrevious": "前の期間比",
-  "pages.statistics.yesterday": "昨日"
+  "pages.statistics.yesterday": "昨日",
+  "pages.alerts.deepLink.unavailable": "このアラートは利用できません。削除されたか、アクセス権がない可能性があります。",
+  "pages.alerts.deepLink.failed": "アラートを読み込めませんでした。もう一度お試しください。",
+  "pages.alerts.deepLink.instance": "このアラートが属する CrowdSec インスタンスを選択してください。",
+  "pages.alerts.deepLink.selectInstance": "インスタンスを選択",
+  "pages.alerts.deepLink.retry": "再試行"
 }

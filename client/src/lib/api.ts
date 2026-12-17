@@ -60,15 +60,23 @@ function resetRequestCachesIfFetchChanged(): void {
     recentGetResponses.clear();
 }
 
-function clearGetCaches(): void {
+/** Forgets recent and running reads, such as when a change or another role makes them outdated. */
+export function clearGetCaches(): void {
     inFlightGetRequests.clear();
     recentGetResponses.clear();
+}
+
+export class ApiError extends Error {
+    constructor(message: string, public readonly status: number) {
+        super(message);
+        this.name = 'ApiError';
+    }
 }
 
 async function requestJson<T>(url: string, init: RequestInit | undefined, defaultMsg: string | undefined): Promise<T> {
     const response = await sessionFetch(url, init);
     if (!response.ok) {
-        throw new Error(defaultMsg || 'Request failed');
+        throw new ApiError(defaultMsg || 'Request failed', response.status);
     }
     return response.json() as Promise<T>;
 }
@@ -91,10 +99,13 @@ async function fetchJson<T>(input: string, init?: RequestInit, defaultMsg?: stri
         }
 
         const request = requestJson<T>(url, init, defaultMsg).then((value) => {
-            recentGetResponses.set(url, {
-                expiresAt: Date.now() + RECENT_GET_CACHE_MS,
-                value,
-            });
+            // A read that was forgotten or replaced meanwhile may answer with outdated data.
+            if (inFlightGetRequests.get(url) === request) {
+                recentGetResponses.set(url, {
+                    expiresAt: Date.now() + RECENT_GET_CACHE_MS,
+                    value,
+                });
+            }
             return value;
         }).finally(() => {
             if (inFlightGetRequests.get(url) === request) {

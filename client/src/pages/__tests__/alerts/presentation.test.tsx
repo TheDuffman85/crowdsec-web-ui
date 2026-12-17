@@ -115,7 +115,8 @@ describe('Alerts page presentation and columns', () => {
       </I18nContext.Provider>,
     );
 
-    await waitFor(() => expect(screen.getByText('Alert Details #2')).toBeInTheDocument());
+    await screen.findByText(/^Captured at /);
+    await waitFor(() => expect(screen.getByText('1.2.3.4')).toBeInTheDocument());
     expect(screen.getByText('德国')).toBeInTheDocument();
     expect(screen.getAllByText('美国')).toHaveLength(2);
     expect(screen.queryByText('Germany')).not.toBeInTheDocument();
@@ -406,14 +407,14 @@ describe('Alerts page presentation and columns', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/alerts']}>
+      <MemoryRouter initialEntries={['/alerts?instance=default']}>
         <Alerts />
       </MemoryRouter>,
     );
 
     await waitFor(() => expect(screen.getByTitle('api.example.test · 3 distinct targets')).toBeInTheDocument());
     await userEvent.click(screen.getByText('203.0.113.91'));
-    await waitFor(() => expect(screen.getByText('Alert Details #91')).toBeInTheDocument());
+    await screen.findByText(/^Captured at /);
     expect(screen.getAllByTitle('api.example.test · 3 distinct targets')).toHaveLength(2);
     expect(screen.getAllByText('3')).toHaveLength(2);
     const detailsDialog = screen.getByRole('dialog', { name: 'Alert Details #91' });
@@ -519,8 +520,8 @@ describe('Alerts page presentation and columns', () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(screen.getByText('Alert Details #1')).toBeInTheDocument());
-    expect(screen.getAllByText('host-a').length).toBeGreaterThan(1);
+    await screen.findByText(/^Captured at /);
+    await waitFor(() => expect(screen.getAllByText('host-a').length).toBeGreaterThan(1));
     expect(screen.getAllByText('Machine').length).toBeGreaterThan(1);
   });
 
@@ -547,12 +548,13 @@ describe('Alerts page presentation and columns', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/alerts?id=1']}>
+      <MemoryRouter initialEntries={['/alerts?id=1&instance=branch']}>
         <Alerts />
       </MemoryRouter>,
     );
 
     const dialog = await screen.findByRole('dialog', { name: 'Alert Details #1' });
+    await within(dialog).findByText(/^Captured at /);
     expect(within(dialog).getByText('Instance')).toHaveClass('text-xs', 'text-gray-500', 'dark:text-gray-400');
     expect(within(dialog).getByText('Branch Office')).toHaveClass('text-lg', 'font-medium', 'text-gray-900', 'dark:text-gray-100');
     expect(within(dialog).getByText('ssh-bf')).toHaveClass('text-lg', 'font-medium', 'text-gray-900', 'dark:text-gray-100');

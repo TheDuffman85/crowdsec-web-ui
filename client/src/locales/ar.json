@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "عناوين IP فريدة",
   "pages.statistics.unknown": "غير معروف",
   "pages.statistics.vsPrevious": "مقارنة بالفترة السابقة",
-  "pages.statistics.yesterday": "أمس"
+  "pages.statistics.yesterday": "أمس",
+  "pages.alerts.deepLink.unavailable": "هذا التنبيه غير متاح. ربما تم حذفه أو ليس لديك إذن بالوصول إليه.",
+  "pages.alerts.deepLink.failed": "تعذر تحميل هذا التنبيه. يرجى المحاولة مرة أخرى.",
+  "pages.alerts.deepLink.instance": "اختر مثيل CrowdSec الذي ينتمي إليه هذا التنبيه.",
+  "pages.alerts.deepLink.selectInstance": "اختر مثيلاً",
+  "pages.alerts.deepLink.retry": "إعادة المحاولة"
 }

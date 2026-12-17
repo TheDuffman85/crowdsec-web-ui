@@ -1403,5 +1403,10 @@
   "pages.statistics.uniqueIPs": "Unique IPs",
   "pages.statistics.unknown": "Unknown",
   "pages.statistics.vsPrevious": "vs. preceding period",
-  "pages.statistics.yesterday": "Yesterday"
+  "pages.statistics.yesterday": "Yesterday",
+  "pages.alerts.deepLink.unavailable": "This alert is unavailable. It may have been deleted, or you may not have access.",
+  "pages.alerts.deepLink.failed": "Could not load this alert. Please try again.",
+  "pages.alerts.deepLink.instance": "Select the CrowdSec instance that owns this alert.",
+  "pages.alerts.deepLink.selectInstance": "Select an instance",
+  "pages.alerts.deepLink.retry": "Retry"
 }

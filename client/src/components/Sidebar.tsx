@@ -5,6 +5,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useNotificationUnreadCount } from "../contexts/useNotificationUnreadCount";
 import { useRefresh } from "../contexts/useRefresh";
 import { useState, useEffect } from "react";
+import { getListInstance, isAlertsPathname } from "../lib/alertLocation";
 import { apiUrl } from "../lib/basePath";
 import { fetchConfig } from "../lib/api";
 import { sessionFetch } from "../lib/sessionFetch";
@@ -85,7 +86,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
     const location = useLocation();
     const navigate = useNavigate();
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
-    const requestedInstance = new URLSearchParams(location.search).get('instance');
+    const requestedInstance = getListInstance(location);
     const currentInstance = requestedInstance
         || (instances.length > 1 ? 'all' : instances[0]?.id || 'all');
 
@@ -139,7 +140,10 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
     };
 
     useEffect(() => {
-        if (instances.length <= 1 || requestedInstance) return;
+        // An alert link without an instance needs an explicit choice: a saved list
+        // preference could identify a different alert with the same upstream ID.
+        if (instances.length <= 1 || requestedInstance
+            || (isAlertsPathname(location.pathname) && new URLSearchParams(location.search).has('id'))) return;
         const stored = window.localStorage.getItem('crowdsec-web-ui:instance-scope');
         const restored = stored && (stored === 'all' || instances.some((instance) => instance.id === stored)) ? stored : 'all';
         const params = new URLSearchParams(location.search);

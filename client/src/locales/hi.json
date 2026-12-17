@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "विशिष्ट IP",
   "pages.statistics.unknown": "अज्ञात",
   "pages.statistics.vsPrevious": "पिछली अवधि की तुलना में",
-  "pages.statistics.yesterday": "कल"
+  "pages.statistics.yesterday": "कल",
+  "pages.alerts.deepLink.unavailable": "यह अलर्ट उपलब्ध नहीं है। इसे हटाया गया हो सकता है या आपके पास पहुँच नहीं है।",
+  "pages.alerts.deepLink.failed": "यह अलर्ट लोड नहीं हो सका। कृपया फिर से प्रयास करें।",
+  "pages.alerts.deepLink.instance": "वह CrowdSec इंस्टेंस चुनें जिससे यह अलर्ट संबंधित है।",
+  "pages.alerts.deepLink.selectInstance": "इंस्टेंस चुनें",
+  "pages.alerts.deepLink.retry": "फिर से प्रयास करें"
 }

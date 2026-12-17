@@ -1402,5 +1402,10 @@
   "pages.statistics.uniqueIPs": "IPs únicos",
   "pages.statistics.unknown": "Desconhecido",
   "pages.statistics.vsPrevious": "vs. período anterior",
-  "pages.statistics.yesterday": "Ontem"
+  "pages.statistics.yesterday": "Ontem",
+  "pages.alerts.deepLink.unavailable": "Este alerta está indisponível. Pode ter sido excluído ou você pode não ter acesso.",
+  "pages.alerts.deepLink.failed": "Não foi possível carregar este alerta. Tente novamente.",
+  "pages.alerts.deepLink.instance": "Selecione a instância do CrowdSec à qual este alerta pertence.",
+  "pages.alerts.deepLink.selectInstance": "Selecionar uma instância",
+  "pages.alerts.deepLink.retry": "Tentar novamente"
 }

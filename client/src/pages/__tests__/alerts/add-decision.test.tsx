@@ -69,9 +69,14 @@ describe('Add Decision from alerts', () => {
 
     const decisionFetchCount = vi.mocked(api.fetchDecisionsPaginated).mock.calls.length;
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Alert Details #2' })).getByRole('button', { name: 'Add Decision' }));
+    vi.mocked(api.fetchAlert).mockResolvedValueOnce({
+      id: 2, created_at: '2026-03-23T11:00:00.000Z', scenario: 'crowdsecurity/nginx-bf',
+      source: { ip: '5.6.7.8' }, target: 'updated.example.test', decisions: [], events: [],
+    });
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Add Manual Decision' })).getByRole('button', { name: 'Add Decision' }));
     await waitFor(() => expect(vi.mocked(api.fetchDecisionsPaginated).mock.calls.length).toBeGreaterThan(decisionFetchCount));
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Alert Details #2' })).toBeInTheDocument());
+    expect(await within(screen.getByRole('dialog', { name: 'Alert Details #2' })).findByText('updated.example.test')).toBeInTheDocument();
   });
 
   test('falls back to a manual reason when the alert has no scenario', async () => {

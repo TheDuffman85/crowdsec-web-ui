@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { useSearchParams, Link } from "react-router-dom";
-import { fetchAlertsPaginated, fetchAlertSessionsPaginated, fetchAlert, deleteAlert, bulkDeleteAlerts, cleanupByIp, fetchConfig, fetchDecisionsPaginated, checkAllowlist } from "../lib/api";
+import { useSearchParams, useLocation, Link, type SetURLSearchParams } from "react-router-dom";
+import { ApiError, fetchAlertsPaginated, fetchAlertSessionsPaginated, fetchAlert, deleteAlert, bulkDeleteAlerts, cleanupByIp, fetchConfig, fetchDecisionsPaginated, checkAllowlist } from "../lib/api";
 import { isSimulatedAlert, isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
 import { useRefresh } from "../contexts/useRefresh";
+import { getListInstance, type AlertDetailsLocationState } from "../lib/alertLocation";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
 import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
@@ -337,7 +338,12 @@ export function Alerts() {
     const { formatDateTime, timeZone } = useDateTime();
     const { refreshSignal } = useRefresh();
     const [facetRefreshKey, setFacetRefreshKey] = useState(refreshSignal);
-    const [searchParams, setSearchParams] = useSearchParams();
+    const [searchParams, setRouterSearchParams] = useSearchParams();
+    const location = useLocation();
+    // Query edits must retain overlay ownership and the list scope behind the modal.
+    const setSearchParams = useCallback<SetURLSearchParams>((params, options) => {
+        setRouterSearchParams(params, { state: location.state, replace: searchParams.has('id'), ...options });
+    }, [location.state, searchParams, setRouterSearchParams]);
     const [quickFiltersOpen, setQuickFiltersOpen] = useState(false);
     const [persistedQuickFilters, setPersistedQuickFilters] = useState<StoredQuickFilters>(
         () => loadStoredQuickFilters(),
@@ -369,6 +375,8 @@ export function Alerts() {
     const [hasLoadedAlerts, setHasLoadedAlerts] = useState(false);
     const [backgroundLoading, setBackgroundLoading] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
+    const [alertDetailError, setAlertDetailError] = useState<'unavailable' | 'failed' | 'instance' | null>(null);
+    const [alertDetailRetry, setAlertDetailRetry] = useState(0);
     const [selectedAlert, setSelectedAlert] = useState<AlertSelection | null>(null);
     const [pendingDecisionAlert, setPendingDecisionAlert] = useState<AlertSelection | null>(null);
     const [modalDecisions, setModalDecisions] = useState<DecisionListItem[]>([]);
@@ -394,6 +402,13 @@ export function Alerts() {
     const metadataFieldRanks = useMetadataFieldRanks();
     const currentSimulationFilter = simulationsEnabled ? parseSimulationFilter(searchParams.get("simulation")) : 'all';
     const alertIdParam = searchParams.get("id");
+    const alertInstanceParam = searchParams.get('instance');
+    const listInstanceParam = getListInstance(location);
+    const listParams = new URLSearchParams(searchParams);
+    listParams.delete('id');
+    if (listInstanceParam === null) listParams.delete('instance');
+    else listParams.set('instance', listInstanceParam);
+    const listSearch = listParams.toString();
     const groupParam = searchParams.get("group");
     const groupedView = groupParam === "ip" || (groupParam !== "none" && groupingPreference);
     const queryParam = searchParams.get("q");
@@ -407,20 +422,21 @@ export function Alerts() {
 
     // Details and the decision form opened from a row are backed by history
     // entries, so the browser Back button closes them instead of leaving the page.
-    const alertDetailsHistory = useHistoryBackedOverlay("alertDetailsOpen", () => setSelectedAlert(null));
+    const alertDetailsHistory = useHistoryBackedOverlay("alertDetailsOpen", () => {
+        // Losing a history flag alone does not close an alert still addressed by the URL.
+        if (!alertIdParam) setSelectedAlert(null);
+    });
     const alertDecisionHistory = useHistoryBackedOverlay("alertDecisionOpen", () => setPendingDecisionAlert(null));
     const closeAlertDetailsHistory = alertDetailsHistory.close;
     const closeAlertDecisionHistory = alertDecisionHistory.close;
 
     const closeAlertDetails = useCallback(() => {
         setSelectedAlert(null);
-        if (!closeAlertDetailsHistory() && searchParams.has("id")) {
-            // Opened from a deep link: drop the id without adding a history entry
-            const newParams = new URLSearchParams(searchParams);
-            newParams.delete("id");
+        const newParams = new URLSearchParams(listSearch);
+        if (!closeAlertDetailsHistory({ pathname: '/alerts', search: newParams.toString() }) && searchParams.has("id")) {
             setSearchParams(newParams, { replace: true });
         }
-    }, [closeAlertDetailsHistory, searchParams, setSearchParams]);
+    }, [closeAlertDetailsHistory, listSearch, searchParams, setSearchParams]);
 
     const closeAlertDecision = useCallback(() => {
         setPendingDecisionAlert(null);
@@ -521,7 +537,7 @@ export function Alerts() {
         () => getSearchHelpDefinition('alerts', searchValidationFeatures, { alerts }),
         [alerts, searchValidationFeatures],
     );
-    const combinedScope = (searchParams.get('instance') || 'all') === 'all' && multipleInstances;
+    const combinedScope = (listInstanceParam || 'all') === 'all' && multipleInstances;
     const visibleAlertColumns = useMemo(() => {
         const configured = tableColumnPreferences.alerts;
         return combinedScope && !configured.includes('instance')
@@ -566,7 +582,7 @@ export function Alerts() {
         };
         const browserTimeZone = getBrowserTimeZone();
         if (browserTimeZone) filters.browser_tz = browserTimeZone;
-        filters.instance = searchParams.get('instance') || 'all';
+        filters.instance = listInstanceParam || 'all';
         if (appliedQuery) filters.q = appliedQuery;
         if (dateStartParam) filters.dateStart = dateStartParam;
         if (dateEndParam) filters.dateEnd = dateEndParam;
@@ -574,7 +590,7 @@ export function Alerts() {
             filters.simulation = simulationFilter;
         }
         return filters;
-    }, [appliedQuery, currentSimulationFilter, dateEndParam, dateStartParam, searchParams]);
+    }, [listInstanceParam, appliedQuery, currentSimulationFilter, dateEndParam, dateStartParam]);
     const facetFilters = useMemo(
         () => buildServerFilters(currentSimulationFilter),
         [buildServerFilters, currentSimulationFilter],
@@ -874,6 +890,47 @@ export function Alerts() {
         return nextConfig;
     }, []);
 
+    // Detail selection follows the URL, independently of list filters and pagination.
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            // Let URL navigation commit before updating the asynchronous detail state.
+            await Promise.resolve();
+            if (cancelled) return;
+            setAlertDetailError(null);
+            if (!alertIdParam) {
+                setSelectedAlert(null);
+                return;
+            }
+            setSelectedAlert((current) => current && String(current.id) === alertIdParam
+                && (!alertInstanceParam || current.instance_id === alertInstanceParam) ? current : null);
+            try {
+                if (!/^\d+$/.test(alertIdParam)) {
+                    if (!cancelled) setAlertDetailError('unavailable');
+                    return;
+                }
+                const config = await loadConfig();
+                if (cancelled) return;
+                const explicitInstance = alertInstanceParam && alertInstanceParam !== 'all' ? alertInstanceParam : undefined;
+                if (!explicitInstance && config.multipleInstances) {
+                    setSelectedAlert(null);
+                    setAlertDetailError('instance');
+                    return;
+                }
+                const instanceId = explicitInstance || config.instances[0]?.id;
+                const alert = await fetchAlert(alertIdParam, instanceId);
+                if (cancelled) return;
+                setSelectedAlert({ ...alert, instance_id: instanceId || alert.instance_id });
+                setModalDecisionsRefreshToken((current) => current + 1);
+            } catch (error) {
+                if (cancelled) return;
+                setSelectedAlert(null);
+                setAlertDetailError(error instanceof ApiError && [400, 403, 404].includes(error.status) ? 'unavailable' : 'failed');
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [alertIdParam, alertInstanceParam, alertDetailRetry, loadConfig, refreshSignal]);
+
     const saveAlertColumns = useCallback((visiblePreferences: TableColumnId[]) => {
         setTableColumnPreferences((currentPreferences) => {
             const nextPreferences = {
@@ -907,7 +964,7 @@ export function Alerts() {
             preserveLoadedPages,
             loadedPage: preserveLoadedPages ? currentPageRef.current : undefined,
             filter: appliedQuery,
-            search: searchParams.toString(),
+            search: listSearch,
             groupedView,
             refreshConfig,
         });
@@ -937,7 +994,7 @@ export function Alerts() {
             const configData = await loadConfig(refreshConfig || !configRef.current);
             if (!isCurrentRequest()) return;
             const requestedSimulationFilter = configData.simulationsEnabled === true
-                ? parseSimulationFilter(searchParams.get("simulation"))
+                ? parseSimulationFilter(new URLSearchParams(listSearch).get("simulation"))
                 : 'all';
             const filters = buildServerFilters(requestedSimulationFilter);
             const loadedPageCount = Math.max(1, currentPageRef.current);
@@ -1016,41 +1073,6 @@ export function Alerts() {
             hasLoadedAlertsRef.current = true;
             setHasLoadedAlerts(true);
 
-            // Check if there's an alert ID in the URL
-            if (alertIdParam) {
-                // Always fetch full alert data since list now returns slim payloads
-                try {
-                    const alertData = await fetchAlert(alertIdParam, searchParams.get('instance') === 'all' ? undefined : searchParams.get('instance') || undefined);
-                    if (!isCurrentRequest()) return;
-                    setSelectedAlert(alertData);
-                    setModalDecisionsRefreshToken((current) => current + 1);
-                } catch (err) {
-                    console.error("Alert not found", err);
-                    // Fallback to slim data from list if fetch fails
-                    const requestedInstance = searchParams.get('instance');
-                    if (!isCurrentRequest()) return;
-                    const existingAlert = alertsData.find((alert) => String(alert.id) === alertIdParam
-                        && (!requestedInstance || requestedInstance === 'all' || alert.instance_id === requestedInstance));
-                    if (existingAlert) {
-                        setSelectedAlert(existingAlert);
-                    }
-                }
-            } else {
-                // If a modal is open but no ID param (e.g. clicked row), refresh with full data
-                // Use the ref to get current selected alert ID (avoids stale closure)
-                if (selectedAlertIdRef.current) {
-                    try {
-                        const fullAlert = await fetchAlert(selectedAlertIdRef.current, selectedAlertInstanceIdRef.current);
-                        if (!isCurrentRequest()) return;
-                        setSelectedAlert(fullAlert);
-                        setModalDecisionsRefreshToken((current) => current + 1);
-                    } catch (err) {
-                        console.error("Failed to refresh alert details", err);
-                        // Keep showing current data on error
-                    }
-                }
-            }
-
             completedSuccessfully = true;
 
         } catch (err) {
@@ -1067,7 +1089,7 @@ export function Alerts() {
                 setBackgroundLoading(false);
             }
         }
-    }, [alertIdParam, appliedQuery, buildServerFilters, groupedView, loadConfig, searchParams]);
+    }, [appliedQuery, buildServerFilters, groupedView, listSearch, loadConfig]);
 
     useLayoutEffect(() => () => {
         loadRequestSequenceRef.current += 1;
@@ -1222,7 +1244,9 @@ export function Alerts() {
     }, [cancelSearchDebounce, debouncedSearchDraft, searchDraft]);
 
     useEffect(() => {
-        if (!compiledSearch.ok) {
+        // URL navigation can hydrate a newer draft earlier in this effect flush.
+        // Do not write a stale debounced query back over that navigation.
+        if (!compiledSearch.ok || debouncedSearchDraft !== searchDraftRef.current) {
             return;
         }
 
@@ -1425,22 +1449,26 @@ export function Alerts() {
         if (node) modalDecisionObserverRef.current.observe(node);
     }, [hasMoreModalDecisions, loadModalDecisions, modalDecisionsLoading, modalDecisionsLoadingMore, modalDecisionsPage, selectedAlertId]);
 
-    // Handler to fetch full alert data when clicking on a row
-    // Since list view now returns slim alerts, we need to fetch full data for the modal
-    const handleAlertClick = async (alert: AlertListItem) => {
-        // Show slim data immediately while loading
-        setSelectedAlert(alert);
-        selectedAlertIdRef.current = alert.id;
-        selectedAlertInstanceIdRef.current = alert.instance_id;
-        alertDetailsHistory.open();
+    const handleAlertClick = (alert: AlertListItem) => {
+        // Keep the list at its committed query while its alert is open. Cancelling
+        // only the timer would let the draft schedule another update on navigation.
+        const committedQuery = queryParam ?? '';
+        cancelSearchDebounce();
+        searchDraftRef.current = committedQuery;
+        setSearchDraft(committedQuery);
+        setDebouncedSearchDraft(committedQuery);
+        skipSearchParamSyncRef.current = null;
+        pendingSearchFocusRef.current = null;
+        searchSelectionRef.current = { start: committedQuery.length, end: committedQuery.length };
 
-        try {
-            const fullAlert = await fetchAlert(alert.id, alert.instance_id);
-            setSelectedAlert(fullAlert);
-        } catch (err) {
-            console.error("Failed to fetch full alert details", err);
-            // Keep showing slim data as fallback
-        }
+        const instanceId = alert.instance_id || configRef.current?.instances[0]?.id || 'default';
+        setSelectedAlert({ ...alert, instance_id: instanceId });
+        const params = new URLSearchParams(searchParams);
+        params.set('id', String(alert.id));
+        params.set('instance', instanceId);
+        alertDetailsHistory.open({ pathname: '/alerts', search: params.toString() }, {
+            alertListInstance: listInstanceParam,
+        } satisfies AlertDetailsLocationState);
     };
 
     const toggleGroupedView = () => {
@@ -1636,9 +1664,9 @@ export function Alerts() {
         pendingSearchFocusRef.current = null;
         searchSelectionRef.current = { start: 0, end: 0 };
         skipSearchParamSyncRef.current = "";
-        const instance = searchParams.get('instance');
+        const instance = listInstanceParam;
         setSearchParams(instance ? { instance } : {});
-    }, [cancelSearchDebounce, searchParams, setSearchParams]);
+    }, [cancelSearchDebounce, listInstanceParam, setSearchParams]);
 
     const openAlertDecision = (alert: AlertSelection) => {
         setPendingDecisionAlert(alert);
@@ -1648,7 +1676,7 @@ export function Alerts() {
     const refreshAfterDecision = async () => {
         await loadAlerts({ page: 1, refreshConfig: true, forceRefresh: true });
         if (selectedAlertIdRef.current) {
-            setModalDecisionsRefreshToken((current) => current + 1);
+            setAlertDetailRetry((current) => current + 1);
         }
     };
 
@@ -1698,7 +1726,7 @@ export function Alerts() {
             let resultMessage: string | null = null;
 
             if (pendingDeleteAction.kind === "single") {
-                const instanceScope = searchParams.get('instance');
+                const instanceScope = listInstanceParam;
                 const result = await deleteAlert(
                     pendingDeleteAction.ref.id,
                     multipleInstances || (instanceScope && instanceScope !== 'all')
@@ -1728,7 +1756,7 @@ export function Alerts() {
                     ? prev.filter((id) => id !== pendingDeleteAction.session.key)
                     : []));
             } else {
-                const instanceScope = searchParams.get('instance');
+                const instanceScope = listInstanceParam;
                 const result = retryCleanupInstances.length > 0
                     ? combineDeleteResults(await Promise.all(retryCleanupInstances.map((instance) => cleanupByIp({
                         ip: pendingDeleteAction.ip,
@@ -2734,11 +2762,37 @@ export function Alerts() {
 
             {/* Alert Details Modal */}
             <Modal
-                isOpen={!!selectedAlert && !pendingDecisionAlert}
+                isOpen={(!!alertIdParam || !!selectedAlert) && !pendingDecisionAlert}
                 onClose={closeAlertDetails}
-                title={selectedAlert ? t('pages.alerts.alertDetailsId', { id: selectedAlert.id }) : t('pages.alerts.alertDetails')}
+                title={alertIdParam ? t('pages.alerts.alertDetailsId', { id: alertIdParam }) : t('pages.alerts.alertDetails')}
                 maxWidth="max-w-6xl"
             >
+                {alertDetailError ? (
+                    <div className="space-y-4" role="alert">
+                        <p>{t(`pages.alerts.deepLink.${alertDetailError}`)}</p>
+                        {alertDetailError === 'instance' ? (
+                            <label className="block">
+                                {t('tableColumns.instance')}
+                                <select
+                                    className="ml-2 rounded border p-2 dark:bg-gray-800"
+                                    defaultValue=""
+                                    onChange={(event) => {
+                                        const params = new URLSearchParams(searchParams);
+                                        params.set('instance', event.target.value);
+                                        setSearchParams(params, { replace: true, state: location.state });
+                                    }}
+                                >
+                                    <option value="" disabled>{t('pages.alerts.deepLink.selectInstance')}</option>
+                                    {instances.map((instance) => <option key={instance.id} value={instance.id}>{instance.name}</option>)}
+                                </select>
+                            </label>
+                        ) : alertDetailError === 'failed' && (
+                            <button className="rounded bg-primary-600 px-4 py-2 text-white" onClick={() => setAlertDetailRetry((value) => value + 1)}>
+                                {t('pages.alerts.deepLink.retry')}
+                            </button>
+                        )}
+                    </div>
+                ) : !selectedAlert && <p role="status">{t('app.loading')}</p>}
                 {selectedAlert && (
                     <div className="space-y-6">
                         <p className="text-sm text-gray-500 dark:text-gray-400 -mt-2 mb-4">

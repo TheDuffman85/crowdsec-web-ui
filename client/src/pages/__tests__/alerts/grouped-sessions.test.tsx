@@ -622,7 +622,7 @@ describe('Alerts page grouped sessions', () => {
 
     await userEvent.click(within(row).getByText('1.2.3.4'));
 
-    await waitFor(() => expect(api.fetchAlert).toHaveBeenCalledWith(1, undefined));
+    await waitFor(() => expect(api.fetchAlert).toHaveBeenCalledWith('1', 'default'));
     expect(screen.getByText('38 alert(s) over <1m')).toBeInTheDocument();
   });
 
@@ -740,7 +740,7 @@ describe('Alerts page grouped sessions', () => {
 
     await userEvent.click(await screen.findByText('45.138.12.51'));
 
-    await waitFor(() => expect(api.fetchAlert).toHaveBeenCalledWith(900, undefined));
+    await waitFor(() => expect(api.fetchAlert).toHaveBeenCalledWith('900', 'default'));
     expect(currentParams().get('group')).toBe('ip');
     expect(screen.queryByRole('button', { name: /Expand session/ })).not.toBeInTheDocument();
   });
