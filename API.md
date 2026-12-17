@@ -6,6 +6,8 @@ API request bodies are limited to 1 MiB. Browser requests using state-changing m
 
 The browser UI authenticates with the HTTP-only `crowdsec_web_ui_session` cookie. There is no bearer-token API in this codebase. Authentication is enabled for new installs by default; migrated databases from older unauthenticated versions retain their prior state until `auth.enabled` is explicitly configured. When auth is enabled, protected API routes return `401` without a valid session.
 
+Responses to a valid session state its current role (`admin`, `operator`, or `read-only`) in the `X-Session-Role` header, also when the request is denied with `403`. A role can change while the session stays valid; the browser UI loads its sign-in state again when the header differs from the role it knows.
+
 Protected application routes also ensure the backend can authenticate to CrowdSec LAPI. If LAPI login fails, they return `502`.
 
 `ui.readOnly: true` or a read-only user role blocks enforcement and management writes. The operator role may delete single decisions (`DELETE /api/decisions/:id` and `DELETE /api/instances/:instanceId/decisions/:id`) and is otherwise blocked like a read-only user. `/api/config` reports the session's access in `permissions` (`mode`, `can_manage_enforcement`, `can_delete_decision`, `can_manage_settings`). Blocked requests return:

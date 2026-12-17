@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { KeyRound, LogOut } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { apiUrl } from '../lib/basePath';
+import { sessionFetch } from '../lib/sessionFetch';
 import { AuthLayout } from '../components/AuthLayout';
 import { useI18n } from '../lib/i18n';
 
@@ -29,11 +30,11 @@ export function PasswordChange() {
     }
     setIsLoading(true);
     try {
-      const response = await fetch(apiUrl('/api/auth/change-password'), {
+      const response = await sessionFetch(apiUrl('/api/auth/change-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ currentPassword: form.currentPassword, newPassword: form.newPassword }),
-      });
+      }, { ignoredUnauthorizedErrors: ['Current password is incorrect'] });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({})) as { error?: string };
         throw new Error(payload.error || t('pages.settings.failedToChangePassword'));

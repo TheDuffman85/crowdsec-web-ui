@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { readAuthReturnTo } from '../shared/authReturnTo';
+import { SESSION_ROLE_HEADER } from '../shared/session-role';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -1337,6 +1338,7 @@ export function createDashboardAuth(options: {
     if (!session) {
       return context.json({ error: 'Unauthorized' }, 401);
     }
+    context.header(SESSION_ROLE_HEADER, session.role);
     if (session.passwordChangeRequired) {
       return context.json({ error: 'Change your password to continue', code: 'PASSWORD_CHANGE_REQUIRED' }, 403);
     }
@@ -1748,6 +1750,13 @@ export function createDashboardAuth(options: {
 
   function registerRoutes(app: Hono): void {
     const auth = new Hono();
+
+    // These routes check the session themselves instead of using ensureAuth.
+    auth.use('*', async (context, next) => {
+      const session = enabled ? getSession(context) : null;
+      if (session) context.header(SESSION_ROLE_HEADER, session.role);
+      await next();
+    });
 
     auth.get('/status', (context) => {
       const session = getSession(context);

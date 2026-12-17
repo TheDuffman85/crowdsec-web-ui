@@ -65,9 +65,11 @@ function useUserPreferenceSync() {
 }
 
 function ProtectedProviders({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   return (
     <ToastProvider>
-      <RefreshProvider>
+      {/* Data, controls and live updates depend on the account and its role, so a change loads the page again. */}
+      <RefreshProvider key={user ? `${user.userId}:${user.role}` : 'anonymous'}>
         <NotificationUnreadProvider>
           {children}
         </NotificationUnreadProvider>

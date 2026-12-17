@@ -497,19 +497,27 @@ describe('linking local and SSO sign-in', () => {
       expect(await local.me()).toMatchObject({ role: 'read-only' });
     });
 
-    test('a changed SSO role ends earlier SSO sessions only', async () => {
+    test('a new SSO sign-in keeps SSO sessions on other devices, with the new role', async () => {
       const local = await linkedAdmin();
       const first = browser();
       await ssoSignIn(first);
+      expect(await first.me()).toMatchObject({ role: 'admin' });
 
-      const unchanged = browser();
-      await ssoSignIn(unchanged);
-      expect(await first.me()).not.toBeNull();
+      const second = browser();
+      await ssoSignIn(second, identity({ groups: ['viewers'] }));
+      expect(await second.me()).toMatchObject({ role: 'read-only' });
+      expect(await first.me()).toMatchObject({ role: 'read-only' });
+      expect((await first.request('/api/auth/users')).status).toBe(403);
+      expect(await local.me()).toMatchObject({ role: 'admin' });
+    });
 
-      await ssoSignIn(browser(), identity({ groups: ['viewers'] }));
-      expect(await first.me()).toBeNull();
-      expect(await unchanged.me()).toBeNull();
-      expect(await local.me()).not.toBeNull();
+    test('a session from before a denial stays ended when the identity is allowed again', async () => {
+      await linkedAdmin();
+      const sso = browser();
+      await ssoSignIn(sso);
+      await ssoSignIn(browser(), identity({ groups: ['strangers'] }));
+      await ssoSignIn(browser());
+      expect(await sso.me()).toBeNull();
     });
 
     test('denial ends SSO sessions and keeps local sign-in', async () => {
@@ -607,6 +615,17 @@ describe('linking local and SSO sign-in', () => {
       const sso = browser();
       await ssoSignIn(sso, identity({ groups: ['viewers'] }));
       expect((await sso.request('/api/auth/users')).status).toBe(403);
+    });
+  });
+
+  describe('an SSO-only account', () => {
+    test('a new sign-in keeps sessions on other devices, with the new role', async () => {
+      const first = browser();
+      await ssoSignIn(first);
+      expect(await first.me()).toMatchObject({ username: 'alice', role: 'admin' });
+
+      await ssoSignIn(browser(), identity({ groups: ['viewers'] }));
+      expect(await first.me()).toMatchObject({ username: 'alice', role: 'read-only' });
     });
   });
 
