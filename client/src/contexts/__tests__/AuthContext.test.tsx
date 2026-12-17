@@ -1,5 +1,6 @@
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { hasOidcAutoLoginRetried, isOidcAutoLoginSuppressed, setOidcAutoLoginRetried, setOidcAutoLoginSuppressed } from '../../lib/oidcAutoLogin';
 import { refreshExternalLinks, resetExternalLinksCache, useExternalLinks } from '../../lib/externalLinks';
@@ -147,9 +148,18 @@ describe('AuthProvider external links', () => {
 });
 
 describe('AuthProvider session role', () => {
+  /**
+   * Shows the role from an effect. React can run effects some time after the DOM shows a change, so
+   * a role that was rendered directly could be found before AuthProvider listens for session events.
+   */
   function Role() {
     const { user } = useAuth();
-    return <div>Role: {user?.role ?? 'none'}</div>;
+    const role = user?.role ?? 'none';
+    const element = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+      if (element.current) element.current.textContent = `Role: ${role}`;
+    }, [role]);
+    return <div ref={element} />;
   }
 
   function stubStatus(respond: () => Response | Promise<Response>) {
