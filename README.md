@@ -239,7 +239,7 @@ New installations collect statistics for 90 days by default. On older installati
 
 If startup reports reclaimable space in an older cache, stop the Web UI, enable `storage.incrementalVacuumEnabled`, and remove only `cache.db`, `cache.db-wal`, and `cache.db-shm` from the cache directory. Restart to rebuild the cache. Keep `state.db` and `statistics.db`.
 
-SQLite keeps temporary tables and sort spills in temporary files when the system temporary directory (`/tmp` in the container, or the directory named by `SQLITE_TMPDIR` or `TMPDIR`) is writable, which keeps them off the process heap. If no temporary directory is writable, for example with a read-only container filesystem, it falls back to in-memory temporary tables and nothing breaks; mounting a writable `tmpfs` at `/tmp` restores the lower memory use. Helper processes for queries, statistics and synchronization exit after a minute without work and start again on demand.
+Helper processes for queries, statistics and synchronization exit after a minute without work and start again on demand.
 
 ## Documentation
 

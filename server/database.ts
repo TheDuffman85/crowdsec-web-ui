@@ -1,5 +1,5 @@
 import { initStatisticsCaptureSchema } from './statistics-capture';
-import { SQLITE_MEMORY_PRAGMAS, sqliteBulkPragmas } from './sqlite-memory';
+import { SQLITE_BULK_PRAGMAS, SQLITE_MEMORY_PRAGMAS } from './sqlite-memory';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'node:crypto';
@@ -1219,7 +1219,7 @@ export class CrowdsecDatabase {
   /** Gives sorts a larger cache for a bulk import. Returns false when the profile was already active. */
   private enterBulkMemoryProfile(): boolean {
     if (this.bulkMemoryProfileActive) return false;
-    for (const pragma of sqliteBulkPragmas()) this.db.exec(`PRAGMA ${pragma}`);
+    for (const pragma of SQLITE_BULK_PRAGMAS) this.db.exec(`PRAGMA ${pragma}`);
     this.db.exec(`PRAGMA wal_autocheckpoint = ${BULK_WAL_AUTOCHECKPOINT_PAGES}`);
     this.bulkMemoryProfileActive = true;
     return true;
