@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { deleteDecision, bulkDeleteDecisions, cleanupByIp, fetchConfig, fetchDecisionsPaginated } from "../lib/api";
+import { setAlertInstance } from "../lib/alertLocation";
 import { isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
 import { useRefresh } from "../contexts/useRefresh";
 import { Badge } from "../components/ui/Badge";
@@ -233,6 +234,8 @@ export function Decisions() {
     const [pendingDeleteErrorInfo, setPendingDeleteErrorInfo] = useState<ErrorInfo | null>(null);
     const [retryCleanupInstances, setRetryCleanupInstances] = useState<InstanceOperationResult[]>([]);
     const alertIdFilter = searchParams.get("alert_id");
+    // Limits an alert filter to the alert's own instance without changing the page's instance scope.
+    const alertInstanceFilter = alertIdFilter ? searchParams.get("alert_instance") : null;
     const queryParam = searchParams.get("q");
     useRecentFilter(queryParam ?? '', 'decisions', quickFiltersOpen);
     const dateStartParam = searchParams.get("dateStart") ?? "";
@@ -357,12 +360,14 @@ export function Decisions() {
     }, [visibleDecisionColumns]);
     const compactDecisionHeader = [compactDecisionSlots.start[0], compactDecisionSlots.end[0]]
         .map((columnId) => (columnId ? t(`tableColumns.${columnId}`) : ''));
+    const buildAlertHref = (decision: DecisionListItem) => {
+        const params = new URLSearchParams({ id: String(decision.detail.alert_id) });
+        setAlertInstance(params, decision.instance_id || 'default', searchParams.get('instance'));
+        return `/alerts?${params.toString()}`;
+    };
     const renderAlertLink = (decision: DecisionListItem) => (
         <Link
-            to={`/alerts?${new URLSearchParams({
-                id: String(decision.detail.alert_id),
-                instance: decision.instance_id || 'default',
-            }).toString()}`}
+            to={buildAlertHref(decision)}
             onClick={(event) => event.stopPropagation()}
             className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
             title={t('pages.decisions.viewAlert', { id: decision.detail.alert_id })}
@@ -500,7 +505,7 @@ export function Decisions() {
         };
         const browserTimeZone = getBrowserTimeZone();
         if (browserTimeZone) filters.browser_tz = browserTimeZone;
-        filters.instance = searchParams.get('instance') || 'all';
+        filters.instance = alertInstanceFilter || searchParams.get('instance') || 'all';
         if (appliedQuery) filters.q = appliedQuery;
         if (dateStartParam) filters.dateStart = dateStartParam;
         if (dateEndParam) filters.dateEnd = dateEndParam;
@@ -509,7 +514,7 @@ export function Decisions() {
         if (requestedSimulationFilter !== 'all') filters.simulation = requestedSimulationFilter;
         if (showDuplicates) filters.hide_duplicates = 'false';
         return filters;
-    }, [alertIdFilter, appliedQuery, dateEndParam, dateStartParam, includeExpiredParam, searchParams, showDuplicates, simulationFilter]);
+    }, [alertIdFilter, alertInstanceFilter, appliedQuery, dateEndParam, dateStartParam, includeExpiredParam, searchParams, showDuplicates, simulationFilter]);
     const facetFilters = useMemo(
         () => buildServerFilters(simulationFilter),
         [buildServerFilters, simulationFilter],
@@ -1304,6 +1309,7 @@ export function Decisions() {
     const removeParam = (key: string) => {
         const newParams = new URLSearchParams(searchParams);
         newParams.delete(key);
+        if (key === 'alert_id') newParams.delete('alert_instance');
         setSearchParams(newParams);
     }
 

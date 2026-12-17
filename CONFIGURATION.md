@@ -204,7 +204,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
 | `instances` | One generated `default` instance | Configures one or more CrowdSec connections. | `CONFIG_INSTANCES` or `CONFIG_INSTANCES_<INDEX>_*` |
-| `instances[].id` | Zero-based instance index | Stable database identity for the instance. | `CONFIG_INSTANCES_<INDEX>_ID` |
+| `instances[].id` | Zero-based instance index | Stable database identity for the instance. `all` is reserved and rejected when several instances are configured. | `CONFIG_INSTANCES_<INDEX>_ID` |
 | `instances[].name` | `Instance <INDEX>` | Unique display name. | `CONFIG_INSTANCES_<INDEX>_NAME` |
 | `instances[].icon` | Unset | Optional short text or emoji shown in the selector. | `CONFIG_INSTANCES_<INDEX>_ICON` |
 | `instances[].location` | Unset | Where the instance stands, as `latitude` and `longitude`. The dashboard map marks it in blue, and private, loopback, link-local, and shared (`100.64.0.0/10`) addresses it reports in alerts, decisions, and allowlists get this location and its country. | `CONFIG_INSTANCES_<INDEX>_LOCATION_LATITUDE`, `CONFIG_INSTANCES_<INDEX>_LOCATION_LONGITUDE` |
