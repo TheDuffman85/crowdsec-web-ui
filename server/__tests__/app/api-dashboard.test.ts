@@ -585,6 +585,11 @@ describe('createApp dashboard API', () => {
         && sql.includes('FROM decisions NOT INDEXED')
         && sql.includes('ORDER BY rowid ASC')
       ))).toBe(true);
+      // Index batches read forward by primary key instead of sorting the whole window each time.
+      expect(queryAllSpy.mock.calls.some(([sql]) => (
+        sql.includes('FROM alerts NOT INDEXED')
+        && sql.includes('ORDER BY alerts.id ASC')
+      ))).toBe(true);
 
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(stopAt) - Date.now()) + 100));
       let secondResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/dashboard/stats'));

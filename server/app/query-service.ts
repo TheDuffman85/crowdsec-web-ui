@@ -2246,12 +2246,15 @@ async function buildDashboardStatsIndex(
     await yieldDashboardWarmupToDecisionLists();
     const batchWhere = alertWhere.clone();
     batchWhere.add('id > ?', lastAlertId);
+    // Read forward from the last id. With the instance/created_at index SQLite
+    // would collect and sort every remaining alert of the window for each batch,
+    // which made a full build quadratic (56 s instead of 1 s for 300k alerts).
     const alertRows = await analyticsQueryWorker.all<DashboardAlertIndexRow>(`
     SELECT COALESCE(upstream_id, CAST(id AS TEXT)) AS id, id AS internal_id,
       instance_id, created_at, country, region, city, scenario, kind, as_name,
       source_ip, source_value, source_range, latitude, longitude, target,
       machine_id, machine_alias, machine, origins, simulated, extra_data
-    FROM alerts
+    FROM alerts NOT INDEXED
     ${batchWhere.toSql()}
     ORDER BY alerts.id ASC
     LIMIT ?
