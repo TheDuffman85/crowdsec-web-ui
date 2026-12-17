@@ -109,6 +109,26 @@ describe('App lazy routes', () => {
     expect(window.location.pathname + window.location.search).toBe(valid ? returnTo : '/');
   });
 
+  test.each([
+    [false, 'Login Page', true],
+    [true, 'Dashboard Page', false],
+  ])('uses the system theme only while signed out (authenticated: %s)', async (authenticated, page, dark) => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      authEnabled: true, authenticated, setupRequired: false, user: authenticated ? { userId: 1, username: 'admin', role: 'admin' } : null,
+    })));
+    localStorage.setItem('theme', 'light');
+    try {
+      render(<App />);
+      await screen.findByText(page);
+      await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(dark));
+      expect(localStorage.getItem('theme')).toBe('light');
+    } finally {
+      localStorage.removeItem('theme');
+      document.documentElement.classList.remove('dark');
+    }
+  });
+
   test('redirects authenticated users away from setup', async () => {
     vi.stubGlobal(
       'fetch',
