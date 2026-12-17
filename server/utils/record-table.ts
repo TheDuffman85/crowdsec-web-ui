@@ -19,6 +19,8 @@ export interface RecordTable<T> {
   at: (index: number) => T;
   /** Reads one field without rebuilding the whole record. */
   get: <K extends keyof T & string>(field: K, index: number) => T[K];
+  /** Resolves a field once and returns a reader with the semantics of `get`, for hot loops. */
+  column: <K extends keyof T & string>(field: K) => (index: number) => T[K];
 }
 
 const MISSING = -1;
@@ -84,6 +86,35 @@ function recordFactory<T>(schema: RecordTableSchema<T>): RecordFactory<T> {
   return factory;
 }
 
+type RecordWriter<T> = (
+  record: T,
+  row: number,
+  idOf: (value: unknown) => number,
+  values: Array<GrowableColumn<Int32Array>>,
+  numbers: Array<GrowableColumn<Float64Array>>,
+  flags: Array<GrowableColumn<Uint8Array>>,
+) => void;
+
+const recordWriters = new WeakMap<object, RecordWriter<unknown>>();
+
+/** Compiles the row writer for the schema: direct property reads and no closures per field. */
+function recordWriter<T>(schema: RecordTableSchema<T>): RecordWriter<T> {
+  let writer = recordWriters.get(schema) as RecordWriter<T> | undefined;
+  if (!writer) {
+    const lines = [
+      ...schema.values.map((field, column) => `v[${column}].set(row, idOf(r[${JSON.stringify(field)}]));`),
+      ...schema.numbers.map((field, column) => (
+        `n[${column}].set(row, typeof r[${JSON.stringify(field)}] === 'number' ? r[${JSON.stringify(field)}] : Number.NaN);`
+      )),
+      ...schema.flags.map((field, column) => `f[${column}].set(row, r[${JSON.stringify(field)}] ? 1 : 0);`),
+    ];
+    // The source is built only from the field names of a schema declared in code.
+    writer = new Function('r', 'row', 'idOf', 'v', 'n', 'f', lines.join('\n')) as RecordWriter<T>;
+    recordWriters.set(schema, writer as RecordWriter<unknown>);
+  }
+  return writer;
+}
+
 class StoredTable<T> implements RecordTable<T> {
   private readonly locations = new Map<string, FieldLocation>();
   private readonly createRecord: RecordFactory<T>;
@@ -99,9 +130,37 @@ class StoredTable<T> implements RecordTable<T> {
     readonly compactDictionarySize: number,
   ) {
     this.createRecord = recordFactory(schema);
-    schema.numbers.forEach((field, column) => this.locations.set(field, { kind: 'number', column }));
-    schema.flags.forEach((field, column) => this.locations.set(field, { kind: 'flag', column }));
-    schema.values.forEach((field, column) => this.locations.set(field, { kind: 'value', column }));
+    for (let column = 0; column < schema.numbers.length; column += 1) {
+      this.locations.set(schema.numbers[column], { kind: 'number', column });
+    }
+    for (let column = 0; column < schema.flags.length; column += 1) {
+      this.locations.set(schema.flags[column], { kind: 'flag', column });
+    }
+    for (let column = 0; column < schema.values.length; column += 1) {
+      this.locations.set(schema.values[column], { kind: 'value', column });
+    }
+  }
+
+  column<K extends keyof T & string>(field: K): (index: number) => T[K] {
+    const location = this.locations.get(field);
+    if (!location) throw new Error(`Unknown record field ${field}`);
+    if (location.kind === 'number') {
+      const values = this.numberColumns[location.column];
+      return (index) => {
+        const value = values[index];
+        return (Number.isNaN(value) ? undefined : value) as T[K];
+      };
+    }
+    if (location.kind === 'flag') {
+      const values = this.flagColumns[location.column];
+      return (index) => (values[index] === 1) as T[K];
+    }
+    const ids = this.valueColumns[location.column];
+    const dictionary = this.dictionary;
+    return (index) => {
+      const id = ids[index];
+      return (id === MISSING ? undefined : dictionary[id]) as T[K];
+    };
   }
 
   get<K extends keyof T & string>(field: K, index: number): T[K] {
@@ -130,6 +189,8 @@ export class RecordTableBuilder<T> {
   private readonly dictionary: unknown[];
   /** Table whose dictionary this builder appends to, so its rows copy without lookups. */
   private readonly extended?: StoredTable<T>;
+  private readonly writeRecord: RecordWriter<T>;
+  private readonly lookupId = (value: unknown): number => this.idOf(value);
   private readonly scalarIds = new Map<unknown, number>();
   private readonly listIds = new Map<string, number>();
   /** Per source table: where each of its dictionary entries lives in this one. */
@@ -145,6 +206,7 @@ export class RecordTableBuilder<T> {
     if (source && source.dictionary.length <= source.compactDictionarySize * MAX_DICTIONARY_GROWTH) {
       this.extended = source;
     }
+    this.writeRecord = recordWriter(schema);
     this.dictionary = this.extended?.dictionary ?? [];
     this.numberColumns = schema.numbers.map(() => new GrowableColumn((size) => new Float64Array(size)));
     this.flagColumns = schema.flags.map(() => new GrowableColumn((size) => new Uint8Array(size)));
@@ -175,18 +237,7 @@ export class RecordTableBuilder<T> {
   }
 
   add(record: T): void {
-    const row = this.length;
-    const source = record as Record<string, unknown>;
-    this.schema.values.forEach((field, column) => {
-      this.valueColumns[column].set(row, this.idOf(source[field]));
-    });
-    this.schema.numbers.forEach((field, column) => {
-      const value = source[field];
-      this.numberColumns[column].set(row, typeof value === 'number' ? value : Number.NaN);
-    });
-    this.schema.flags.forEach((field, column) => {
-      this.flagColumns[column].set(row, source[field] ? 1 : 0);
-    });
+    this.writeRecord(record, this.length, this.lookupId, this.valueColumns, this.numberColumns, this.flagColumns);
     this.length += 1;
   }
 

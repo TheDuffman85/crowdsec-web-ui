@@ -118,3 +118,41 @@ describe('dashboard record schemas', () => {
     }
   });
 });
+
+describe('compiled writer and column readers', () => {
+  test('round-trips missing, NaN, list and flag values through at()', () => {
+    const list = ['a', 'b'];
+    const records = [
+      { id: 1, name: 'x', tags: list, score: 0, active: true },
+      { id: 'y', name: undefined, tags: undefined, score: undefined, active: false },
+      { id: 2, name: undefined, tags: [], score: Number.NaN, active: false },
+    ] as Sample[];
+    const table = build(records);
+    expect(table.at(0)).toEqual(records[0]);
+    expect(table.at(1)).toEqual(records[1]);
+    // NaN is stored as the missing marker for numbers.
+    expect(table.at(2)).toEqual({ ...records[2], score: undefined });
+    expect(table.get('tags', 2)).toEqual([]);
+    expect(table.get('score', 0)).toBe(0);
+  });
+
+  test('treats non-number numeric input as missing and truthy flags as true', () => {
+    const builder = new RecordTableBuilder<Sample>(schema);
+    builder.add({ id: 1, score: '3' as unknown as number, active: 1 as unknown as boolean });
+    const table = builder.build();
+    expect(table.get('score', 0)).toBeUndefined();
+    expect(table.get('active', 0)).toBe(true);
+  });
+
+  test('column() reads like get() for every kind of field', () => {
+    const table = build([
+      { id: 1, name: 'x', tags: ['a'], score: 2.5, active: true },
+      { id: 'y', active: false },
+    ]);
+    for (const field of ['id', 'name', 'tags', 'score', 'active'] as const) {
+      const read = table.column(field);
+      for (let index = 0; index < table.length; index += 1) expect(read(index)).toEqual(table.get(field, index));
+    }
+    expect(() => table.column('missing' as 'id')).toThrow('Unknown record field');
+  });
+});
