@@ -39,10 +39,9 @@ test('temporary tables stay in memory when no temporary directory is writable', 
   expect(sqliteMemoryPragmas('FILE')).toContain('temp_store = FILE');
 });
 
-test('the bulk profile only enlarges the sort cache and keeps the temp store', () => {
+test('the bulk profile enlarges the sort cache and keeps temporary data in memory', () => {
   expect(SQLITE_BULK_CACHE_KIB).toBeGreaterThan(SQLITE_CACHE_KIB);
-  expect(sqliteBulkPragmas('FILE')).toEqual([`cache_size = -${SQLITE_BULK_CACHE_KIB}`, 'temp_store = FILE', 'mmap_size = 0']);
-  expect(sqliteBulkPragmas('MEMORY')).toContain('temp_store = MEMORY');
+  expect(sqliteBulkPragmas()).toEqual([`cache_size = -${SQLITE_BULK_CACHE_KIB}`, 'temp_store = MEMORY', 'mmap_size = 0']);
   expect(sqliteSteadyPragmas('FILE')).toEqual(sqliteMemoryPragmas('FILE'));
   expect(sqliteSteadyPragmas('MEMORY')).toContain(`cache_size = -${SQLITE_CACHE_KIB}`);
 });
@@ -51,20 +50,27 @@ function openDatabase() {
   const directory = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sqlite-bulk-'));
   directories.push(directory);
   const database = new CrowdsecDatabase({ cachePath: path.join(directory, 'cache.db') });
-  const cacheSize = () => Object.values(database.db.prepare('PRAGMA cache_size').get() as Record<string, number>)[0];
-  return { database, cacheSize };
+  const pragma = (name: string) => Object.values(database.db.prepare(`PRAGMA ${name}`).get() as Record<string, number>)[0];
+  const cacheSize = () => pragma('cache_size');
+  // 1 = FILE, 2 = MEMORY.
+  const tempStore = () => pragma('temp_store');
+  return { database, cacheSize, tempStore };
 }
 
-test('a bulk import window enlarges the cache until the indexes are rebuilt', () => {
-  const { database, cacheSize } = openDatabase();
+test('a bulk import window enlarges the cache and keeps temporary data in memory until the indexes are rebuilt', () => {
+  const { database, cacheSize, tempStore } = openDatabase();
   try {
     expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+    const steadyTempStore = tempStore();
     database.beginDeferredSearchIndexUpdates(true);
     expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
+    expect(tempStore()).toBe(2);
     database.refreshDecisionDuplicateFlags(new Date().toISOString(), false, undefined, { initialSync: true });
     expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
+    expect(tempStore()).toBe(2);
     database.rebuildSearchIndexes();
     expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+    expect(tempStore()).toBe(steadyTempStore);
   } finally {
     database.close();
   }

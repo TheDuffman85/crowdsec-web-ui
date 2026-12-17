@@ -51,9 +51,15 @@ export function sqliteMemoryPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempSt
   return [`cache_size = -${SQLITE_CACHE_KIB}`, `temp_store = ${tempStore}`, `mmap_size = ${SQLITE_MMAP_BYTES}`];
 }
 
-/** Pragmas for a bulk import: the steady profile with a larger sort cache. */
-export function sqliteBulkPragmas(tempStore: 'FILE' | 'MEMORY' = resolveTempStore()): string[] {
-  return [`cache_size = -${SQLITE_BULK_CACHE_KIB}`, `temp_store = ${tempStore}`, `mmap_size = ${SQLITE_MMAP_BYTES}`];
+/**
+ * Pragmas for a bulk import: a larger sort cache and temporary data in memory.
+ * Every chunk of an import builds small temporary tables and sorts; with a
+ * file-backed temp store they made the whole import about 15% slower. The
+ * window ends with the steady profile, and the sync worker exits when idle, so
+ * that memory is not kept after the import.
+ */
+export function sqliteBulkPragmas(): string[] {
+  return [`cache_size = -${SQLITE_BULK_CACHE_KIB}`, 'temp_store = MEMORY', `mmap_size = ${SQLITE_MMAP_BYTES}`];
 }
 
 /** Pragmas that end a bulk import window; same as the profile every connection starts with. */
