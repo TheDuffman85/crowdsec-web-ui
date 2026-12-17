@@ -2493,10 +2493,12 @@ async function updateDashboardStatsIndex(
   const nowTimestamp = Date.now();
   const changedAlertIds = new Set(changedAlerts.map((row) => String(row.changed_id)));
   const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema, stale.alerts);
+  const staleAlertTimestamp = stale.alerts.column('timestamp');
+  const staleAlertInternalId = stale.alerts.column('internalId');
   for (let index = 0; index < stale.alerts.length; index += 1) {
     if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
-    if (stale.alerts.get('timestamp', index) < sinceTimestamp) continue;
-    if (changedAlertIds.has(String(stale.alerts.get('internalId', index)))) continue;
+    if (staleAlertTimestamp(index) < sinceTimestamp) continue;
+    if (changedAlertIds.has(String(staleAlertInternalId(index)))) continue;
     alerts.copy(stale.alerts, index);
   }
   for (const row of changedAlerts) {
@@ -2505,12 +2507,16 @@ async function updateDashboardStatsIndex(
   }
   const changedDecisionIds = new Set(changedDecisions.map((row) => String(row.changed_id)));
   const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema, stale.decisions);
+  const staleDecisionStop = stale.decisions.column('stopTimestamp');
+  const staleDecisionTimestamp = stale.decisions.column('timestamp');
+  const staleDecisionDuplicate = stale.decisions.column('isDuplicate');
+  const staleDecisionInternalId = stale.decisions.column('internalId');
   for (let index = 0; index < stale.decisions.length; index += 1) {
     if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
-    const stopTimestamp = stale.decisions.get('stopTimestamp', index);
-    if (stale.decisions.get('timestamp', index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
-    if (primaryOnly && stopTimestamp > nowTimestamp && stale.decisions.get('isDuplicate', index)) continue;
-    if (changedDecisionIds.has(String(stale.decisions.get('internalId', index)))) continue;
+    const stopTimestamp = staleDecisionStop(index);
+    if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
+    if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
+    if (changedDecisionIds.has(String(staleDecisionInternalId(index)))) continue;
     decisions.copy(stale.decisions, index);
   }
   for (const row of changedDecisions) {
@@ -2637,14 +2643,17 @@ function dashboardIndexTotals(
 ): DashboardStatsTotals {
   let decisionsCount = 0;
   let simulatedDecisions = 0;
+  const decisionStop = decisions.column('stopTimestamp');
+  const decisionSimulated = decisions.column('simulated');
   for (let index = 0; index < decisions.length; index += 1) {
-    if (decisions.get('stopTimestamp', index) <= nowTimestamp) continue;
-    if (decisions.get('simulated', index)) simulatedDecisions += 1;
+    if (decisionStop(index) <= nowTimestamp) continue;
+    if (decisionSimulated(index)) simulatedDecisions += 1;
     else decisionsCount += 1;
   }
   let simulatedAlerts = 0;
+  const alertSimulated = alerts.column('simulated');
   for (let index = 0; index < alerts.length; index += 1) {
-    if (alerts.get('simulated', index)) simulatedAlerts += 1;
+    if (alertSimulated(index)) simulatedAlerts += 1;
   }
   return {
     alerts: alerts.length,
@@ -3014,13 +3023,13 @@ async function buildDashboardStatsResponse(
     },
   );
   const dashboardAlertKindByRef = new Map<string, string>();
+  const alertKindAt = statsIndex.alerts.column('kind');
+  const alertInstanceIdAt = statsIndex.alerts.column('instanceId');
+  const alertIdAt = statsIndex.alerts.column('id');
   for (let index = 0; index < statsIndex.alerts.length; index += 1) {
-    const kind = statsIndex.alerts.get('kind', index);
+    const kind = alertKindAt(index);
     if (kind) {
-      dashboardAlertKindByRef.set(
-        `${statsIndex.alerts.get('instanceId', index)}\u0000${String(statsIndex.alerts.get('id', index))}`,
-        kind,
-      );
+      dashboardAlertKindByRef.set(`${alertInstanceIdAt(index)}\u0000${String(alertIdAt(index))}`, kind);
     }
   }
   const dashboardSearchPredicate = compiledDashboardSearch.ok
@@ -3134,6 +3143,7 @@ async function buildDashboardStatsResponse(
   const filteredAlertIps = new Set<string>();
   const sliderAlertIps = new Set<string>();
   let globalTotal = 0;
+  const filterAllInstances = filters.instanceId === 'all';
   const dashboardHasDateRange = Boolean(filters.dateStart || filters.dateEnd);
 
   for (let index = 0; index < statsIndex.alerts.length; index += 1) {
@@ -3143,8 +3153,9 @@ async function buildDashboardStatsResponse(
         return createEmptyDashboardStatsResponse({ pending: true });
       }
     }
+    // Rows of other instances are rejected without rebuilding their record.
+    if (!filterAllInstances && alertInstanceIdAt(index) !== filters.instanceId) continue;
     const alert = statsIndex.alerts.at(index);
-    if (filters.instanceId !== 'all' && alert.instanceId !== filters.instanceId) continue;
     includeTimeBoundary(alert.timestamp + config.lookbackMs);
     if (alert.ip && alert.country && alert.country !== 'Unknown') {
       alertCountryByIp.set(alert.ip, alert.country);
@@ -3234,6 +3245,7 @@ async function buildDashboardStatsResponse(
     }
   };
 
+  const decisionInstanceIdAt = statsIndex.decisions.column('instanceId');
   for (let index = 0; index < statsIndex.decisions.length; index += 1) {
     if (index > 0 && index % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
       await delay(0);
@@ -3241,8 +3253,8 @@ async function buildDashboardStatsResponse(
         return createEmptyDashboardStatsResponse({ pending: true });
       }
     }
+    if (!filterAllInstances && decisionInstanceIdAt(index) !== filters.instanceId) continue;
     const decision = statsIndex.decisions.at(index);
-    if (filters.instanceId !== 'all' && decision.instanceId !== filters.instanceId) continue;
     const isActive = decision.stopTimestamp > nowTimestamp;
     if (isActive) {
       includeTimeBoundary(decision.stopTimestamp);
