@@ -30,7 +30,8 @@ const MAP_ALLOWLIST_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-allowlist
 const MAP_INSTANCE_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-instance-layer-enabled';
 // Attack, allowlist and instance dots share one size.
 const MAP_MARKER_RADIUS = 3;
-const COUNTRY_ALERT_COLORS = ['#ff8279', '#ff5750', DASHBOARD_COLORS.liveAlerts, '#bd1026'];
+// Lowest to highest alert intensity.
+const COUNTRY_ALERT_COLORS = ['#ffa59c', '#ff8a81', '#ff6b63', '#f94a4b', '#e32934', '#bd1026'];
 const ATTACK_MARKER_COLOR = '#e00018';
 const ALLOWLIST_MARKER_COLOR = '#16a34a';
 const ALLOWLIST_FLAGGED_RING_COLOR = ATTACK_MARKER_COLOR;
@@ -503,6 +504,15 @@ function loadGeoFeatures(): Promise<GeoFeature[]> {
     return geoFeaturesPromise;
 }
 
+/**
+ * Alert counts are heavily skewed towards a few countries, so a linear scale would put
+ * nearly every other country into the lowest color step. A log scale spreads them out.
+ */
+function getAlertIntensity(count: number, maxCount: number): number {
+    if (count <= 0 || maxCount <= 0) return 0;
+    return Math.log1p(count) / Math.log1p(maxCount);
+}
+
 function getFeatureCountryCode(feature: ChoroplethBoundFeature): string {
     const dataId = feature.data && typeof feature.data.id === 'string' ? feature.data.id : '';
     const featureId = 'id' in feature && typeof feature.id === 'string' ? feature.id : '';
@@ -857,11 +867,16 @@ export function WorldMapCard({
         };
     }, []);
 
+    // Calculate max value
+    const maxCount = useMemo(() => {
+        return Math.max(...data.map(d => d.count), 0);
+    }, [data]);
+
     // Build nivoData
     const nivoData = useMemo(() => {
         return data.map(item => ({
             id: item.countryCode ? item.countryCode.toUpperCase() : 'UNKNOWN',
-            value: item.count || 0,
+            intensity: getAlertIntensity(item.count || 0, maxCount),
             liveCount: item.liveCount ?? Math.max((item.count || 0) - (item.simulatedCount || 0), 0),
             simulatedCount: item.simulatedCount || 0,
             liveDecisionCount: item.liveDecisionCount || 0,
@@ -869,12 +884,7 @@ export function WorldMapCard({
             activeLiveDecisionCount: item.activeLiveDecisionCount || 0,
             activeSimulatedDecisionCount: item.activeSimulatedDecisionCount || 0,
         }));
-    }, [data]);
-
-    // Calculate max value
-    const maxCount = useMemo(() => {
-        return Math.max(...data.map(d => d.count), 0);
-    }, [data]);
+    }, [data, maxCount]);
 
     const attackMarkers = useMemo<AttackMarker[]>(() => {
         if (!animationEnabled || geoFeatures.length === 0) return [];
@@ -1308,10 +1318,10 @@ export function WorldMapCard({
                                                 features={geoFeatures}
                                                 margin={{ top: 0, right: 0, bottom: 0, left: 0 }}
                                                 colors={COUNTRY_ALERT_COLORS}
-                                                domain={[0, maxCount > 0 ? maxCount : 1]}
+                                                value="intensity"
+                                                domain={[0, 1]}
                                                 unknownColor="var(--map-land)"
                                                 label="properties.NAME"
-                                                valueFormat=","
                                                 projectionType="naturalEarth1"
                                                 projectionScale={projectionScale}
                                                 projectionTranslation={[0.5, 0.5]}
