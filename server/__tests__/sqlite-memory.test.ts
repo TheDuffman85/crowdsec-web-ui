@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { CrowdsecDatabase } from '../database';
+import { BULK_WAL_AUTOCHECKPOINT_PAGES, CrowdsecDatabase, DEFAULT_WAL_AUTOCHECKPOINT_PAGES } from '../database';
 import {
   resolveTempStore,
   SQLITE_BULK_CACHE_KIB,
@@ -51,23 +51,29 @@ function openDatabase() {
   const cacheSize = () => pragma('cache_size');
   // 1 = FILE, 2 = MEMORY.
   const tempStore = () => pragma('temp_store');
-  return { database, cacheSize, tempStore };
+  const walAutocheckpoint = () => pragma('wal_autocheckpoint');
+  return { database, cacheSize, tempStore, walAutocheckpoint };
 }
 
-test('a bulk import window enlarges the cache and keeps temporary data in memory until the indexes are rebuilt', () => {
-  const { database, cacheSize, tempStore } = openDatabase();
+test('a bulk import window enlarges the cache, keeps temporary data in memory and checkpoints rarely until the indexes are rebuilt', () => {
+  const { database, cacheSize, tempStore, walAutocheckpoint } = openDatabase();
   try {
     expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
+    expect(walAutocheckpoint()).toBe(DEFAULT_WAL_AUTOCHECKPOINT_PAGES);
     const steadyTempStore = tempStore();
     database.beginDeferredSearchIndexUpdates(true);
     expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
     expect(tempStore()).toBe(2);
+    expect(walAutocheckpoint()).toBe(BULK_WAL_AUTOCHECKPOINT_PAGES);
     database.refreshDecisionDuplicateFlags(new Date().toISOString(), false, undefined, { initialSync: true });
     expect(cacheSize()).toBe(-SQLITE_BULK_CACHE_KIB);
     expect(tempStore()).toBe(2);
-    database.rebuildSearchIndexes();
+    const phases: string[] = [];
+    database.rebuildSearchIndexes(undefined, (phase) => phases.push(phase));
+    expect(phases[0]).toBe('checkpointing the write-ahead log');
     expect(cacheSize()).toBe(-SQLITE_CACHE_KIB);
     expect(tempStore()).toBe(steadyTempStore);
+    expect(walAutocheckpoint()).toBe(DEFAULT_WAL_AUTOCHECKPOINT_PAGES);
   } finally {
     database.close();
   }

@@ -69,6 +69,16 @@ const STATE_SETTING_KEYS = new Set([
 const STATE_SETTING_PREFIXES = ['auth_', 'branding_'];
 const DECISION_DUPLICATE_RANK_VERSION = '2';
 const DEFAULT_JOURNAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+/** SQLite's default: checkpoint the WAL into the database once it holds 1000 pages. */
+export const DEFAULT_WAL_AUTOCHECKPOINT_PAGES = 1000;
+/**
+ * During a fresh bulk import, checkpoint only once the WAL holds 64k pages
+ * (256 MiB with 4 KiB pages). The import commits every 100 rows, and each
+ * default checkpoint copied the same hot pages back into the database again:
+ * that cost about 100 s of a 300k-alert import. The WAL stays bounded and is
+ * checkpointed once before the indexes are rebuilt.
+ */
+export const BULK_WAL_AUTOCHECKPOINT_PAGES = 65_536;
 const INCREMENTAL_VACUUM_META_KEY = 'sqlite_incremental_vacuum_at';
 const SQLITE_RECLAIM_WARNING_MIN_BYTES = 128 * 1024 * 1024;
 const SQLITE_RECLAIM_WARNING_MIN_RATIO = 0.25;
@@ -1210,6 +1220,7 @@ export class CrowdsecDatabase {
   private enterBulkMemoryProfile(): boolean {
     if (this.bulkMemoryProfileActive) return false;
     for (const pragma of sqliteBulkPragmas()) this.db.exec(`PRAGMA ${pragma}`);
+    this.db.exec(`PRAGMA wal_autocheckpoint = ${BULK_WAL_AUTOCHECKPOINT_PAGES}`);
     this.bulkMemoryProfileActive = true;
     return true;
   }
@@ -1219,6 +1230,7 @@ export class CrowdsecDatabase {
     this.bulkMemoryProfileActive = false;
     try {
       for (const pragma of SQLITE_MEMORY_PRAGMAS) this.db.exec(`PRAGMA ${pragma}`);
+      this.db.exec(`PRAGMA wal_autocheckpoint = ${DEFAULT_WAL_AUTOCHECKPOINT_PAGES}`);
       this.db.exec('PRAGMA shrink_memory');
     } catch {
       // The connection may already be closed; a new one starts with the steady profile.
@@ -1230,6 +1242,12 @@ export class CrowdsecDatabase {
       if (scope) {
         this.rebuildScopedSearchIndexes(scope);
       } else {
+        // Start the rebuild from an empty WAL: reading the tables through a
+        // large WAL and appending the new indexes to it made the rebuild slower.
+        if (this.bulkMemoryProfileActive) {
+          onPhase?.('checkpointing the write-ahead log');
+          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        }
         // One statement per index, so a slow rebuild can name the index it is on.
         for (const statement of CREATE_SYNC_SECONDARY_INDEX_STATEMENTS) {
           onPhase?.(`secondary index ${statement.name}`);
