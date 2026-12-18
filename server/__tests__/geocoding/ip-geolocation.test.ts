@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -131,10 +131,165 @@ describe('IP geolocator', () => {
     });
   });
 
+  test('recovers from a failed idle reload through status without retrying every lookup', () => {
+    vi.useFakeTimers();
+    try {
+      withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
+        const reader = fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord });
+        const openDatabase = vi.fn(() => reader);
+        const locator = createIpGeolocator({ directory, openDatabase, idleTimeoutMs: 100, warn: vi.fn() });
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        vi.advanceTimersByTime(100);
+        openDatabase.mockImplementationOnce(() => { throw new Error('temporarily unavailable'); });
+        expect(locator.lookup('1.2.3.4')).toBeNull();
+        expect(locator.status().available).toBe(false);
+        expect(locator.version()).toBe('none');
+        vi.advanceTimersByTime(59_999);
+        expect(locator.lookup('1.2.3.4')).toBeNull();
+        expect(openDatabase).toHaveBeenCalledTimes(2);
+
+        vi.advanceTimersByTime(1);
+        expect(locator.status().available).toBe(true);
+        expect(locator.version()).toContain('DBIP-City-Lite');
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        expect(openDatabase).toHaveBeenCalledTimes(3);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('retries only the failed reader and invalidates cached partial results', () => {
+    vi.useFakeTimers();
+    try {
+      withDatabaseFiles(['dbip-city-lite.mmdb', 'dbip-asn-lite.mmdb'], (directory) => {
+        const city = fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord });
+        const asn = fakeReader('DBIP-ASN-Lite', { '1.2.3.4': { autonomous_system_number: 64500 } });
+        const openDatabase = vi.fn((file: string) => file.includes('city') ? city : asn);
+        openDatabase.mockImplementationOnce(() => { throw new Error('temporarily unavailable'); });
+        const locator = createIpGeolocator({ directory, openDatabase, warn: vi.fn() });
+        expect(locator.lookup('1.2.3.4')).toEqual({ asNumber: '64500' });
+        vi.advanceTimersByTime(60_000);
+        expect(locator.lookup('1.2.3.4')).toMatchObject({ countryCode: 'DE', asNumber: '64500' });
+        expect(locator.status().databases).toHaveLength(2);
+        expect(openDatabase).toHaveBeenCalledTimes(3);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('prepare reloads idle readers once for concurrent callers, so lookups do not open files', async () => {
+    vi.useFakeTimers();
+    try {
+      const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+      try {
+        writeFileSync(path.join(directory, 'dbip-city-lite.mmdb'), '');
+        const reader = fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord });
+        const openDatabase = vi.fn(() => reader);
+        const locator = createIpGeolocator({ directory, openDatabase, idleTimeoutMs: 100 });
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        // Already loaded: nothing to read.
+        await locator.prepare!();
+        expect(openDatabase).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(100);
+        // Metadata survives the idle unload, so a metadata-only prepare reads nothing.
+        await locator.prepare!({ metadataOnly: true });
+        expect(openDatabase).toHaveBeenCalledTimes(1);
+        await Promise.all([locator.prepare!(), locator.prepare!()]);
+        expect(openDatabase).toHaveBeenCalledTimes(2);
+        expect(locator.lookup('8.8.8.8')).toBeNull();
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        expect(openDatabase).toHaveBeenCalledTimes(2);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('prepare reads the bundled database format without blocking file reads', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+    const readFileSync = vi.spyOn(fs, 'readFileSync');
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    try {
+      writeFileSync(path.join(directory, 'dbip-city-lite.mmdb'), 'not an mmdb file');
+      const warn = vi.fn();
+      const locator = createIpGeolocator({ directory, warn });
+      // At startup even metadata needs the files.
+      await locator.prepare!({ metadataOnly: true });
+      expect(readFile).toHaveBeenCalledWith(path.join(directory, 'dbip-city-lite.mmdb'));
+      expect(readFileSync).not.toHaveBeenCalledWith(path.join(directory, 'dbip-city-lite.mmdb'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+      expect(locator.status().available).toBe(false);
+    } finally {
+      readFileSync.mockRestore();
+      readFile.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test('can be turned off', () => {
     expect(createIpGeolocator({ directory: null }).status().available).toBe(false);
     const disabled = createDisabledIpGeolocator();
     expect(disabled.lookup('8.8.8.8')).toBeNull();
     expect(disabled.version()).toBe('disabled');
+  });
+
+  test('cache hits keep the reader alive until a full idle interval has passed', () => {
+    vi.useFakeTimers();
+    try {
+      withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
+        const reader = fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord });
+        const openDatabase = vi.fn(() => reader);
+        const locator = createIpGeolocator({ directory, openDatabase, idleTimeoutMs: 100 });
+        for (let i = 0; i < 5; i += 1) {
+          expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+          vi.advanceTimersByTime(75);
+        }
+        expect(openDatabase).toHaveBeenCalledTimes(1);
+        expect(reader.get).toHaveBeenCalledTimes(1);
+        vi.advanceTimersByTime(25);
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        expect(openDatabase).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('keeps metadata while idle and updates it when a different database is loaded', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+    vi.useFakeTimers();
+    try {
+      writeFileSync(path.join(directory, 'dbip-city-lite.mmdb'), '');
+      const openDatabase = vi.fn((file: string) => file.endsWith('GeoLite2-City.mmdb')
+        ? fakeReader('GeoLite2-City', { '1.2.3.4': { country: { iso_code: 'US' } } })
+        : fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord }));
+      const geolocator = createIpGeolocator({ directory, openDatabase, idleTimeoutMs: 20 });
+
+      expect(geolocator.lookup('1.2.3.4')).toEqual(expect.objectContaining({ countryCode: 'DE' }));
+      expect(openDatabase).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(20);
+      writeFileSync(path.join(directory, 'GeoLite2-City.mmdb'), '');
+
+      // Metadata stays cached after the MMDB reader is unloaded.
+      expect(geolocator.status()).toMatchObject({ available: true, attribution: 'db-ip' });
+      expect(geolocator.version()).toContain('DBIP-City-Lite');
+      expect(openDatabase).toHaveBeenCalledTimes(1);
+
+      // A new lookup reloads the database on demand.
+      expect(geolocator.lookup('1.2.3.4')?.countryCode).toBe('US');
+      expect(geolocator.version()).toBe('GeoLite2-City@2026-12-01T00:00:00.000Z');
+      expect(geolocator.status().databases[0].file).toBe('GeoLite2-City.mmdb');
+      expect(geolocator.status()).not.toHaveProperty('attribution');
+      expect(openDatabase).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

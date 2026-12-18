@@ -35,6 +35,59 @@ const locationEnv = {
 };
 
 describe('IP geolocation', () => {
+  test('sync persists all decision locations when the city database recovers mid-blocklist', async () => {
+    const blocklist = sampleAlert({
+      source: { scope: 'lists:example', value: '0.0.0.0' },
+      decisions: ['203.0.113.5', '9.9.9.9'].map((value, id) => ({
+        id: id + 1, type: 'ban', value, scope: 'Ip', duration: '4h', origin: 'cscli', simulated: false,
+      })),
+    });
+    let recover = false;
+    let available = false;
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    const syncWorker = new DatabaseSyncWorker({ dbPath: database.cachePath });
+    const persistAlerts = vi.spyOn(syncWorker, 'persistAlerts');
+    const { controller } = createController({
+      database,
+      syncWorker,
+      ipGeolocator: {
+        ...ipGeolocator,
+        version: () => available ? 'city+asn' : 'asn',
+        lookup(address) {
+          if (recover && address === '9.9.9.9') available = true;
+          return available ? ipDatabase[address] : { asName: ipDatabase[address].asName };
+        },
+      },
+      env: { CROWDSEC_LOOKBACK_PERIOD: '1d', CROWDSEC_REFRESH_INTERVAL: '0' },
+      fetchResolver: (url) => url.includes('/v1/alerts?') ? Response.json([blocklist]) : undefined,
+    });
+    const countries = () => database.db.prepare('SELECT country FROM decisions ORDER BY upstream_id').all();
+    const refresh = async () => {
+      persistAlerts.mockClear();
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/cache/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'full' }),
+      }));
+      expect(response.status).toBe(200);
+      return persistAlerts.mock.calls.flatMap(([mutations]) => mutations);
+    };
+
+    try {
+      expect((await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'))).status).toBe(200);
+      expect(countries()).toEqual([{ country: null }, { country: null }]);
+      recover = true;
+      expect(await refresh()).toHaveLength(1);
+      expect(countries()).toEqual([{ country: 'NL' }, { country: 'CH' }]);
+      expect(await refresh()).toEqual([]);
+    } finally {
+      controller.stopBackgroundTasks();
+      syncWorker.close();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('sync fills locations CrowdSec left empty without re-persisting unchanged alerts', async () => {
     const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
     const decision = (id: number, value: string, scope = 'Ip') => ({

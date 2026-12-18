@@ -11,15 +11,26 @@ import type {
   PaginatedResponse,
   SlimAlert,
 } from '../../shared/contracts';
-import type { SearchNode } from '../../shared/search';
+import { matchesIpSearchValue, type SearchNode } from '../../shared/search';
 import { unspecifiedSourceSql } from '../../shared/source';
 import type { RuntimeConfig } from '../config';
 import type { AttackLocationResolver } from '../attack-location-geocoder';
+import { addDashboardAttackLocationCoords } from '../dashboard-locations';
 import type { CrowdsecDatabase } from '../database';
 import type { NormalizedAlertRow, NormalizedDecisionRow } from '../normalized-record';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import { RecordTableBuilder, type RecordTable } from '../utils/record-table';
-import { dashboardAlertRecordSchema, dashboardDecisionRecordSchema } from './dashboard-record-tables';
+import { createDashboardAlertSearch, createDashboardDecisionSearch } from './dashboard-search';
+import { dashboardAlertRecordSchema, dashboardDecisionRecordSchema, dashboardInstanceTable } from './dashboard-record-tables';
+import {
+  addDashboardAlertBucketsFields,
+  addDashboardAlertFields,
+  addDashboardDecisionCountryFields,
+  addDashboardDecisionFields,
+  createDashboardBucketSeries,
+  createDashboardDecisionPrimaries,
+  getDashboardBucketKeyFromTimestamp,
+} from './dashboard-stats';
 import type {
   AlertListFilters,
   DashboardAlertStatsRecord,
@@ -30,7 +41,7 @@ import type {
   FacetRequest,
   PageRequest,
 } from './types';
-import type { SqlCondition, SqlWhere } from './search-sql';
+import { searchAstContainsField, type SqlCondition, type SqlWhere } from './search-sql';
 import {
   ALERT_SESSION_SCAN_BATCH_SIZE,
   AlertSessionWalker,
@@ -80,7 +91,6 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     alertFieldCondition,
     alertFromRow,
     buildInstanceFacetLabelSql,
-    compareDashboardDecisionRank,
     compileSearchNodeSql,
     compileAlertSearch,
     compileDecisionSearch,
@@ -89,7 +99,6 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     createDashboardStatsAccumulator,
     createSqlWhere,
     decisionSearchCanSplitDuplicateGroup,
-    dashboardBuckets,
     dashboardCountryList,
     dashboardIpList,
     dashboardMachineList,
@@ -109,7 +118,6 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     getAlertSourceValue,
     getAlertTargetSummary,
     getDashboardBucketKey,
-    getDashboardBucketKeys,
     getDecisionListFiltersFromValues,
     getDecisionPageIndexHint,
     getEffectiveRequestTimeZoneValue,
@@ -146,7 +154,6 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     resolveAlertScenario,
     requiresDashboardAlertIpJoin,
     resolveMachineName,
-    selectDashboardDecisionPrimary,
     serializeSearchNode,
     targetFieldCondition,
     toDecisionListItem,
@@ -634,10 +641,15 @@ async function queryAlertSessionWindow(
 // workers, and stops as soon as enough sessions are complete instead of ranking
 // the whole result set.
 async function scanAlertSessions(where: SqlWhere, windowSize: number): Promise<AlertSessionWindow> {
-  const walker = new AlertSessionWalker();
+  const walker = new AlertSessionWalker(windowSize);
   let cursor: { createdAt: string; id: number } | null = null;
 
-  while (walker.completeCount < windowSize) {
+  while (walker.completeCount < windowSize || !walker.hasMore) {
+    // Most IPs occur only once. Start small and use full batches if bursts
+    // or a dense half-hour window require a longer scan.
+    const batchSize = walker.completeCount === windowSize
+      ? 1
+      : cursor ? ALERT_SESSION_SCAN_BATCH_SIZE : Math.min(windowSize * 2, ALERT_SESSION_SCAN_BATCH_SIZE);
     const batchWhere = where.clone();
     if (cursor) {
       batchWhere.add('created_at <= ?', cursor.createdAt);
@@ -650,12 +662,12 @@ async function scanAlertSessions(where: SqlWhere, windowSize: number): Promise<A
       ${batchWhere.toSql()}
       ORDER BY created_at DESC, id DESC
       LIMIT ?
-    `, [...batchWhere.params, ALERT_SESSION_SCAN_BATCH_SIZE], { label: 'alert session scan' });
+    `, [...batchWhere.params, batchSize], { label: 'alert session scan' });
 
     for (const row of rows) walker.add(row);
-    if (rows.length < ALERT_SESSION_SCAN_BATCH_SIZE) {
+    if (rows.length < batchSize) {
       walker.finish();
-      return { sessions: walker.toScans(), exhausted: true };
+      return { sessions: walker.toScans(), exhausted: !walker.hasMore };
     }
 
     const last = rows[rows.length - 1];
@@ -673,14 +685,15 @@ const MAX_SESSION_DECISION_ALERT_IDS = 500;
 // counts change with time and cannot be cached with the session window.
 async function buildAlertSessions(scans: AlertSessionScan[]): Promise<AlertSession[]> {
   const rows = await queryAlertRowsByInternalIds(scans.map((scan) => scan.latestAlertId));
-  const summariesByAlertId = await queryAlertDecisionSummariesInChunks(scans.flatMap((scan) => scan.alertIds));
+  const alertIds = scans.flatMap((scan) => scan.alertIds);
+  const summariesByAlertId = await queryAlertDecisionSummariesInChunks(alertIds);
   const scansByLatestAlertId = new Map(scans.map((scan) => [String(scan.latestAlertId), scan]));
   const sessionSummaries = new Map<string, AlertDecisionSummary>(scans.map((scan) => [
     String(scan.latestAlertId),
     mergeAlertDecisionSummaries(scan.alertIds.map((id) => summariesByAlertId.get(String(id)))),
   ]));
   const latestAlerts = await buildSlimAlertList(rows, sessionSummaries);
-  const upstreamIdsWithDecisions = await queryAlertUpstreamIdsWithDecisions(scans.flatMap((scan) => scan.alertIds));
+  const upstreamIdsWithDecisions = await queryAlertUpstreamIdsWithDecisions(alertIds);
 
   return latestAlerts.flatMap((latest, index) => {
     const scan = scansByLatestAlertId.get(String(rows[index]?.internal_id));
@@ -1106,6 +1119,7 @@ function buildDecisionListQuery(
   now: string,
 ): {
   baseWhere: SqlWhere;
+  filteredWhere: SqlWhere;
   cteSql: string;
   pageCteSql: string;
   fromSql: string;
@@ -1129,6 +1143,12 @@ function buildDecisionListQuery(
   const dynamicDedup = !filters.showDuplicates
     && decisionFiltersCanSplitDuplicateGroup(filters, searchAst, includeExpired);
   const filteredWhere = baseWhere.clone();
+  const pageIndex = getDecisionPageIndexHint(filters, searchAst);
+  if (dynamicDedup && !includeExpired && pageIndex === 'INDEXED BY idx_decisions_duplicate_filters') {
+    // Both flag values must participate in ranking. Listing them lets SQLite
+    // seek by instance and expiration past the first column of the index.
+    filteredWhere.add('decisions.is_duplicate IN (0, 1)');
+  }
   addDecisionSqlFilters(filteredWhere, filters, !dynamicDedup);
   const searchWhere = compileDecisionSearchSql(searchAst, filters, now);
   if (searchWhere) {
@@ -1138,9 +1158,10 @@ function buildDecisionListQuery(
   if (!dynamicDedup) {
     return {
       baseWhere,
+      filteredWhere,
       cteSql: '',
       pageCteSql: '',
-      fromSql: `decisions AS decisions ${getDecisionPageIndexHint(filters, searchAst)}`.trim(),
+      fromSql: `decisions AS decisions ${pageIndex}`.trim(),
       countFromSql: filters.showDuplicates
         ? 'decisions AS decisions'
         : 'decisions AS decisions INDEXED BY idx_decisions_duplicate_filters',
@@ -1152,6 +1173,7 @@ function buildDecisionListQuery(
 
   return {
     baseWhere,
+    filteredWhere,
     cteSql: `
       WITH ranked_filtered_decisions AS (
         SELECT decisions.id AS ranked_id,
@@ -1299,6 +1321,7 @@ async function queryDashboardFilteredListTotals(
   filters: DashboardStatsFilters,
   alertSearchAst: SearchNode | null,
   decisionSearchAst: SearchNode | null,
+  nowTimestamp: number,
   signal?: AbortSignal,
 ): Promise<{
   alerts: number;
@@ -1341,7 +1364,7 @@ async function queryDashboardFilteredListTotals(
   };
 
   const alertWhere = createSqlWhere();
-  alertWhere.add('created_at >= ?', new Date(Date.now() - config.lookbackMs).toISOString());
+  alertWhere.add('created_at >= ?', new Date(nowTimestamp - config.lookbackMs).toISOString());
   addInstanceScope(alertWhere, filters.instanceId, filters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     alertWhere.add('simulated = 0');
@@ -1356,22 +1379,36 @@ async function queryDashboardFilteredListTotals(
     decisionFilters,
     decisionSearchAst,
     false,
-    new Date().toISOString(),
+    new Date(nowTimestamp).toISOString(),
   );
+  // With only active decisions, every matching duplicate group contributes
+  // exactly one row. Counting groups avoids sorting the candidates by rank
+  // and joining the winning IDs back to the full decisions table.
+  const decisionCountFrom = decisionQuery.dynamicDedup
+    ? `(
+        SELECT simulated FROM decisions
+        ${decisionQuery.filteredWhere.toSql()}
+        GROUP BY instance_id, value, simulated
+      )`
+    : `${decisionQuery.countFromSql} ${decisionQuery.outerWhereSql}`;
+  // For Combined totals SQLite otherwise reads the whole alert row just
+  // to group by simulation. Keep selective searches on their existing plan.
+  const alertIndex = !alertSearchAst && !filters.ip && !filters.country && !filters.scenario
+    && !filters.as && !filters.target && !filters.dateStart && !filters.dateEnd
+    ? 'INDEXED BY idx_alerts_instance_simulated_created'
+    : getAlertCountIndexHint(alertFilters, alertSearchAst);
   const [alertRows, decisionRows] = await Promise.all([
     analyticsQueryWorker.all<{ simulated: number; count: number }>(`
       SELECT simulated, COUNT(*) AS count
-      FROM alerts ${getAlertCountIndexHint(alertFilters, alertSearchAst)}
+      FROM alerts ${alertIndex}
       ${alertWhere.toSql()}
       GROUP BY simulated
     `, alertWhere.params, { label: 'dashboard alert totals', signal }),
     analyticsQueryWorker.all<{ simulated: number; count: number }>(`
-      ${decisionQuery.cteSql}
       SELECT simulated, COUNT(*) AS count
-      FROM ${decisionQuery.countFromSql}
-      ${decisionQuery.outerWhereSql}
+      FROM ${decisionCountFrom}
       GROUP BY simulated
-    `, decisionQuery.params, { label: 'dashboard decision totals', signal }),
+    `, decisionQuery.filteredWhere.params, { label: 'dashboard decision totals', signal }),
   ]);
 
   const alerts = alertRows.reduce((sum, row) => sum + Number(row.count || 0), 0);
@@ -1572,8 +1609,14 @@ async function queryAlertFacet(
   }
   if (!valueSql) throw new Error(`Unsupported alert facet field: ${request.field}`);
 
+  // For full-window IP and country facets the filter index holds every field we need.
+  // The instance/date index would fetch the entire alert row for each value.
+  const useCoveringIndex = (request.field === 'ip' || request.field === 'country') && !prunedSearchAst
+    && !effectiveFilters.date && !effectiveFilters.dateStart && !effectiveFilters.dateEnd
+    && !effectiveFilters.ip && !effectiveFilters.country && !effectiveFilters.scenario
+    && !effectiveFilters.as && !effectiveFilters.target;
   const response = await queryFacetValues(
-    'alerts',
+    useCoveringIndex ? 'alerts INDEXED BY idx_alerts_filters' : 'alerts',
     valueSql,
     [],
     filteredWhere,
@@ -1722,7 +1765,7 @@ async function queryDecisionFacet(
 }
 
 async function queryFacetValues(
-  tableName: 'alerts' | 'decisions',
+  tableName: 'alerts' | 'alerts INDEXED BY idx_alerts_filters' | 'decisions',
   valueSql: string,
   valueParams: unknown[],
   where: SqlWhere,
@@ -1742,8 +1785,13 @@ async function queryFacetValues(
     const searchClauses: string[] = [];
     const searchParams: unknown[] = [];
     if (request.search) {
-      searchClauses.push("LOWER(value) LIKE ? ESCAPE '\\'", "LOWER(label) LIKE ? ESCAPE '\\'");
-      searchParams.push(likeParam(request.search), likeParam(request.search));
+      searchClauses.push("LOWER(value) LIKE ? ESCAPE '\\'");
+      searchParams.push(likeParam(request.search));
+      // Otherwise label is just an alias and SQLite repeats the value expression.
+      if (labelDefinition) {
+        searchClauses.push("LOWER(label) LIKE ? ESCAPE '\\'");
+        searchParams.push(likeParam(request.search));
+      }
     }
     if (request.searchValues.length > 0) {
       searchClauses.push(`value IN (${request.searchValues.map(() => '?').join(', ')})`);
@@ -2222,16 +2270,57 @@ async function getDashboardStatsIndex(
     return pending;
   }
 
-  const stale = [...state.dashboardStatsCaches.values()]
-    .reverse()
-    .find((candidate) => candidate.scope === instanceId && candidate.primaryOnly === primaryOnly);
-  const promise = (stale
-    ? updateDashboardStatsIndex(cacheKey, stale, instanceId, primaryOnly)
-    : buildDashboardStatsIndex(cacheKey, instanceId, primaryOnly)).finally(() => {
+  // The full Combined index includes every decision candidate, so it can
+  // also serve single-instance charts using the stored duplicate flags.
+  // Never reuse a primary-only table: it omits active duplicates. Restricted
+  // Combined scopes keep their own SQL bounds. Views are transient and never
+  // enter the delta builder, which needs the original storage columns.
+  if (instanceId !== 'all' && !instanceId.startsWith('set:') && scopedInstanceIds().includes(instanceId)) {
+    const combined: DashboardStatsCache | undefined = state.dashboardStatsCaches.get(getDashboardStatsCacheKey('all', false));
+    if (combined) {
+      const [alerts, decisions] = await Promise.all([
+        dashboardInstanceTable(combined.alerts, instanceId),
+        dashboardInstanceTable(combined.decisions, instanceId),
+      ]);
+      return {
+        ...combined,
+        key: cacheKey,
+        scope: instanceId,
+        primaryOnly,
+        alerts,
+        decisions,
+      };
+    }
+  }
+
+  // Wait only for a build that was already running when this request arrived.
+  // It can supply the alert table. If it failed, this mode can still build its own.
+  const otherPending: Promise<DashboardStatsCache> | undefined =
+    state.dashboardStatsIndexPromises.get(getDashboardStatsCacheKey(instanceId, !primaryOnly));
+  const loadIndex = () => {
+    const stale = [...state.dashboardStatsCaches.values()]
+      .reverse()
+      .find((candidate) => candidate.scope === instanceId && candidate.primaryOnly === primaryOnly);
+    return stale
+      ? updateDashboardStatsIndex(cacheKey, stale, instanceId, primaryOnly)
+      : buildDashboardStatsIndex(cacheKey, instanceId, primaryOnly);
+  };
+  const promise = (otherPending ? otherPending.then(loadIndex, loadIndex) : loadIndex()).finally(() => {
     state.dashboardStatsIndexPromises.delete(cacheKey);
   });
   state.dashboardStatsIndexPromises.set(cacheKey, promise);
   return promise;
+}
+
+// The two modes filter decisions differently, but use the same alert rows.
+function reusableDashboardAlerts(
+  instanceId: string,
+  primaryOnly: boolean,
+  position: DashboardChangePosition,
+): RecordTable<DashboardAlertStatsRecord> | undefined {
+  const otherMode = state.dashboardStatsCaches.get(getDashboardStatsCacheKey(instanceId, !primaryOnly));
+  return otherMode?.changeEpoch === position.epoch && otherMode.changeRevision === position.revision
+    ? otherMode.alerts : undefined;
 }
 
 async function buildDashboardStatsIndex(
@@ -2242,80 +2331,111 @@ async function buildDashboardStatsIndex(
   const changePosition = await getDashboardChangePosition();
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const nowIso = new Date().toISOString();
-  const nowTimestamp = Date.now();
+  const reusableAlerts = reusableDashboardAlerts(instanceId, primaryOnly, changePosition);
 
-  const alertWhere = createSqlWhere();
-  alertWhere.add('created_at >= ?', since);
-  addDashboardScope(alertWhere, instanceId);
-  if (!config.simulationsEnabled) {
-    alertWhere.add('simulated = 0');
-  }
-  const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema);
-  let simulatedAlerts = 0;
-  let lastAlertId = Number.MIN_SAFE_INTEGER;
-  while (true) {
-    await yieldDashboardWarmupToDecisionLists();
-    const batchWhere = alertWhere.clone();
-    batchWhere.add('id > ?', lastAlertId);
-    // Read forward from the last id. With the instance/created_at index SQLite
-    // would collect and sort every remaining alert of the window for each batch,
-    // which made a full build quadratic (56 s instead of 1 s for 300k alerts).
-    const alertRows = await analyticsQueryWorker.all<DashboardAlertIndexRow>(`
-    SELECT COALESCE(upstream_id, CAST(id AS TEXT)) AS id, id AS internal_id,
-      instance_id, created_at, country, region, city, scenario, kind, as_name,
-      source_ip, source_value, source_range, latitude, longitude, target,
-      machine_id, machine_alias, machine, origins, simulated, extra_data
-    FROM alerts NOT INDEXED
-    ${batchWhere.toSql()}
-    ORDER BY alerts.id ASC
-    LIMIT ?
-  `, [...batchWhere.params, DASHBOARD_INDEX_BATCH_SIZE], { label: 'dashboard alert index' });
-    if (alertRows.length === 0) {
-      break;
+  const parsedExtrasCache = new Map<string, Record<string, unknown>>();
+  const parseCachedExtras = (raw: string | null | undefined): Record<string, unknown> => {
+    if (!raw) return {};
+    let parsed = parsedExtrasCache.get(raw);
+    if (!parsed) {
+      parsed = parseRecordExtras(raw) as Record<string, unknown>;
+      if (parsedExtrasCache.size >= 256) parsedExtrasCache.clear();
+      parsedExtrasCache.set(raw, parsed);
     }
+    return parsed;
+  };
+  const originsCache = new Map<string, string[]>();
+  const parseCachedOrigins = (raw: string | null | undefined): string[] | undefined => {
+    if (!raw) return undefined;
+    let parsed = originsCache.get(raw);
+    if (!parsed) {
+      parsed = raw.split(/\s+/).filter(Boolean);
+      if (originsCache.size >= 256) originsCache.clear();
+      originsCache.set(raw, parsed);
+    }
+    return parsed;
+  };
 
-    for (let index = 0; index < alertRows.length; index += 1) {
-      const row = alertRows[index];
-      const createdAt = row.created_at || '';
-      const timestamp = Date.parse(createdAt);
-      if (!Number.isFinite(timestamp)) {
-        continue;
+  let alertRecords: RecordTable<DashboardAlertStatsRecord>;
+  if (reusableAlerts) {
+    alertRecords = reusableAlerts;
+  } else {
+    const alertWhere = createSqlWhere();
+    alertWhere.add('created_at >= ?', since);
+    addDashboardScope(alertWhere, instanceId);
+    if (!config.simulationsEnabled) {
+      alertWhere.add('simulated = 0');
+    }
+    const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema);
+    let lastAlertId = Number.MIN_SAFE_INTEGER;
+    while (true) {
+      await yieldDashboardWarmupToDecisionLists();
+      const batchWhere = alertWhere.clone();
+      batchWhere.add('id > ?', lastAlertId);
+      // Read forward from the last id. With the instance/created_at index SQLite
+      // would collect and sort every remaining alert of the window for each batch,
+      // which made a full build quadratic (56 s instead of 1 s for 300k alerts).
+      const alertRows = await analyticsQueryWorker.all<DashboardAlertIndexRow>(`
+      SELECT COALESCE(upstream_id, CAST(id AS TEXT)) AS id, id AS internal_id,
+        instance_id, created_at, country, region, city, scenario, kind, as_name,
+        source_ip, source_value, source_range, latitude, longitude, target,
+        machine_id, machine_alias, machine, origins, simulated, extra_data
+      FROM alerts NOT INDEXED
+      ${batchWhere.toSql()}
+      ORDER BY alerts.id ASC
+      LIMIT ?
+    `, [...batchWhere.params, DASHBOARD_INDEX_BATCH_SIZE], { label: 'dashboard alert index' });
+      if (alertRows.length === 0) {
+        break;
       }
 
-      const simulated = row.simulated === 1;
-      if (simulated) {
-        simulatedAlerts += 1;
+      for (let index = 0; index < alertRows.length; index += 1) {
+        const row = alertRows[index];
+        const createdAt = row.created_at || '';
+        const timestamp = Date.parse(createdAt);
+        if (!Number.isFinite(timestamp)) {
+          continue;
+        }
+
+        const simulated = row.simulated === 1;
+
+        const ip = row.source_ip || undefined;
+        const sourceValue = row.source_value === row.source_ip ? ip : (row.source_value || undefined);
+        const machine = row.machine || undefined;
+        const machineId = row.machine_id === row.machine ? machine : (row.machine_id || undefined);
+        const extraData = row.extra_data ? parseCachedExtras(row.extra_data) : undefined;
+
+        alerts.add({
+          internalId: row.internal_id as number,
+          id: row.id as string,
+          instanceId: row.instance_id as string,
+          createdAt,
+          timestamp,
+          country: row.country || undefined,
+          region: row.region || undefined,
+          city: row.city || undefined,
+          scenario: row.scenario || undefined,
+          kind: row.kind || undefined,
+          asName: row.as_name || undefined,
+          ip,
+          sourceValue,
+          sourceRange: row.source_range || undefined,
+          latitude: normalizeDashboardCoordinate(row.latitude, -90, 90),
+          longitude: normalizeDashboardCoordinate(row.longitude, -180, 180),
+          target: row.target || undefined,
+          targets: extraData ? readExtraStringArray(extraData, 'targets', row.target) : (row.target?.trim() ? [row.target.trim()] : undefined),
+          machine,
+          machineId,
+          machineAlias: row.machine_alias || undefined,
+          origins: parseCachedOrigins(row.origins),
+          simulated,
+        });
       }
 
-      alerts.add({
-        internalId: row.internal_id as number,
-        id: row.id as string,
-        instanceId: row.instance_id as string,
-        createdAt,
-        timestamp,
-        country: row.country || undefined,
-        region: row.region || undefined,
-        city: row.city || undefined,
-        scenario: row.scenario || undefined,
-        kind: row.kind || undefined,
-        asName: row.as_name || undefined,
-        ip: row.source_ip || undefined,
-        sourceValue: row.source_value || undefined,
-        sourceRange: row.source_range || undefined,
-        latitude: normalizeDashboardCoordinate(row.latitude, -90, 90),
-        longitude: normalizeDashboardCoordinate(row.longitude, -180, 180),
-        target: row.target || undefined,
-        targets: readExtraStringArray(row.extra_data, 'targets', row.target),
-        machine: row.machine || undefined,
-        machineId: row.machine_id || undefined,
-        machineAlias: row.machine_alias || undefined,
-        origins: row.origins?.split(/\s+/).filter(Boolean),
-        simulated,
-      });
+      lastAlertId = Number(alertRows[alertRows.length - 1]?.internal_id || lastAlertId);
+      await delay(0);
     }
-
-    lastAlertId = Number(alertRows[alertRows.length - 1]?.internal_id || lastAlertId);
-    await delay(0);
+    alertRecords = alerts.build();
   }
 
   const decisionWhere = createSqlWhere();
@@ -2330,8 +2450,7 @@ async function buildDashboardStatsIndex(
     decisionWhere.add('(stop_at <= ? OR is_duplicate = 0)', nowIso);
   }
   const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema);
-  let activeDecisions = 0;
-  let activeSimulatedDecisions = 0;
+  let hasDecisionsWithoutCountry = false;
   let lastDecisionRowId = 0;
   while (true) {
     await yieldDashboardWarmupToDecisionLists();
@@ -2359,17 +2478,14 @@ async function buildDashboardStatsIndex(
         continue;
       }
 
-      const extraData = parseRecordExtras(row.extra_data);
+      const extraData = parseCachedExtras(row.extra_data);
       const stopAt = row.stop_at || undefined;
       const stopTimestamp = stopAt ? Date.parse(stopAt) : Number.NaN;
       const normalizedStopTimestamp = Number.isFinite(stopTimestamp) ? stopTimestamp : 0;
       const simulated = row.simulated === 1;
-      if (normalizedStopTimestamp > nowTimestamp) {
-        if (simulated) {
-          activeSimulatedDecisions += 1;
-        } else {
-          activeDecisions += 1;
-        }
+      const country = row.country || undefined;
+      if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(country)) {
+        hasDecisionsWithoutCountry = true;
       }
 
       decisions.add({
@@ -2382,7 +2498,7 @@ async function buildDashboardStatsIndex(
         timestamp,
         stopTimestamp: normalizedStopTimestamp,
         value: row.value || undefined,
-        country: row.country || undefined,
+        country,
         region: row.region || undefined,
         city: row.city || undefined,
         scenario: row.scenario || undefined,
@@ -2404,22 +2520,15 @@ async function buildDashboardStatsIndex(
     await delay(0);
   }
 
-  const totals: DashboardStatsTotals = {
-    alerts: alerts.size,
-    decisions: activeDecisions,
-    simulatedAlerts,
-    simulatedDecisions: activeSimulatedDecisions,
-  };
-
-  const statsCache = {
+  const statsCache: DashboardStatsCache = {
     key: cacheKey,
     scope: instanceId,
     primaryOnly,
     changeEpoch: changePosition.epoch,
     changeRevision: changePosition.revision,
-    alerts: alerts.build(),
+    alerts: alertRecords,
     decisions: decisions.build(),
-    totals,
+    hasDecisionsWithoutCountry,
   };
   if (cacheKey === getDashboardStatsCacheKey(instanceId, primaryOnly)) {
     storeDashboardStatsCache(statsCache);
@@ -2448,6 +2557,12 @@ async function getDashboardChangePosition(): Promise<DashboardChangePosition> {
 /** Rows carried over between pauses that let requests through. */
 const DASHBOARD_COPY_YIELD_INTERVAL = 20_000;
 
+// Reserve space for inserts so one new row doesn't double every typed array.
+// The journal covers all instances, so cap the estimate for small scopes.
+function dashboardDeltaCapacity(previous: number, changes: number): number {
+  return previous + Math.min(previous, changes);
+}
+
 async function updateDashboardStatsIndex(
   cacheKey: string,
   stale: DashboardStatsCache,
@@ -2464,8 +2579,9 @@ async function updateDashboardStatsIndex(
   }
 
   const changeParams = [stale.changeRevision, position.revision];
+  const reusableAlerts = reusableDashboardAlerts(instanceId, primaryOnly, position);
   const [changedAlerts, changedDecisions] = await Promise.all([
-    analyticsQueryWorker.all<DashboardAlertIndexRow>(`
+    reusableAlerts ? [] : analyticsQueryWorker.all<DashboardAlertIndexRow>(`
       WITH changed(record_id) AS (
         SELECT record_id
         FROM dashboard_record_changes
@@ -2505,47 +2621,119 @@ async function updateDashboardStatsIndex(
 
   const sinceTimestamp = Date.now() - config.lookbackMs;
   const nowTimestamp = Date.now();
-  const changedAlertIds = new Set(changedAlerts.map((row) => String(row.changed_id)));
-  const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema, stale.alerts);
   const staleAlertTimestamp = stale.alerts.column('timestamp');
-  const staleAlertInternalId = stale.alerts.column('internalId');
-  for (let index = 0; index < stale.alerts.length; index += 1) {
-    if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
-    if (staleAlertTimestamp(index) < sinceTimestamp) continue;
-    if (changedAlertIds.has(String(staleAlertInternalId(index)))) continue;
-    alerts.copy(stale.alerts, index);
+  let alertRecords: RecordTable<DashboardAlertStatsRecord>;
+  if (reusableAlerts) {
+    alertRecords = reusableAlerts;
+  } else if (changedAlerts.length === 0) {
+    let anyExpired = false;
+    for (let index = 0; index < stale.alerts.length; index += 1) {
+      if (staleAlertTimestamp(index) < sinceTimestamp) {
+        anyExpired = true;
+        break;
+      }
+    }
+    if (!anyExpired) {
+      alertRecords = stale.alerts;
+    } else {
+      const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema, stale.alerts);
+      for (let index = 0; index < stale.alerts.length; index += 1) {
+        if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
+        if (staleAlertTimestamp(index) < sinceTimestamp) continue;
+        alerts.copy(stale.alerts, index);
+      }
+      alertRecords = alerts.build();
+    }
+  } else {
+    const changedAlertIds = new Set(changedAlerts.map((row) => String(row.changed_id)));
+    const alerts = new RecordTableBuilder(
+      dashboardAlertRecordSchema, stale.alerts, dashboardDeltaCapacity(stale.alerts.length, changedAlerts.length),
+    );
+    const staleAlertInternalId = stale.alerts.column('internalId');
+    for (let index = 0; index < stale.alerts.length; index += 1) {
+      if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
+      if (staleAlertTimestamp(index) < sinceTimestamp) continue;
+      if (changedAlertIds.has(String(staleAlertInternalId(index)))) continue;
+      alerts.copy(stale.alerts, index);
+    }
+    for (const row of changedAlerts) {
+      const record = dashboardAlertRecordFromRow(row, instanceId, sinceTimestamp);
+      if (record) alerts.add(record);
+    }
+    alertRecords = alerts.build();
   }
-  for (const row of changedAlerts) {
-    const record = dashboardAlertRecordFromRow(row, instanceId, sinceTimestamp);
-    if (record) alerts.add(record);
-  }
-  const changedDecisionIds = new Set(changedDecisions.map((row) => String(row.changed_id)));
-  const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema, stale.decisions);
+
   const staleDecisionStop = stale.decisions.column('stopTimestamp');
   const staleDecisionTimestamp = stale.decisions.column('timestamp');
   const staleDecisionDuplicate = stale.decisions.column('isDuplicate');
-  const staleDecisionInternalId = stale.decisions.column('internalId');
-  for (let index = 0; index < stale.decisions.length; index += 1) {
-    if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
-    const stopTimestamp = staleDecisionStop(index);
-    if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
-    if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
-    if (changedDecisionIds.has(String(staleDecisionInternalId(index)))) continue;
-    decisions.copy(stale.decisions, index);
-  }
-  for (const row of changedDecisions) {
-    const record = dashboardDecisionRecordFromRow(
-      row,
-      instanceId,
-      primaryOnly,
-      sinceTimestamp,
-      nowTimestamp,
+  const staleDecisionCountry = stale.decisions.column('country');
+  let decisionRecords: RecordTable<DashboardDecisionStatsRecord>;
+  let hasDecisionsWithoutCountry = false;
+  if (changedDecisions.length === 0) {
+    let anyDropped = false;
+    for (let index = 0; index < stale.decisions.length; index += 1) {
+      const stopTimestamp = staleDecisionStop(index);
+      if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) {
+        anyDropped = true;
+        break;
+      }
+      if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) {
+        anyDropped = true;
+        break;
+      }
+    }
+    if (!anyDropped) {
+      decisionRecords = stale.decisions;
+      hasDecisionsWithoutCountry = stale.hasDecisionsWithoutCountry ?? true;
+    } else {
+      const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema, stale.decisions);
+      for (let index = 0; index < stale.decisions.length; index += 1) {
+        if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
+        const stopTimestamp = staleDecisionStop(index);
+        if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
+        if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
+        if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(staleDecisionCountry(index))) {
+          hasDecisionsWithoutCountry = true;
+        }
+        decisions.copy(stale.decisions, index);
+      }
+      decisionRecords = decisions.build();
+    }
+  } else {
+    const changedDecisionIds = new Set(changedDecisions.map((row) => String(row.changed_id)));
+    const decisions = new RecordTableBuilder(
+      dashboardDecisionRecordSchema, stale.decisions, dashboardDeltaCapacity(stale.decisions.length, changedDecisions.length),
     );
-    if (record) decisions.add(record);
+    const staleDecisionInternalId = stale.decisions.column('internalId');
+    for (let index = 0; index < stale.decisions.length; index += 1) {
+      if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
+      const stopTimestamp = staleDecisionStop(index);
+      if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
+      if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
+      if (changedDecisionIds.has(String(staleDecisionInternalId(index)))) continue;
+      if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(staleDecisionCountry(index))) {
+        hasDecisionsWithoutCountry = true;
+      }
+      decisions.copy(stale.decisions, index);
+    }
+    for (const row of changedDecisions) {
+      const record = dashboardDecisionRecordFromRow(
+        row,
+        instanceId,
+        primaryOnly,
+        sinceTimestamp,
+        nowTimestamp,
+      );
+      if (record) {
+        if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(record.country)) {
+          hasDecisionsWithoutCountry = true;
+        }
+        decisions.add(record);
+      }
+    }
+    decisionRecords = decisions.build();
   }
 
-  const alertRecords = alerts.build();
-  const decisionRecords = decisions.build();
   const statsCache: DashboardStatsCache = {
     key: cacheKey,
     scope: instanceId,
@@ -2554,7 +2742,7 @@ async function updateDashboardStatsIndex(
     changeRevision: position.revision,
     alerts: alertRecords,
     decisions: decisionRecords,
-    totals: dashboardIndexTotals(alertRecords, decisionRecords, nowTimestamp),
+    hasDecisionsWithoutCountry,
   };
   if (cacheKey === getDashboardStatsCacheKey(instanceId, primaryOnly)) {
     storeDashboardStatsCache(statsCache);
@@ -2647,33 +2835,6 @@ function dashboardDecisionRecordFromRow(
     duration: row.duration || undefined,
     isDuplicate: row.is_duplicate === 1,
     simulated: row.simulated === 1,
-  };
-}
-
-function dashboardIndexTotals(
-  alerts: RecordTable<DashboardAlertStatsRecord>,
-  decisions: RecordTable<DashboardDecisionStatsRecord>,
-  nowTimestamp: number,
-): DashboardStatsTotals {
-  let decisionsCount = 0;
-  let simulatedDecisions = 0;
-  const decisionStop = decisions.column('stopTimestamp');
-  const decisionSimulated = decisions.column('simulated');
-  for (let index = 0; index < decisions.length; index += 1) {
-    if (decisionStop(index) <= nowTimestamp) continue;
-    if (decisionSimulated(index)) simulatedDecisions += 1;
-    else decisionsCount += 1;
-  }
-  let simulatedAlerts = 0;
-  const alertSimulated = alerts.column('simulated');
-  for (let index = 0; index < alerts.length; index += 1) {
-    if (alertSimulated(index)) simulatedAlerts += 1;
-  }
-  return {
-    alerts: alerts.length,
-    decisions: decisionsCount,
-    simulatedAlerts,
-    simulatedDecisions,
   };
 }
 
@@ -2989,10 +3150,17 @@ async function buildDashboardStatsResponse(
   responseCacheKey: string,
   signal: AbortSignal,
 ): Promise<DashboardStatsResponse> {
-  if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
+  const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
+  const responseRequestKey = getDashboardStatsRequestKey(filters);
+  const isSuperseded = (): boolean => {
+    const requestedKey = requestedDashboardStatsResponseKeys.get(responseScopeKey);
+    return requestedKey !== undefined && requestedKey !== responseRequestKey;
+  };
+  if (signal.aborted || isSuperseded()) {
     return createEmptyDashboardStatsResponse({ pending: true });
   }
   const nowTimestamp = Date.now();
+  const sinceTimestamp = nowTimestamp - config.lookbackMs;
   let responseValidUntil = nowTimestamp + 60 * 60_000;
   const lookbackDays = Math.max(1, Math.round(lookbackHours(config.lookbackPeriod) / 24));
   const includeTimeBoundary = (timestamp: number) => {
@@ -3000,21 +3168,21 @@ async function buildDashboardStatsResponse(
       responseValidUntil = timestamp;
     }
   };
-  // Dashboard buckets only have hour/day precision. Reuse the result for
-  // records in the same UTC minute so timezone conversion stays correct at
-  // offset transitions without formatting hundreds of thousands of nearly
-  // identical timestamps.
-  const dashboardBucketKeysByMinute = new Map<number, string>();
-  const resolveDashboardBucketKey = (isoString: string): string => {
-    const timestamp = Date.parse(isoString);
-    if (!Number.isFinite(timestamp)) {
-      return getDashboardBucketKey(isoString, filters);
-    }
-    const minute = Math.floor(timestamp / 60_000);
-    const cached = dashboardBucketKeysByMinute.get(minute);
+  // Dashboard buckets only have hour/day precision. Without an IANA timezone the
+  // offset is fixed, so one entry per local hour/day suffices. With an IANA
+  // timezone, cache by UTC minute so DST transitions stay exact.
+  const includeHour = filters.granularity === 'hour';
+  const offsetMs = filters.timezoneOffsetMinutes * 60_000;
+  const fixedBucketUnitMs = includeHour ? 3_600_000 : 86_400_000;
+  const dashboardBucketKeys = new Map<number, string>();
+  const resolveDashboardBucketKey = (timestamp: number): string => {
+    const slot = filters.timeZone
+      ? Math.floor(timestamp / 60_000)
+      : Math.floor((timestamp - offsetMs) / fixedBucketUnitMs);
+    const cached = dashboardBucketKeys.get(slot);
     if (cached !== undefined) return cached;
-    const bucketKey = getDashboardBucketKey(isoString, filters);
-    dashboardBucketKeysByMinute.set(minute, bucketKey);
+    const bucketKey = getDashboardBucketKeyFromTimestamp(timestamp, filters);
+    dashboardBucketKeys.set(slot, bucketKey);
     return bucketKey;
   };
   const instanceNameById = new Map(
@@ -3036,79 +3204,46 @@ async function buildDashboardStatsResponse(
       timeZone: filters.timeZone,
     },
   );
-  const dashboardAlertKindByRef = new Map<string, string>();
-  const alertKindAt = statsIndex.alerts.column('kind');
   const alertInstanceIdAt = statsIndex.alerts.column('instanceId');
-  const alertIdAt = statsIndex.alerts.column('id');
-  for (let index = 0; index < statsIndex.alerts.length; index += 1) {
-    const kind = alertKindAt(index);
-    if (kind) {
-      dashboardAlertKindByRef.set(`${alertInstanceIdAt(index)}\u0000${String(alertIdAt(index))}`, kind);
+  const dashboardAlertKindByRef = compiledDashboardDecisionSearch.ok
+    && searchAstContainsField(compiledDashboardDecisionSearch.ast, 'kind')
+    ? new Map<string, string>()
+    : null;
+  if (dashboardAlertKindByRef) {
+    // Active decisions can outlive the alert window. Read only the missing
+    // metadata, without adding those alerts to counts, charts or IP filters.
+    const where = createSqlWhere();
+    addDashboardScope(where, statsIndex.scope);
+    const since = new Date(sinceTimestamp).toISOString();
+    where.add('created_at < ?', since);
+    where.add('kind IS NOT NULL');
+    where.add(`EXISTS (
+      SELECT 1 FROM decisions
+      WHERE decisions.alert_id = alerts.id
+        AND (decisions.stop_at > ? OR decisions.created_at >= ?)
+    )`, new Date(nowTimestamp).toISOString(), since);
+    try {
+      const olderAlerts = await analyticsQueryWorker.all<{ instance_id: string; id: string; kind: string }>(`
+        SELECT instance_id, COALESCE(upstream_id, CAST(id AS TEXT)) AS id, kind
+        FROM alerts
+        ${where.toSql()}
+      `, where.params, { label: 'dashboard retained alert kinds', signal });
+      if (signal.aborted || isSuperseded()) return createEmptyDashboardStatsResponse({ pending: true });
+      for (const row of olderAlerts) {
+        dashboardAlertKindByRef.set(`${row.instance_id}\u0000${row.id}`, row.kind);
+      }
+    } catch (error) {
+      if (signal.aborted) return createEmptyDashboardStatsResponse({ pending: true });
+      throw error;
     }
   }
-  const dashboardSearchPredicate = compiledDashboardSearch.ok
-    ? (alert: DashboardAlertStatsRecord) => compiledDashboardSearch.predicate({
-      id: alert.id,
-      instance_id: alert.instanceId,
-      instance_name: instanceNameById.get(alert.instanceId),
-      created_at: alert.createdAt,
-      scenario: alert.scenario,
-      kind: alert.kind,
-      machine_id: alert.machineId,
-      machine_alias: alert.machineAlias || alert.machine,
-      source: {
-        ip: alert.ip,
-        value: alert.sourceValue,
-        range: alert.sourceRange,
-        cn: alert.country,
-        region: alert.region,
-        city: alert.city,
-        as_name: alert.asName,
-      },
-      target: alert.target,
-      targets: alert.targets,
-      meta_search: '',
-      decisions: (alert.origins || []).map((origin, index) => ({
-        id: index,
-        origin,
-      })),
-      simulated: alert.simulated,
-    })
+  const dashboardSearchPredicate = compiledDashboardSearch.ok && compiledDashboardSearch.ast !== null
+    ? createDashboardAlertSearch(statsIndex.alerts, instanceNameById, compiledDashboardSearch.predicate)
     : null;
-  const dashboardDecisionSearchPredicate = compiledDashboardDecisionSearch.ok
-    ? (decision: DashboardDecisionStatsRecord) => compiledDashboardDecisionSearch.predicate({
-      id: decision.id,
-      instance_id: decision.instanceId,
-      instance_name: instanceNameById.get(decision.instanceId),
-      created_at: decision.createdAt,
-      machine: decision.machine,
-      machine_id: decision.machineId,
-      machine_alias: decision.machineAlias,
-      scenario: decision.scenario,
-      kind: decision.alertId === undefined
-        ? undefined
-        : dashboardAlertKindByRef.get(`${decision.instanceId}\u0000${String(decision.alertId)}`),
-      value: decision.value,
-      expired: decision.stopTimestamp <= nowTimestamp,
-      is_duplicate: decision.isDuplicate,
-      simulated: decision.simulated,
-      detail: {
-        origin: decision.origin || '',
-        type: decision.type,
-        reason: decision.scenario,
-        action: decision.type,
-        country: decision.country,
-        city: decision.city,
-        region: decision.region,
-        as: decision.asName,
-        duration: decision.duration,
-        expiration: decision.stopAt,
-        alert_id: decision.alertId,
-        target: decision.target,
-        targets: decision.targets,
-        simulated: decision.simulated,
-      },
-    })
+  const dashboardDecisionSearchPredicate = compiledDashboardDecisionSearch.ok && compiledDashboardDecisionSearch.ast !== null
+    ? createDashboardDecisionSearch(
+      statsIndex.decisions, instanceNameById, dashboardAlertKindByRef, nowTimestamp, compiledDashboardDecisionSearch.predicate,
+    )
     : null;
   // Keep the database totals query concurrent with the in-memory chart
   // aggregation, but attach its rejection handler immediately. A slow
@@ -3119,6 +3254,7 @@ async function buildDashboardStatsResponse(
     filters,
     compiledDashboardSearch.ok ? compiledDashboardSearch.ast : null,
     compiledDashboardDecisionSearch.ok ? compiledDashboardDecisionSearch.ast : null,
+    nowTimestamp,
     signal,
   ).then(
     (value) => ({ value, error: null as Error | null }),
@@ -3133,9 +3269,12 @@ async function buildDashboardStatsResponse(
       where.add('stop_at > ?', new Date(nowTimestamp).toISOString());
       addInstanceScope(where, filters.instanceId, filters.scopeInstanceIds);
       if (!config.simulationsEnabled) where.add('simulated = 0');
+      const indexHint = filters.instanceId === 'all' && !filters.scopeInstanceIds
+        ? 'INDEXED BY idx_decisions_duplicate_filters'
+        : '';
       return analyticsQueryWorker.all<{ simulated: number; count: number }>(`
         SELECT simulated, COUNT(*) AS count
-        FROM decisions
+        FROM decisions ${indexHint}
         ${where.toSql()}
         GROUP BY simulated
       `, where.params, { label: 'dashboard active decision totals', signal }).then(
@@ -3148,89 +3287,126 @@ async function buildDashboardStatsResponse(
     })()
     : null;
 
-  // The filtered accumulator also feeds the chart series: both used to
-  // receive exactly the same alerts and bucket keys. The slider only reads
-  // its history buckets, so it skips the top-list maps.
+  // A separate slider only needs history buckets, never the top-list maps.
   const filteredAlertAccumulator = createDashboardStatsAccumulator();
-  const sliderAlertAccumulator = createDashboardStatsAccumulator();
+  const needsAlertCountryByIp = statsIndex.hasDecisionsWithoutCountry !== false;
   const alertCountryByIp = new Map<string, string>();
-  const filteredAlertIps = new Set<string>();
+  const needsAlertIpJoin = !filters.decisionQ && requiresDashboardAlertIpJoin(filters);
+  const dashboardHasDateRange = Boolean(filters.dateStart || filters.dateEnd);
+  const sliderAlertAccumulator = dashboardHasDateRange ? createDashboardStatsAccumulator() : null;
   const sliderAlertIps = new Set<string>();
+  const filteredAlertIps = dashboardHasDateRange ? new Set<string>() : sliderAlertIps;
+  let currentAlerts = 0;
+  let currentSimulatedAlerts = 0;
   let globalTotal = 0;
   const filterAllInstances = filters.instanceId === 'all';
-  const dashboardHasDateRange = Boolean(filters.dateStart || filters.dateEnd);
+  const filterCountry = filters.country;
+  const filterScenario = filters.scenario;
+  const filterAs = filters.as;
+  const filterIp = filters.ip;
+  const filterTarget = filters.target;
+  const filterDateStart = filters.dateStart;
+  const filterDateEnd = filters.dateEnd;
+  const filterSimulation = filters.simulation;
+  const matchesDateKey = (dateTimeKey: string): boolean => (
+    (!filterDateStart || dateTimeKey >= filterDateStart)
+    && (!filterDateEnd || dateTimeKey <= filterDateEnd)
+  );
+
+  const alertKindAt = statsIndex.alerts.column('kind');
+  const alertIdAt = statsIndex.alerts.column('id');
+  const alertTimestampAt = statsIndex.alerts.column('timestamp');
+  const alertSimulatedAt = statsIndex.alerts.column('simulated');
+  const alertCountryAt = statsIndex.alerts.column('country');
+  const alertScenarioAt = statsIndex.alerts.column('scenario');
+  const alertAsNameAt = statsIndex.alerts.column('asName');
+  const alertIpAt = statsIndex.alerts.column('ip');
+  const alertTargetAt = statsIndex.alerts.column('target');
+  const alertMachineAt = statsIndex.alerts.column('machine');
+  const alertMachineIdAt = statsIndex.alerts.column('machineId');
+  const alertLatitudeAt = statsIndex.alerts.column('latitude');
+  const alertLongitudeAt = statsIndex.alerts.column('longitude');
 
   for (let index = 0; index < statsIndex.alerts.length; index += 1) {
     if (index > 0 && index % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
       await delay(0);
-      if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
+      if (signal.aborted || isSuperseded()) {
         return createEmptyDashboardStatsResponse({ pending: true });
       }
     }
-    // Rows of other instances are rejected without rebuilding their record.
     if (!filterAllInstances && alertInstanceIdAt(index) !== filters.instanceId) continue;
-    const alert = statsIndex.alerts.at(index);
-    includeTimeBoundary(alert.timestamp + config.lookbackMs);
-    if (alert.ip && alert.country && alert.country !== 'Unknown') {
-      alertCountryByIp.set(alert.ip, alert.country);
+    // The same index can serve both filter modes across a moving lookback window.
+    // Apply the inclusive SQL cutoff before counting rows or building decision joins.
+    const timestamp = alertTimestampAt(index);
+    if (timestamp < sinceTimestamp) continue;
+    includeTimeBoundary(timestamp + config.lookbackMs + 1);
+    currentAlerts += 1;
+    if (dashboardAlertKindByRef) {
+      const kind = alertKindAt(index);
+      if (kind) dashboardAlertKindByRef.set(`${alertInstanceIdAt(index)}\u0000${alertIdAt(index)}`, kind);
+    }
+    const ip = alertIpAt(index);
+    const country = alertCountryAt(index);
+    if (needsAlertCountryByIp && ip && country && country !== 'Unknown') {
+      alertCountryByIp.set(ip, country);
     }
 
-    if (!matchesDashboardSimulationFilter(alert.simulated, filters.simulation)) {
+    const simulated = alertSimulatedAt(index);
+    if (simulated) currentSimulatedAlerts += 1;
+    if (!matchesDashboardSimulationFilter(simulated, filterSimulation)) {
       continue;
     }
     globalTotal += 1;
-    const dateTimeKey = dashboardHasDateRange
-      ? resolveDashboardBucketKey(alert.createdAt)
-      : undefined;
 
-    const matchesSlider = matchesDashboardAlertFilters(
-      alert,
-      filters,
-      dashboardSearchPredicate,
-      false,
-      dateTimeKey,
-    );
-    const matchesFiltered = matchesDashboardAlertFilters(
-      alert,
-      filters,
-      dashboardSearchPredicate,
-      true,
-      dateTimeKey,
-    );
-    const bucketKey = matchesSlider || matchesFiltered
-      ? dateTimeKey ?? resolveDashboardBucketKey(alert.createdAt)
-      : '';
-    if (matchesSlider) {
-      addDashboardAlertBuckets(sliderAlertAccumulator, alert, filters, bucketKey);
-      if (alert.ip) {
-        sliderAlertIps.add(alert.ip);
-      }
+    if (filterCountry && country !== filterCountry) continue;
+    const scenario = alertScenarioAt(index);
+    if (filterScenario && scenario !== filterScenario) continue;
+    const asName = alertAsNameAt(index);
+    if (filterAs && asName !== filterAs) continue;
+    if (filterIp && !matchesIpSearchValue(ip, filterIp)) continue;
+    const target = alertTargetAt(index);
+    if (filterTarget && target !== filterTarget) continue;
+    if (dashboardSearchPredicate && !dashboardSearchPredicate(index)) continue;
+
+    const bucketKey = resolveDashboardBucketKey(timestamp);
+    const matchesFiltered = !dashboardHasDateRange || matchesDateKey(bucketKey);
+
+    if (sliderAlertAccumulator) addDashboardAlertBucketsFields(sliderAlertAccumulator, simulated, bucketKey);
+    if (needsAlertIpJoin && ip) {
+      sliderAlertIps.add(ip);
     }
 
     if (matchesFiltered) {
-      addDashboardAlert(filteredAlertAccumulator, alert, filters, bucketKey);
-      addDashboardAttackLocation(filteredAlertAccumulator.attackLocations, alert);
-      if (alert.ip) {
-        filteredAlertIps.add(alert.ip);
+      addDashboardAlertFields(
+        filteredAlertAccumulator,
+        simulated,
+        country,
+        scenario,
+        asName,
+        ip,
+        target,
+        alertMachineIdAt(index),
+        alertMachineAt(index),
+        bucketKey,
+      );
+      addDashboardAttackLocationCoords(
+        filteredAlertAccumulator.attackLocations,
+        alertLatitudeAt(index),
+        alertLongitudeAt(index),
+        simulated,
+      );
+      if (needsAlertIpJoin && dashboardHasDateRange && ip) {
+        filteredAlertIps.add(ip);
       }
     }
   }
 
   const filteredDecisionAccumulator = createDashboardDecisionAccumulator();
   const chartDecisionAccumulator = createDashboardDecisionAccumulator();
-  const sliderDecisionAccumulator = createDashboardDecisionAccumulator();
-  const filteredActiveDecisionPrimaries = new Map<string, DashboardDecisionStatsRecord>();
-  // Without an explicit date window, slider and filtered decision membership
-  // are identical. Share the primary map so a blocklist is ranked and bucketed
-  // once instead of twice.
-  const sharedActiveDecisionPrimaries = !filters.dateStart && !filters.dateEnd;
-  const sliderActiveDecisionPrimaries = sharedActiveDecisionPrimaries
-    ? filteredActiveDecisionPrimaries
-    : new Map<string, DashboardDecisionStatsRecord>();
-  // The persisted duplicate flag already identifies the active primary when
-  // no dashboard filter can split a duplicate group. Aggregate those rows
-  // directly instead of allocating a short-lived map with hundreds of
-  // thousands of composite string keys.
+  // Without a date window every slider series has the same counts as its chart.
+  const sliderDecisionAccumulator = dashboardHasDateRange ? createDashboardDecisionAccumulator() : null;
+  // When no filter can split a duplicate group, aggregate the stored
+  // primaries directly and skip ranking.
   const useStoredActiveDecisionPrimaries = statsIndex.primaryOnly;
   // The slider deliberately ignores the selected date window. For a
   // date-only dashboard request its membership therefore still matches the
@@ -3238,21 +3414,29 @@ async function buildDashboardStatsResponse(
   // decisions inside that date window.
   const useStoredSliderActiveDecisionPrimaries = !filters.q
     && !filters.decisionQ
-    && !filters.country
-    && !filters.scenario
-    && !filters.as
-    && !filters.ip
-    && !filters.target;
+    && !filterCountry
+    && !filterScenario
+    && !filterAs
+    && !filterIp
+    && !filterTarget;
+  const filteredPrimaries = createDashboardDecisionPrimaries(statsIndex.decisions);
+  const sliderPrimaries = dashboardHasDateRange && !useStoredSliderActiveDecisionPrimaries
+    ? createDashboardDecisionPrimaries(statsIndex.decisions)
+    : null;
   let currentActiveDecisions = 0;
   let currentActiveSimulatedDecisions = 0;
-  const addSharedActiveDecision = (decision: DashboardDecisionStatsRecord): void => {
-    const bucketKey = resolveDashboardBucketKey(decision.createdAt);
-    addDashboardDecision(sliderDecisionAccumulator, decision, filters, true, bucketKey);
-    addDashboardDecision(chartDecisionAccumulator, decision, filters, true, bucketKey);
-    const country = normalizeDashboardCountryCode(decision.country)
-      || (decision.value ? alertCountryByIp.get(decision.value) : undefined);
-    addDashboardDecisionCountry(filteredDecisionAccumulator, decision, country, true);
-    if (decision.simulated) {
+  const addFilteredActiveDecisionFields = (
+    timestamp: number,
+    simulated: boolean,
+    decisionCountry: string | undefined,
+    value: string | undefined,
+  ): void => {
+    const bucketKey = resolveDashboardBucketKey(timestamp);
+    addDashboardDecisionFields(chartDecisionAccumulator, simulated, true, bucketKey);
+    const country = normalizeDashboardCountryCode(decisionCountry)
+      || (value ? alertCountryByIp.get(value) : undefined);
+    addDashboardDecisionCountryFields(filteredDecisionAccumulator, simulated, country, true);
+    if (simulated) {
       filteredDecisionAccumulator.simulatedDecisions += 1;
     } else {
       filteredDecisionAccumulator.decisions += 1;
@@ -3260,160 +3444,123 @@ async function buildDashboardStatsResponse(
   };
 
   const decisionInstanceIdAt = statsIndex.decisions.column('instanceId');
+  const decisionTimestampAt = statsIndex.decisions.column('timestamp');
+  const decisionStopTimestampAt = statsIndex.decisions.column('stopTimestamp');
+  const decisionSimulatedAt = statsIndex.decisions.column('simulated');
+  const decisionDuplicateAt = statsIndex.decisions.column('isDuplicate');
+  const decisionValueAt = statsIndex.decisions.column('value');
+  const decisionCountryAt = statsIndex.decisions.column('country');
+  const decisionScenarioAt = statsIndex.decisions.column('scenario');
+  const decisionAsNameAt = statsIndex.decisions.column('asName');
+  const decisionTargetAt = statsIndex.decisions.column('target');
+
   for (let index = 0; index < statsIndex.decisions.length; index += 1) {
     if (index > 0 && index % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
       await delay(0);
-      if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
+      if (signal.aborted || isSuperseded()) {
         return createEmptyDashboardStatsResponse({ pending: true });
       }
     }
     if (!filterAllInstances && decisionInstanceIdAt(index) !== filters.instanceId) continue;
-    const decision = statsIndex.decisions.at(index);
-    const isActive = decision.stopTimestamp > nowTimestamp;
+    const stopTimestamp = decisionStopTimestampAt(index);
+    const timestamp = decisionTimestampAt(index);
+    const simulated = decisionSimulatedAt(index);
+    const isActive = stopTimestamp > nowTimestamp;
     if (isActive) {
-      includeTimeBoundary(decision.stopTimestamp);
+      includeTimeBoundary(stopTimestamp);
     } else {
-      includeTimeBoundary(decision.timestamp + config.lookbackMs);
+      if (timestamp < sinceTimestamp) continue;
+      includeTimeBoundary(timestamp + config.lookbackMs + 1);
     }
     if (isActive && !useStoredActiveDecisionPrimaries) {
-      if (decision.simulated) {
+      if (simulated) {
         currentActiveSimulatedDecisions += 1;
       } else {
         currentActiveDecisions += 1;
       }
     }
-    if (!matchesDashboardSimulationFilter(decision.simulated, filters.simulation)) {
+    if (!matchesDashboardSimulationFilter(simulated, filterSimulation)) {
       continue;
     }
 
-    const matchesSlider = matchesDashboardDecisionFilters(
-      decision,
-      filters,
-      dashboardDecisionSearchPredicate,
-      sliderAlertIps,
-      false,
-    );
-    const dateTimeKey = dashboardHasDateRange
-      ? resolveDashboardBucketKey(decision.createdAt)
-      : undefined;
-    const matchesFiltered = sharedActiveDecisionPrimaries
-      ? matchesSlider
-      : matchesDashboardDecisionFilters(
-        decision,
-        filters,
-        dashboardDecisionSearchPredicate,
-        filteredAlertIps,
-        true,
-        dateTimeKey,
-      );
+    const value = decisionValueAt(index);
+    if (filterIp && !matchesIpSearchValue(value, filterIp)) continue;
+    const decisionCountry = decisionCountryAt(index);
+    if (filterCountry && decisionCountry !== filterCountry) continue;
+    if (filterScenario && decisionScenarioAt(index) !== filterScenario) continue;
+    if (filterAs && decisionAsNameAt(index) !== filterAs) continue;
+    if (filterTarget && decisionTargetAt(index) !== filterTarget) continue;
+
+    if (dashboardDecisionSearchPredicate && !dashboardDecisionSearchPredicate(index)) continue;
+    if (needsAlertIpJoin && (!value || !sliderAlertIps.has(value))) continue;
+
     if (isActive && useStoredActiveDecisionPrimaries) {
-      if (matchesSlider && !decision.isDuplicate) {
-        addSharedActiveDecision(decision);
+      if (!decisionDuplicateAt(index)) {
+        addFilteredActiveDecisionFields(timestamp, simulated, decisionCountry, value);
       }
       continue;
     }
-    if (
-      isActive
-      && useStoredSliderActiveDecisionPrimaries
-      && matchesSlider
-      && !decision.isDuplicate
-    ) {
-      addDashboardDecision(
-        sliderDecisionAccumulator,
-        decision,
-        filters,
-        true,
-        dateTimeKey ?? resolveDashboardBucketKey(decision.createdAt),
-      );
-    }
-    let bucketKey = '';
-    if (matchesSlider) {
-      if (isActive) {
-        if (!useStoredSliderActiveDecisionPrimaries) {
-          selectDashboardDecisionPrimary(sliderActiveDecisionPrimaries, decision);
-        }
-      } else {
-        bucketKey = dateTimeKey ?? resolveDashboardBucketKey(decision.createdAt);
-        addDashboardDecision(sliderDecisionAccumulator, decision, filters, false, bucketKey);
+
+    let bucketKey: string | undefined;
+    if (sliderDecisionAccumulator) {
+      // The slider includes matches outside the selected window, where a
+      // different decision can win the same duplicate group.
+      bucketKey = resolveDashboardBucketKey(timestamp);
+      if (isActive && sliderPrimaries) {
+        sliderPrimaries.select(index);
+      } else if (!isActive || !decisionDuplicateAt(index)) {
+        addDashboardDecisionFields(sliderDecisionAccumulator, simulated, isActive, bucketKey);
       }
+      if (!matchesDateKey(bucketKey)) continue;
+      if (needsAlertIpJoin && (!value || !filteredAlertIps.has(value))) continue;
     }
 
-    if (matchesFiltered) {
-      if (isActive) {
-        if (!sharedActiveDecisionPrimaries) {
-          selectDashboardDecisionPrimary(filteredActiveDecisionPrimaries, decision);
-        }
-      } else {
-        bucketKey ||= dateTimeKey ?? resolveDashboardBucketKey(decision.createdAt);
-        addDashboardDecision(chartDecisionAccumulator, decision, filters, false, bucketKey);
-        const country = normalizeDashboardCountryCode(decision.country)
-          || (decision.value ? alertCountryByIp.get(decision.value) : undefined);
-        addDashboardDecisionCountry(filteredDecisionAccumulator, decision, country, false);
-      }
+    if (isActive) {
+      filteredPrimaries.select(index);
+    } else {
+      addDashboardDecisionFields(chartDecisionAccumulator, simulated, false, bucketKey ?? resolveDashboardBucketKey(timestamp));
+      const country = normalizeDashboardCountryCode(decisionCountry)
+        || (value ? alertCountryByIp.get(value) : undefined);
+      addDashboardDecisionCountryFields(filteredDecisionAccumulator, simulated, country, false);
     }
   }
 
-  if (sharedActiveDecisionPrimaries) {
+  if (sliderPrimaries && sliderDecisionAccumulator) {
     let processed = 0;
-    for (const decision of filteredActiveDecisionPrimaries.values()) {
+    for (const index of sliderPrimaries.indices) {
       if (processed > 0 && processed % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
         await delay(0);
-        if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
+        if (signal.aborted || isSuperseded()) {
           return createEmptyDashboardStatsResponse({ pending: true });
         }
       }
       processed += 1;
-      addSharedActiveDecision(decision);
-    }
-  } else {
-    let processed = 0;
-    for (const decision of sliderActiveDecisionPrimaries.values()) {
-      if (processed > 0 && processed % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
-        await delay(0);
-        if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
-          return createEmptyDashboardStatsResponse({ pending: true });
-        }
-      }
-      processed += 1;
-      addDashboardDecision(
+      addDashboardDecisionFields(
         sliderDecisionAccumulator,
-        decision,
-        filters,
+        decisionSimulatedAt(index),
         true,
-        resolveDashboardBucketKey(decision.createdAt),
+        resolveDashboardBucketKey(decisionTimestampAt(index)),
       );
     }
-    processed = 0;
-    for (const decision of filteredActiveDecisionPrimaries.values()) {
-      if (processed > 0 && processed % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
-        await delay(0);
-        if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
-          return createEmptyDashboardStatsResponse({ pending: true });
-        }
-      }
-      processed += 1;
-      addDashboardDecision(
-        chartDecisionAccumulator,
-        decision,
-        filters,
-        true,
-        resolveDashboardBucketKey(decision.createdAt),
-      );
-      const country = normalizeDashboardCountryCode(decision.country)
-        || (decision.value ? alertCountryByIp.get(decision.value) : undefined);
-      addDashboardDecisionCountry(filteredDecisionAccumulator, decision, country, true);
-      if (decision.simulated) {
-        filteredDecisionAccumulator.simulatedDecisions += 1;
-      } else {
-        filteredDecisionAccumulator.decisions += 1;
+  }
+  let processed = 0;
+  for (const index of filteredPrimaries.indices) {
+    if (processed > 0 && processed % DASHBOARD_LOOP_YIELD_INTERVAL === 0) {
+      await delay(0);
+      if (signal.aborted || isSuperseded()) {
+        return createEmptyDashboardStatsResponse({ pending: true });
       }
     }
+    processed += 1;
+    addFilteredActiveDecisionFields(
+      decisionTimestampAt(index), decisionSimulatedAt(index), decisionCountryAt(index), decisionValueAt(index),
+    );
   }
 
   const attackLocations = await attackLocationResolver.resolve(
     dashboardAttackLocationData(filteredAlertAccumulator.attackLocations),
   );
-  if (signal.aborted || isDashboardStatsResponseSuperseded(filters)) {
+  if (signal.aborted || isSuperseded()) {
     return createEmptyDashboardStatsResponse({ pending: true });
   }
   const exactListTotalsResult = await exactListTotalsResultPromise;
@@ -3441,11 +3588,21 @@ async function buildDashboardStatsResponse(
     }
   }
 
+  const chartSeries = createDashboardBucketSeries(filters, lookbackDays);
+  const sliderSeries = filters.dateStart && filters.dateEnd
+    ? createDashboardBucketSeries(filters, lookbackDays, true)
+    : chartSeries;
+  // Cached responses are read-only. With no date filter the slider can
+  // reuse all four chart arrays, including their per-bucket objects.
+  const alertsHistory = chartSeries(filteredAlertAccumulator.liveAlertBuckets);
+  const simulatedAlertsHistory = chartSeries(filteredAlertAccumulator.simulatedAlertBuckets);
+  const decisionsHistory = chartSeries(chartDecisionAccumulator.liveDecisionBuckets);
+  const simulatedDecisionsHistory = chartSeries(chartDecisionAccumulator.simulatedDecisionBuckets);
   const response: DashboardStatsResponse = {
     totals: {
-      alerts: statsIndex.totals.alerts,
+      alerts: currentAlerts,
       decisions: currentActiveDecisions,
-      simulatedAlerts: statsIndex.totals.simulatedAlerts,
+      simulatedAlerts: currentSimulatedAlerts,
       simulatedDecisions: currentActiveSimulatedDecisions,
     },
     filteredTotals: {
@@ -3464,16 +3621,24 @@ async function buildDashboardStatsResponse(
     topAS: topDashboardEntries(filteredAlertAccumulator.asNames),
     topIPs: dashboardIpList(filteredAlertAccumulator.ips, 10),
     series: {
-      alertsHistory: dashboardBuckets(filteredAlertAccumulator.liveAlertBuckets, filters, lookbackDays),
-      simulatedAlertsHistory: dashboardBuckets(filteredAlertAccumulator.simulatedAlertBuckets, filters, lookbackDays),
-      decisionsHistory: dashboardBuckets(chartDecisionAccumulator.liveDecisionBuckets, filters, lookbackDays),
-      simulatedDecisionsHistory: dashboardBuckets(chartDecisionAccumulator.simulatedDecisionBuckets, filters, lookbackDays),
-      activeDecisionsHistory: dashboardBuckets(chartDecisionAccumulator.activeLiveDecisionBuckets, filters, lookbackDays),
-      activeSimulatedDecisionsHistory: dashboardBuckets(chartDecisionAccumulator.activeSimulatedDecisionBuckets, filters, lookbackDays),
-      unfilteredAlertsHistory: dashboardBuckets(sliderAlertAccumulator.liveAlertBuckets, filters, lookbackDays, true),
-      unfilteredSimulatedAlertsHistory: dashboardBuckets(sliderAlertAccumulator.simulatedAlertBuckets, filters, lookbackDays, true),
-      unfilteredDecisionsHistory: dashboardBuckets(sliderDecisionAccumulator.liveDecisionBuckets, filters, lookbackDays, true),
-      unfilteredSimulatedDecisionsHistory: dashboardBuckets(sliderDecisionAccumulator.simulatedDecisionBuckets, filters, lookbackDays, true),
+      alertsHistory,
+      simulatedAlertsHistory,
+      decisionsHistory,
+      simulatedDecisionsHistory,
+      activeDecisionsHistory: chartSeries(chartDecisionAccumulator.activeLiveDecisionBuckets),
+      activeSimulatedDecisionsHistory: chartSeries(chartDecisionAccumulator.activeSimulatedDecisionBuckets),
+      unfilteredAlertsHistory: sliderAlertAccumulator
+        ? sliderSeries(sliderAlertAccumulator.liveAlertBuckets)
+        : alertsHistory,
+      unfilteredSimulatedAlertsHistory: sliderAlertAccumulator
+        ? sliderSeries(sliderAlertAccumulator.simulatedAlertBuckets)
+        : simulatedAlertsHistory,
+      unfilteredDecisionsHistory: sliderDecisionAccumulator
+        ? sliderSeries(sliderDecisionAccumulator.liveDecisionBuckets)
+        : decisionsHistory,
+      unfilteredSimulatedDecisionsHistory: sliderDecisionAccumulator
+        ? sliderSeries(sliderDecisionAccumulator.simulatedDecisionBuckets)
+        : simulatedDecisionsHistory,
     },
   };
 

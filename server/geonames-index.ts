@@ -28,24 +28,22 @@ function toDegrees(radians: number): number {
   return radians * 180 / Math.PI;
 }
 
-/** Haversine distance; the cosines of both latitudes are computed once by the caller. */
-function distanceKm(
+/** Haversine half-chord squared; monotonic with great-circle distance on [0, 1]. */
+function haversineA(
   latitude: number,
   longitude: number,
   cosLatitude: number,
-  place: GeoNamesPlace,
+  placeLatitude: number,
+  placeLongitude: number,
   cosPlaceLatitude: number,
 ): number {
-  const a = Math.sin(toRadians(place.latitude - latitude) / 2) ** 2
-    + cosLatitude * cosPlaceLatitude
-    * Math.sin(toRadians(place.longitude - longitude) / 2) ** 2;
-  return 2 * EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const sinLat = Math.sin(toRadians(placeLatitude - latitude) / 2);
+  const sinLon = Math.sin(toRadians(placeLongitude - longitude) / 2);
+  return sinLat * sinLat + cosLatitude * cosPlaceLatitude * sinLon * sinLon;
 }
 
-/** Places of one grid cell, with the cosine of each latitude kept beside it. */
-interface GeoNamesCell {
-  places: GeoNamesPlace[];
-  cosLatitudes: number[];
+function haversineDistanceKm(a: number): number {
+  return 2 * EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
 /** Key of the one-degree grid cell; columns wrap around the antimeridian. */
@@ -66,17 +64,44 @@ async function readTabSeparated(file: string, onRow: (columns: string[]) => void
   }
 }
 
+function internCode(table: string[], ids: Map<string, number>, raw: string): number {
+  let id = ids.get(raw);
+  if (id === undefined) {
+    id = table.push(copyString(raw)) - 1;
+    ids.set(raw, id);
+  }
+  return id;
+}
+
 /**
  * Loads the GeoNames `cities5000` and admin-1 snapshots into a grid of one-degree
- * cells, keeping only the fields that location labels need.
+ * cells backed by flat typed arrays, keeping only the fields that location labels need.
  */
 export async function loadGeoNamesIndex(dumpDirectory: string): Promise<GeoNamesIndex> {
-  const regions = new Map<string, string>();
+  const regionTable: Array<string | undefined> = [undefined];
+  const regionIdsByCode = new Map<string, number>();
   await readTabSeparated(path.join(dumpDirectory, 'admin1_codes', 'admin1CodesASCII.txt'), ([code, name]) => {
-    if (code && name) regions.set(code, copyString(name));
+    if (code && name) {
+      const id = regionTable.push(copyString(name)) - 1;
+      regionIdsByCode.set(code, id);
+    }
   });
 
-  const cells = new Map<number, GeoNamesCell>();
+  const countryTable: string[] = [];
+  const countryIdsByCode = new Map<string, number>();
+  const featureTable: string[] = [];
+  const featureIdsByCode = new Map<string, number>();
+
+  // Temporary per-cell index lists (indices into the parallel arrays below)
+  // are compacted into contiguous CSR ranges once the file is read.
+  const cellLists = new Map<number, number[]>();
+  const rawNames: string[] = [];
+  const rawLats: number[] = [];
+  const rawLons: number[] = [];
+  const rawRegionIds: number[] = [];
+  const rawCountryIds: number[] = [];
+  const rawFeatureIds: number[] = [];
+
   await readTabSeparated(path.join(dumpDirectory, 'cities5000', 'cities5000.txt'), (columns) => {
     // https://download.geonames.org/export/dump/readme.txt describes the columns.
     const [, name, , , rawLatitude, rawLongitude, , featureCode, countryCode, , admin1Code] = columns;
@@ -84,56 +109,113 @@ export async function loadGeoNamesIndex(dumpDirectory: string): Promise<GeoNames
     const longitude = Number.parseFloat(rawLongitude);
     if (!name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
 
+    const index = rawNames.length;
+    rawNames.push(copyString(name));
+    rawLats.push(latitude);
+    rawLons.push(longitude);
+    rawRegionIds.push(regionIdsByCode.get(`${countryCode}.${admin1Code}`) ?? 0);
+    rawCountryIds.push(internCode(countryTable, countryIdsByCode, countryCode || ''));
+    rawFeatureIds.push(internCode(featureTable, featureIdsByCode, featureCode || ''));
+
     const key = cellKey(Math.floor(latitude), Math.floor(longitude));
-    let cell = cells.get(key);
-    if (!cell) cells.set(key, cell = { places: [], cosLatitudes: [] });
-    cell.places.push({
-      latitude,
-      longitude,
-      name: copyString(name),
-      region: regions.get(`${countryCode}.${admin1Code}`),
-      countryCode: copyString(countryCode || ''),
-      featureCode: copyString(featureCode || ''),
-    });
-    cell.cosLatitudes.push(Math.cos(toRadians(latitude)));
+    let list = cellLists.get(key);
+    if (!list) cellLists.set(key, list = []);
+    list.push(index);
   });
-  if (cells.size === 0) throw new Error('GeoNames cities5000 snapshot contains no places');
+
+  const count = rawNames.length;
+  if (count === 0) throw new Error('GeoNames cities5000 snapshot contains no places');
+
+  // Compact places in cell order so each cell scans a contiguous slice of typed arrays.
+  const names = new Array<string>(count);
+  const latitudes = new Float64Array(count);
+  const longitudes = new Float64Array(count);
+  const cosLatitudes = new Float64Array(count);
+  const regionIds = regionTable.length <= 65_536 ? new Uint16Array(count) : new Int32Array(count);
+  const countryIds = countryTable.length <= 256 ? new Uint8Array(count) : new Uint16Array(count);
+  const featureIds = featureTable.length <= 256 ? new Uint8Array(count) : new Uint16Array(count);
+  const cellStart = new Int32Array(cellLists.size);
+  const cellEnd = new Int32Array(cellLists.size);
+  const cellIndexByKey = new Map<number, number>();
+
+  let cursor = 0;
+  let cellSlot = 0;
+  for (const [key, indices] of cellLists) {
+    cellIndexByKey.set(key, cellSlot);
+    cellStart[cellSlot] = cursor;
+    for (let i = 0; i < indices.length; i += 1) {
+      const src = indices[i];
+      names[cursor] = rawNames[src];
+      const lat = rawLats[src];
+      latitudes[cursor] = lat;
+      longitudes[cursor] = rawLons[src];
+      cosLatitudes[cursor] = Math.cos(toRadians(lat));
+      regionIds[cursor] = rawRegionIds[src];
+      countryIds[cursor] = rawCountryIds[src];
+      featureIds[cursor] = rawFeatureIds[src];
+      cursor += 1;
+    }
+    cellEnd[cellSlot] = cursor;
+    cellSlot += 1;
+  }
 
   return {
     findNearby(latitude, longitude, maxDistanceKm, limit) {
+      if (limit <= 0) return [];
       const angle = maxDistanceKm / EARTH_RADIUS_KM;
+      const maxA = Math.sin(angle / 2) ** 2;
       const latitudeSpan = toDegrees(angle);
-      const ratio = Math.sin(angle) / Math.cos(toRadians(latitude));
+      const cosLatitude = Math.cos(toRadians(latitude));
+      const ratio = Math.sin(angle) / cosLatitude;
       // A circle that reaches a pole covers every longitude.
       const longitudeSpan = Math.abs(latitude) + latitudeSpan >= 90 || ratio >= 1 ? 180 : toDegrees(Math.asin(ratio));
       const firstColumn = Math.floor(longitude - longitudeSpan);
       const columnCount = Math.min(360, Math.floor(longitude + longitudeSpan) - firstColumn + 1);
-      const cosLatitude = Math.cos(toRadians(latitude));
       // Nearest first; a place only passes strictly farther ones, so equal
       // distances keep the cell order, as a stable sort of every match would.
-      const nearest: Array<{ place: GeoNamesPlace; distance: number }> = [];
+      const nearestIndex: number[] = [];
+      const nearestA: number[] = [];
 
-      for (let row = Math.floor(latitude - latitudeSpan); row <= Math.floor(latitude + latitudeSpan); row += 1) {
+      const rowEnd = Math.floor(latitude + latitudeSpan);
+      for (let row = Math.floor(latitude - latitudeSpan); row <= rowEnd; row += 1) {
         for (let offset = 0; offset < columnCount; offset += 1) {
-          const cell = cells.get(cellKey(row, firstColumn + offset));
-          if (!cell) continue;
-          const { places, cosLatitudes } = cell;
-          for (let index = 0; index < places.length; index += 1) {
-            const place = places[index];
+          const slot = cellIndexByKey.get(cellKey(row, firstColumn + offset));
+          if (slot === undefined) continue;
+          const start = cellStart[slot];
+          const end = cellEnd[slot];
+          for (let index = start; index < end; index += 1) {
+            const placeLat = latitudes[index];
             // A place farther away in latitude alone is out of range.
-            if (Math.abs(place.latitude - latitude) > latitudeSpan) continue;
-            const distance = distanceKm(latitude, longitude, cosLatitude, place, cosLatitudes[index]);
-            if (distance > maxDistanceKm) continue;
-            if (nearest.length === limit && distance >= nearest[limit - 1].distance) continue;
-            let position = nearest.length;
-            while (position > 0 && nearest[position - 1].distance > distance) position -= 1;
-            nearest.splice(position, 0, { place, distance });
-            if (nearest.length > limit) nearest.pop();
+            if (Math.abs(placeLat - latitude) > latitudeSpan) continue;
+            const a = haversineA(latitude, longitude, cosLatitude, placeLat, longitudes[index], cosLatitudes[index]);
+            if (a > maxA) continue;
+            if (nearestA.length === limit && a >= nearestA[limit - 1]) continue;
+            let position = nearestA.length;
+            while (position > 0 && nearestA[position - 1] > a) position -= 1;
+            nearestIndex.splice(position, 0, index);
+            nearestA.splice(position, 0, a);
+            if (nearestA.length > limit) {
+              nearestIndex.pop();
+              nearestA.pop();
+            }
           }
         }
       }
 
-      return nearest.map(({ place, distance }) => ({ ...place, distanceKm: distance }));
+      const results: NearbyPlace[] = new Array(nearestIndex.length);
+      for (let i = 0; i < nearestIndex.length; i += 1) {
+        const index = nearestIndex[i];
+        results[i] = {
+          latitude: latitudes[index],
+          longitude: longitudes[index],
+          name: names[index],
+          region: regionTable[regionIds[index]],
+          countryCode: countryTable[countryIds[index]],
+          featureCode: featureTable[featureIds[index]],
+          distanceKm: haversineDistanceKm(nearestA[i]),
+        };
+      }
+      return results;
     },
   };
 }

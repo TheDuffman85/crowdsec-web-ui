@@ -67,6 +67,36 @@ describe('geolocation enrichment', () => {
     });
   });
 
+  test('prepares idle databases before the first lookup, and only when one is needed', async () => {
+    const order: string[] = [];
+    const geolocator: IpGeolocator = {
+      ...fakeGeolocator(),
+      lookup: vi.fn((value: string) => {
+        order.push('lookup');
+        return database[parseIpValue(value)?.address || ''] ?? null;
+      }),
+      prepare: vi.fn(async (options?: { metadataOnly?: boolean }) => { order.push(options?.metadataOnly ? 'metadata' : 'prepare'); }),
+    };
+    const enricher = createGeoEnricher({
+      instances: instances({ latitude: 52.52, longitude: 13.405 }),
+      geolocator,
+      locationResolver: resolver,
+    });
+
+    // CrowdSec located the first alert and the second is local: no reader is needed.
+    await enricher.enrichAlerts([
+      alert({ scope: 'Ip', value: '203.0.113.5', cn: 'FR', as_name: 'AS', latitude: 48.85, longitude: 2.35 }),
+      alert({ scope: 'Ip', value: '10.0.0.1', ip: '10.0.0.1' }),
+    ], 'home');
+    expect(geolocator.prepare).not.toHaveBeenCalledWith();
+
+    await enricher.enrichAlerts([
+      alert({ scope: 'Ip', value: '203.0.113.5', ip: '203.0.113.5' }),
+      alert({ scope: 'Ip', value: '198.51.100.7', ip: '198.51.100.7' }),
+    ], 'home');
+    expect(order).toEqual(['metadata', 'metadata', 'prepare', 'lookup', 'lookup']);
+  });
+
   test('places local addresses at the instance location with its country', async () => {
     const enricher = createGeoEnricher({
       instances: instances({ latitude: 52.52, longitude: 13.405 }),
@@ -115,6 +145,34 @@ describe('geolocation enrichment', () => {
     // The same input yields the same output, so the alert fingerprint stays stable.
     const [second] = await enricher.enrichAlerts([blocklist], 'home');
     expect(second).toEqual(first);
+  });
+
+  test('fingerprints the database version loaded by the first decision lookup', async () => {
+    const geolocator = fakeGeolocator('before-idle');
+    geolocator.lookup = () => {
+      geolocator.version = () => 'after-reload';
+      return { countryCode: 'US' };
+    };
+    const enricher = createGeoEnricher({ instances: instances(), geolocator, locationResolver: resolver });
+    const [result] = await enricher.enrichAlerts([
+      alert({ scope: 'Ip', value: '0.0.0.0' }, [{ id: 'a', scope: 'Ip', value: '198.51.100.7' }]),
+    ], 'home');
+    expect(result[GEO_ENRICHMENT_KEY]).toBe('after-reload|none');
+  });
+
+  test('keeps the upstream alert if the database changes on every attempt', async () => {
+    const geolocator = fakeGeolocator();
+    let version = 0;
+    geolocator.version = () => String(version);
+    geolocator.lookup = () => {
+      version += 1;
+      return { countryCode: 'NL' };
+    };
+    const enricher = createGeoEnricher({ instances: instances(), geolocator, locationResolver: resolver });
+    const blocklist = alert({ scope: 'Ip', value: '0.0.0.0' }, [{ id: 'a', scope: 'Ip', value: '203.0.113.5' }]);
+    const [result] = await enricher.enrichAlerts([blocklist], 'home');
+    expect(result).toBe(blocklist);
+    expect(version).toBe(3);
   });
 
   test('leaves decisions for the alert source to inherit its location', async () => {

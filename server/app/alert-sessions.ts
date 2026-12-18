@@ -93,14 +93,28 @@ export class AlertSessionWalker {
   private readonly sessions: OpenAlertSession[] = [];
   private readonly latestByIdentity = new Map<string, OpenAlertSession>();
   private complete = 0;
+  private overflow = false;
+
+  constructor(private readonly limit = Infinity) {}
+
+  get hasMore(): boolean {
+    return this.overflow;
+  }
 
   add(row: AlertSessionScanRow): void {
     const createdAtMs = Date.parse(row.created_at);
     const identity = getSessionIdentity(row);
+    let session = identity ? this.latestByIdentity.get(identity) : undefined;
+    if (session && session.firstSeenMs - createdAtMs > ALERT_SESSION_GAP_MS) session = undefined;
+    // Older rows can still extend a session in the window. A newly discovered
+    // session, however, can never move ahead of the ones we already kept.
+    if (!session && this.sessions.length >= this.limit) {
+      this.overflow = true;
+      return;
+    }
     const end = alertEnd(row, createdAtMs);
     const machine = resolveMachineName({ machine_id: row.machine_id ?? undefined, machine_alias: row.machine_alias ?? undefined });
-    let session = identity ? this.latestByIdentity.get(identity) : undefined;
-    if (!session || session.firstSeenMs - createdAtMs > ALERT_SESSION_GAP_MS) {
+    if (!session) {
       session = {
         identity,
         latestAlertId: row.id,

@@ -67,8 +67,28 @@ process.on('message', (request: WorkerRequest) => {
   process.send?.(response);
 });
 
+const STATEMENT_CACHE_LIMIT = 64;
+type PreparedStatement = ReturnType<typeof database.prepare>;
+const preparedStatements = new Map<string, PreparedStatement>();
+
+function getPreparedStatement(sql: string): PreparedStatement {
+  const cached = preparedStatements.get(sql);
+  if (cached) {
+    preparedStatements.delete(sql);
+    preparedStatements.set(sql, cached);
+    return cached;
+  }
+  const statement = database.prepare(sql);
+  preparedStatements.set(sql, statement);
+  if (preparedStatements.size > STATEMENT_CACHE_LIMIT) {
+    const oldest = preparedStatements.keys().next().value;
+    if (oldest !== undefined) preparedStatements.delete(oldest);
+  }
+  return statement;
+}
+
 function executeQuery(request: WorkerRequest): unknown {
-  const statement = database.prepare(request.sql);
+  const statement = getPreparedStatement(request.sql);
   return request.method === 'all'
     ? statement.all(...request.params)
     : statement.get(...request.params);

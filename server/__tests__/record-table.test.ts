@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { RecordTableBuilder, type RecordTableSchema } from '../utils/record-table';
 import { dashboardAlertRecordSchema, dashboardDecisionRecordSchema } from '../app/dashboard-record-tables';
 import type { DashboardAlertStatsRecord, DashboardDecisionStatsRecord } from '../app/types';
@@ -51,6 +51,21 @@ describe('RecordTable', () => {
     expect(table.at(4999)).toEqual(expect.objectContaining({ id: 4999, name: 'n1', active: false }));
   });
 
+  test('keeps only written rows when a reserved insert turns out to be a replacement', () => {
+    const records = Array.from({ length: 1_100 }, (_, id) => ({
+      id, name: String(id), score: id / 2, active: id % 2 === 0,
+    }));
+    const previous = build(records);
+    const delta = new RecordTableBuilder(schema, previous, previous.length + 1);
+    for (let index = 1; index < previous.length; index += 1) delta.copy(previous, index);
+    delta.add({ ...records[0], name: 'updated' });
+    const updated = delta.build();
+    expect(updated.length).toBe(previous.length);
+    expect(updated.at(0)).toEqual(records[1]);
+    expect(updated.at(updated.length - 1)).toEqual({ ...records[0], name: 'updated' });
+    expect(updated.get('score', updated.length)).toBeUndefined();
+  });
+
   test('copies selected rows into a new table and drops values nobody uses', () => {
     const source = build([
       { id: 1, name: 'keep', score: 2, active: true },
@@ -83,6 +98,32 @@ describe('RecordTable', () => {
     expect(previous.at(0)).toEqual({ id: 1, name: 'ssh', tags: ['a'], score: 2, active: true });
   });
 
+  test('appends a small delta without reindexing large dictionaries and compacts after growth', () => {
+    const records = Array.from({ length: 1_000 }, (_, id) => ({ id, active: true, tags: [String(id)] }));
+    const previous = build(records);
+    const join = vi.spyOn(records[0].tags, 'join');
+    try {
+      const delta = new RecordTableBuilder(schema, previous);
+      delta.copy(previous, 0);
+      delta.add({ id: 1, active: true, tags: ['0'] });
+      delta.add({ id: 2, active: true, tags: ['0'] });
+      expect(join).not.toHaveBeenCalled();
+      for (let id = 3; id < 300; id += 1) delta.add({ id, active: true, tags: [String(id)] });
+      const updated = delta.build();
+      expect(updated.get('tags', 1)).toBe(updated.get('tags', 2));
+      expect(join).not.toHaveBeenCalled();
+
+      const compact = new RecordTableBuilder(schema, updated);
+      compact.copy(updated, 0);
+      compact.copy(updated, 1);
+      const result = compact.build();
+      expect(result.get('tags', 0)).toBe(result.get('tags', 1));
+      expect(previous.get('tags', 999)).toEqual(['999']);
+    } finally {
+      join.mockRestore();
+    }
+  });
+
   test('keeps rows intact through refreshes that replace most values', () => {
     let table = build(Array.from({ length: 10 }, (_, index): Sample => ({ id: index, name: `n${index}`, active: true })));
     for (let refresh = 1; refresh <= 20; refresh += 1) {
@@ -110,7 +151,13 @@ describe('dashboard record schemas', () => {
       simulated: true,
     };
     for (const [record, recordSchema] of [[alert, dashboardAlertRecordSchema], [decision, dashboardDecisionRecordSchema]] as const) {
-      const fields = [...recordSchema.numbers, ...recordSchema.flags, ...recordSchema.values].sort();
+      const fields = [
+        ...recordSchema.numbers,
+        ...recordSchema.flags,
+        ...recordSchema.values,
+        ...(recordSchema.ids || []),
+        ...Object.keys(recordSchema.isoTimestamps || {}),
+      ].sort();
       expect(fields).toEqual(Object.keys(record).sort());
       const builder = new RecordTableBuilder<any>(recordSchema as RecordTableSchema<any>);
       builder.add(record);
@@ -154,5 +201,105 @@ describe('compiled writer and column readers', () => {
       for (let index = 0; index < table.length; index += 1) expect(read(index)).toEqual(table.get(field, index));
     }
     expect(() => table.column('missing' as 'id')).toThrow('Unknown record field');
+  });
+});
+
+describe('compact id, isoTimestamp, and widening value columns', () => {
+  interface CompactRecord {
+    internalId?: string | number;
+    id?: string | number;
+    timestamp?: number;
+    createdAt?: string;
+    stopTimestamp?: number;
+    stopAt?: string;
+    label?: string;
+  }
+
+  const compactSchema: RecordTableSchema<CompactRecord> = {
+    numbers: ['timestamp', 'stopTimestamp'],
+    flags: [],
+    ids: ['internalId', 'id'],
+    isoTimestamps: { createdAt: 'timestamp', stopAt: 'stopTimestamp' },
+    values: ['label'],
+  };
+
+  test('round-trips numbers, numeric strings, big ints, prefixed ids, fallbacks and missing ids', () => {
+    const bigInt = 9_007_199_254_740_991;
+    const records: CompactRecord[] = [
+      { internalId: 1, id: '0' },
+      { internalId: -42, id: '12345' },
+      { internalId: bigInt, id: String(bigInt) },
+      { internalId: 'secondary\u001f987', id: '01' },
+      { internalId: 'edge\u001f-5', id: '-0' },
+      { internalId: 'custom-uuid', id: undefined },
+      { internalId: undefined, id: 77 },
+    ];
+    const builder = new RecordTableBuilder<CompactRecord>(compactSchema);
+    for (const record of records) builder.add(record);
+    const table = builder.build();
+
+    for (let i = 0; i < records.length; i += 1) {
+      expect(table.get('internalId', i)).toBe(records[i].internalId);
+      expect(table.get('id', i)).toBe(records[i].id);
+      expect(table.at(i).internalId).toBe(records[i].internalId);
+      expect(table.at(i).id).toBe(records[i].id);
+    }
+
+    const copiedBuilder = new RecordTableBuilder<CompactRecord>(compactSchema, table);
+    for (let i = records.length - 1; i >= 0; i -= 1) copiedBuilder.copy(table, i);
+    const copied = copiedBuilder.build();
+    const readInternal = copied.column('internalId');
+    const readId = copied.column('id');
+    for (let i = 0; i < records.length; i += 1) {
+      const expected = records[records.length - 1 - i];
+      expect(readInternal(i)).toBe(expected.internalId);
+      expect(readId(i)).toBe(expected.id);
+    }
+  });
+
+  test('round-trips canonical, non-canonical, mismatched and missing isoTimestamps through at(), get(), column() and copy()', () => {
+    const leapIso = '2024-02-29T23:59:59.999Z';
+    const leapTs = Date.parse(leapIso);
+    const normalIso = '2026-12-17T21:14:32.123Z';
+    const normalTs = Date.parse(normalIso);
+    const records: CompactRecord[] = [
+      { timestamp: normalTs, createdAt: normalIso, stopTimestamp: 0, stopAt: undefined },
+      { timestamp: leapTs, createdAt: leapIso, stopTimestamp: normalTs, stopAt: normalIso },
+      // Non-canonical and mismatched strings stay lossless via overrides.
+      { timestamp: normalTs, createdAt: '2026-12-17T21:14:32+00:00', stopTimestamp: 0, stopAt: '1970-01-01T00:00:00.000Z' },
+      { timestamp: normalTs, createdAt: undefined, stopTimestamp: normalTs, stopAt: '2026-02-29T00:00:00.000Z' },
+    ];
+    const builder = new RecordTableBuilder<CompactRecord>(compactSchema);
+    for (const record of records) builder.add(record);
+    const table = builder.build();
+
+    const readCreatedAt = table.column('createdAt');
+    const readStopAt = table.column('stopAt');
+    for (let i = 0; i < records.length; i += 1) {
+      expect(table.get('createdAt', i)).toBe(records[i].createdAt);
+      expect(table.get('stopAt', i)).toBe(records[i].stopAt);
+      expect(readCreatedAt(i)).toBe(records[i].createdAt);
+      expect(readStopAt(i)).toBe(records[i].stopAt);
+      expect(table.at(i).createdAt).toBe(records[i].createdAt);
+      expect(table.at(i).stopAt).toBe(records[i].stopAt);
+    }
+
+    const copiedBuilder = new RecordTableBuilder<CompactRecord>(compactSchema, table);
+    for (let i = 0; i < records.length; i += 1) copiedBuilder.copy(table, i);
+    const copied = copiedBuilder.build();
+    for (let i = 0; i < records.length; i += 1) {
+      expect(copied.at(i).createdAt).toBe(records[i].createdAt);
+      expect(copied.at(i).stopAt).toBe(records[i].stopAt);
+    }
+  });
+
+  test('widens value columns past 255 distinct entries without losing earlier rows', () => {
+    const builder = new RecordTableBuilder<CompactRecord>(compactSchema);
+    builder.add({ label: undefined });
+    for (let i = 0; i < 300; i += 1) builder.add({ label: `val-${i}` });
+    const table = builder.build();
+    expect(table.get('label', 0)).toBeUndefined();
+    expect(table.get('label', 1)).toBe('val-0');
+    expect(table.get('label', 300)).toBe('val-299');
   });
 });

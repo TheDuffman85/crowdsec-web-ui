@@ -127,6 +127,22 @@ describe('shared search compiler', () => {
     expect(compiled.predicate({ ...baseAlert, source: { ...baseAlert.source, as_name: 'AWS' } })).toBe(false);
   });
 
+  test('free text includes secondary targets, machine names, origins, country names and CIDRs', () => {
+    const alert = { ...baseAlert, targets: ['ssh', 'console'] };
+    const decision = { ...baseDecision, detail: { ...baseDecision.detail, targets: ['ssh', 'console'] } };
+    for (const query of ['CONSOLE', 'host-a', 'machine-1', 'manual', 'Germany', '1.2.3.0/24', 'live']) {
+      const alerts = compileAlertSearch(query);
+      const decisions = compileDecisionSearch(query);
+      expect(alerts.ok && alerts.predicate(alert), query).toBe(true);
+      expect(decisions.ok && decisions.predicate(decision), query).toBe(true);
+    }
+
+    const fromSecondOrigin = compileAlertSearch('capi');
+    expect(fromSecondOrigin.ok && fromSecondOrigin.predicate(alert)).toBe(true);
+    const machine = compileDecisionSearch('resolved-name');
+    expect(machine.ok && machine.predicate({ ...decision, machine: 'resolved-name' })).toBe(true);
+  });
+
   test('supports grouped field expressions and negation for alerts', () => {
     const compiled = compileAlertSearch('origin:(manual OR CAPI) AND -sim:simulated', {
       originEnabled: true,
@@ -333,6 +349,18 @@ describe('shared search compiler', () => {
     expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-05T21:59:59.999Z' })).toBe(true);
     expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-05T22:00:00.000Z' })).toBe(false);
     expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-05T23:26:28.000Z' })).toBe(false);
+  });
+
+  test('keeps date boundaries separate for concurrent searches in different time zones', () => {
+    const berlin = compileDecisionSearch('date=2026-03-29', {}, { timeZone: 'Europe/Berlin' });
+    const utc = compileDecisionSearch('date=2026-03-29', {}, { timeZone: 'UTC' });
+    if (!berlin.ok || !utc.ok) throw new Error('Expected valid date queries');
+    const before = { ...baseDecision, created_at: '2026-03-28T23:00:00Z' };
+    const after = { ...baseDecision, created_at: '2026-03-29T22:00:00Z' };
+    expect(berlin.predicate(before)).toBe(true);
+    expect(utc.predicate(before)).toBe(false);
+    expect(utc.predicate(after)).toBe(true);
+    expect(berlin.predicate(after)).toBe(false);
   });
 
   test('uses timezone-specific day lengths across DST boundaries', () => {

@@ -729,7 +729,7 @@ export function compileAlertSearch(
       alertFieldEmptyMatchers,
       matchAlertFreeText,
       undefined,
-      dateOptions,
+      parsed.dateRanges,
     ),
   };
 }
@@ -758,7 +758,7 @@ export function compileDecisionSearch(
       decisionFieldEmptyMatchers,
       matchDecisionFreeText,
       undefined,
-      dateOptions,
+      parsed.dateRanges,
     ),
   };
 }
@@ -1069,11 +1069,16 @@ function isFieldAvailable(definition: SearchFieldDefinition, features: SearchFea
   return true;
 }
 
+type ParsedDateRange = { start: number; end: number; precision: 'day' | 'hour' | 'instant' };
+type ParsedQuery =
+  | { ok: true; ast: SearchNode | null; dateRanges?: ReadonlyMap<string, ParsedDateRange> }
+  | { ok: false; error: SearchParseError };
+
 function parseQuery(
   query: string,
   fieldMap: FieldMap,
   dateOptions: SearchDateOptions,
-): { ok: true; ast: SearchNode | null } | { ok: false; error: SearchParseError } {
+): ParsedQuery {
   const { trimmedQuery, trimOffset } = normalizeSearchQuery(query);
   if (!trimmedQuery) {
     return { ok: true, ast: null };
@@ -1385,6 +1390,8 @@ function isUnaryMinusBoundary(query: string, index: number): boolean {
 
 class SearchParser {
   private index = 0;
+  // Keep the validated boundaries local to this query and its time zone.
+  private dateRanges?: Map<string, ParsedDateRange>;
 
   constructor(
     private readonly query: string,
@@ -1393,7 +1400,7 @@ class SearchParser {
     private readonly dateOptions: SearchDateOptions,
   ) {}
 
-  parse(): { ok: true; ast: SearchNode | null } | { ok: false; error: SearchParseError } {
+  parse(): ParsedQuery {
     if (this.tokens.length === 0) {
       return { ok: true, ast: null };
     }
@@ -1404,7 +1411,7 @@ class SearchParser {
         const token = this.current()!;
         throw this.error(`Unexpected token \`${tokenToText(token)}\``, token.start, token.end - token.start, tokenToText(token));
       }
-      return { ok: true, ast };
+      return { ok: true, ast, dateRanges: this.dateRanges };
     } catch (error) {
       return { ok: false, error: error as SearchParseError };
     }
@@ -1501,13 +1508,18 @@ class SearchParser {
         );
       }
 
-      if (definition.valueType === 'date' && parseSearchDateValue(valueToken.value, this.dateOptions) === null) {
-        throw this.error(
-          'Invalid date value. Use `YYYY-MM-DD` or an ISO timestamp',
-          valueToken.start,
-          valueToken.end - valueToken.start,
-          valueToken.value,
-        );
+      if (definition.valueType === 'date') {
+        const range = parseSearchDateValue(valueToken.value, this.dateOptions);
+        if (!range) {
+          throw this.error(
+            'Invalid date value. Use `YYYY-MM-DD` or an ISO timestamp',
+            valueToken.start,
+            valueToken.end - valueToken.start,
+            valueToken.value,
+          );
+        }
+        this.dateRanges ??= new Map();
+        this.dateRanges.set(valueToken.value, range);
       }
 
       this.index += 1;
@@ -1624,7 +1636,7 @@ function evaluateNode<T>(
   fieldEmptyMatchers: Record<string, (item: T) => boolean>,
   freeTextMatcher: (item: T, value: string) => boolean,
   scopedField?: string,
-  dateOptions: SearchDateOptions = {},
+  dateRanges?: ReadonlyMap<string, ParsedDateRange>,
 ): boolean {
   switch (node.kind) {
     case 'term':
@@ -1636,66 +1648,64 @@ function evaluateNode<T>(
       }
       return freeTextMatcher(item, node.value);
     case 'comparison':
-      return compareFieldValue(item, node.field, node.operator, node.value, exactFieldMatchers, fieldEmptyMatchers, dateOptions);
+      return compareFieldValue(item, node.field, node.operator, node.value, exactFieldMatchers, fieldEmptyMatchers, dateRanges);
     case 'field':
-      return evaluateNode(node.expression, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, node.field, dateOptions);
+      return evaluateNode(node.expression, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, node.field, dateRanges);
     case 'not':
-      return !evaluateNode(node.expression, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateOptions);
+      return !evaluateNode(node.expression, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateRanges);
     case 'binary':
       if (node.operator === 'AND') {
-        return evaluateNode(node.left, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateOptions) &&
-          evaluateNode(node.right, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateOptions);
+        return evaluateNode(node.left, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateRanges) &&
+          evaluateNode(node.right, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateRanges);
       }
-      return evaluateNode(node.left, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateOptions) ||
-        evaluateNode(node.right, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateOptions);
+      return evaluateNode(node.left, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateRanges) ||
+        evaluateNode(node.right, item, fieldMatchers, exactFieldMatchers, fieldEmptyMatchers, freeTextMatcher, scopedField, dateRanges);
     default:
       return false;
   }
 }
 
+// Free text only needs one match. Check fields lazily so common hits skip
+// country lookups and avoid building distinct target, machine and origin lists.
 function matchAlertFreeText(alert: SlimAlert, value: string): boolean {
-  const scenario = alert.scenario || '';
-  const message = alert.message || '';
-  const asName = alert.source?.as_name || '';
-  const countryCode = alert.source?.cn || '';
-  const countryName = getCountryName(countryCode);
-  const origins = collectDistinctOrigins(alert.decisions);
-  const simulationSearch = alert.simulated === true ? 'simulation simulated' : 'live';
-  const sourceValues = getAlertSourceValues(alert);
-
-  return sourceValues.some((candidate) => matchesIpSearchValue(candidate, value)) || [
-    scenario,
-    alert.kind || '',
-    message,
-    asName,
-    countryCode,
-    countryName,
-    alert.meta_search || '',
-    simulationSearch,
-    ...getAlertTargetValues(alert),
-    ...getAlertMachineValues(alert),
-    ...origins,
-  ].some((candidate) => includesNormalized(candidate, value));
+  const term = normalizeValue(value);
+  const source = alert.source;
+  return normalizeValue(alert.scenario).includes(term)
+    || normalizeValue(alert.kind).includes(term)
+    || normalizeValue(alert.message).includes(term)
+    || matchesIpSearchValue(source?.ip, term)
+    || matchesIpSearchValue(source?.value, term)
+    || matchesIpSearchValue(source?.range, term)
+    || normalizeValue(source?.as_name).includes(term)
+    || normalizeValue(source?.cn).includes(term)
+    || normalizeValue(getCountryName(source?.cn)).includes(term)
+    || normalizeValue(alert.meta_search).includes(term)
+    || normalizeValue(alert.simulated === true ? 'simulation simulated' : 'live').includes(term)
+    || normalizeValue(alert.target).includes(term)
+    || alert.targets?.some((target) => normalizeValue(target).includes(term)) === true
+    || normalizeValue(alert.machine_id).includes(term)
+    || normalizeValue(alert.machine_alias).includes(term)
+    || alert.decisions?.some((decision) => normalizeValue(decision?.origin).includes(term)) === true;
 }
 
 function matchDecisionFreeText(decision: DecisionListItem, value: string): boolean {
-  const countryCode = decision.detail.country || '';
-  const countryName = getCountryName(countryCode);
-  const simulationSearch = decision.simulated === true ? 'simulation simulated' : 'live';
-
-  return matchesIpSearchValue(decision.value, value) || [
-    decision.detail.reason || decision.scenario || '',
-    decision.message || '',
-    countryCode,
-    countryName,
-    decision.detail.as || '',
-    decision.detail.action || '',
-    decision.detail.type || '',
-    decision.detail.origin || '',
-    simulationSearch,
-    ...getDecisionTargetValues(decision),
-    ...getDecisionMachineValues(decision),
-  ].some((candidate) => includesNormalized(candidate, value));
+  const term = normalizeValue(value);
+  const detail = decision.detail;
+  return normalizeValue(detail.reason || decision.scenario).includes(term)
+    || normalizeValue(decision.message).includes(term)
+    || matchesIpSearchValue(decision.value, term)
+    || normalizeValue(detail.country).includes(term)
+    || normalizeValue(getCountryName(detail.country)).includes(term)
+    || normalizeValue(detail.as).includes(term)
+    || normalizeValue(detail.action).includes(term)
+    || normalizeValue(detail.type).includes(term)
+    || normalizeValue(detail.origin).includes(term)
+    || normalizeValue(decision.simulated === true ? 'simulation simulated' : 'live').includes(term)
+    || normalizeValue(detail.target).includes(term)
+    || detail.targets?.some((target) => normalizeValue(target).includes(term)) === true
+    || normalizeValue(decision.machine_id).includes(term)
+    || normalizeValue(decision.machine_alias).includes(term)
+    || normalizeValue(decision.machine).includes(term);
 }
 
 function distinctSearchValues(values: Array<string | null | undefined>): string[] {
@@ -1748,10 +1758,10 @@ function compareFieldValue<T>(
   value: string,
   fieldMatchers: Record<string, (item: T, value: string) => boolean>,
   fieldEmptyMatchers: Record<string, (item: T) => boolean>,
-  dateOptions: SearchDateOptions,
+  dateRanges?: ReadonlyMap<string, ParsedDateRange>,
 ): boolean {
   if (field === 'date') {
-    return compareDateValue((item as { created_at?: string }).created_at, operator, value, dateOptions);
+    return compareDateValue((item as { created_at?: string }).created_at, operator, dateRanges?.get(value));
   }
 
   const matcher = fieldMatchers[field];
@@ -1798,6 +1808,7 @@ export function matchesIpSearchValue(candidate: string | number | null | undefin
     return true;
   }
 
+  if (!normalizedValue.includes('/')) return normalizedCandidate.includes(normalizedValue);
   const filterCidr = parseCidrRange(normalizedValue);
   if (filterCidr) {
     const candidateIp = parseIpAddress(normalizedCandidate);
@@ -1811,7 +1822,7 @@ export function matchesIpSearchValue(candidate: string | number | null | undefin
     }
   }
 
-  return includesNormalized(normalizedCandidate, normalizedValue);
+  return normalizedCandidate.includes(normalizedValue);
 }
 
 function includesNormalized(candidate: string | number | null | undefined, value: string): boolean {
@@ -2055,12 +2066,10 @@ function splitIpv6Parts(value: string): number[] | null {
 function compareDateValue(
   candidate: string | undefined,
   operator: SearchComparisonOperator,
-  rawValue: string,
-  dateOptions: SearchDateOptions,
+  filterRange: ParsedDateRange | undefined,
 ): boolean {
   const candidateTimestamp = parseIsoTimestamp(candidate);
-  const filterRange = parseSearchDateValue(rawValue, dateOptions);
-  if (candidateTimestamp === null || filterRange === null) {
+  if (candidateTimestamp === null || !filterRange) {
     return false;
   }
 
@@ -2104,7 +2113,7 @@ function compareDateValue(
 function parseSearchDateValue(
   value: string,
   dateOptions: SearchDateOptions = {},
-): { start: number; end: number; precision: 'day' | 'hour' | 'instant' } | null {
+): ParsedDateRange | null {
   const trimmedValue = value.trim();
   if (!trimmedValue) {
     return null;

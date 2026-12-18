@@ -331,6 +331,8 @@ export function createMapLayerService(options: {
       return { ...looked, countryCode: crowdsec.countryCode };
     };
 
+    // Reload idle IP databases without blocking before the entries are located.
+    await geolocator.prepare?.({ metadataOnly: items.length === 0 });
     const groups = new Map<string, DashboardAllowlistLocationDatum & { latitudeSum: number; longitudeSum: number; located: LocatedEntry[] }>();
     const localAllowlistEntries = new Map<string, number>();
     let unlocated = 0;

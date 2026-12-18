@@ -6,6 +6,8 @@ import { createApp } from '../../app';
 import { createRuntimeConfig } from '../../config';
 import { CrowdsecDatabase } from '../../database';
 import { createDisabledIpGeolocator } from '../../ip-geolocation';
+import { DatabaseQueryWorker } from '../../query-worker-client';
+import type { DashboardStatsResponse } from '../../../shared/contracts';
 import { createAuthSessionCookie, sampleAlert, seedAlert } from './harness';
 
 type Role = 'admin' | 'operator' | 'read-only';
@@ -127,6 +129,36 @@ function insertNotification(database: CrowdsecDatabase, id: string, metadata: Re
 }
 
 describe('instance scope', () => {
+  test('reuses full Combined rows without mixing instances or restricted Combined totals', async () => {
+    const { controller, database, cookies } = start();
+    // Same upstream IDs and value as alpha. Only the two live bans in beta
+    // are duplicates of each other.
+    seedAlert(database, sampleAlert({
+      id: 1, uuid: 'beta-1', scenario: 'beta/scan',
+      decisions: [10, 11].map((id) => ({ id, type: 'ban', value: '1.2.3.4' })),
+    }), 'beta');
+    database.refreshDecisionDuplicateFlags(new Date().toISOString(), true);
+    const stats = async (query: string, role: Role = 'admin') => {
+      const response = await controller.fetch(request('/dashboard/stats?' + query, cookies[role]));
+      expect(response.status).toBe(200);
+      return await response.json() as DashboardStatsResponse;
+    };
+    const combined = await stats('decision_q=type:ban');
+    expect(combined.filteredTotals).toMatchObject({ alerts: 3, decisions: 3 });
+    const reads = vi.spyOn(DatabaseQueryWorker.prototype, 'all');
+    const alpha = await stats('instance=alpha&decision_q=type:ban', 'read-only');
+    expect(alpha.filteredTotals).toMatchObject({ alerts: 1, decisions: 1 });
+    expect(alpha.topScenarios).toEqual([{ label: 'alpha/scan', count: 1 }]);
+    expect(alpha.allCountries.map(({ countryCode }) => countryCode)).toEqual(['DE']);
+    const beta = await stats('instance=beta');
+    expect(beta.filteredTotals).toMatchObject({ alerts: 2, decisions: 2 });
+    expect(beta.topScenarios).toEqual([{ label: 'beta/scan', count: 2 }]);
+    expect(beta.series.activeDecisionsHistory.reduce((total, bucket) => total + bucket.count, 0)).toBe(2);
+    expect(reads.mock.calls.some(([, , options]) => options?.label?.endsWith(' index'))).toBe(false);
+    const restricted = await stats('decision_q=type:ban', 'read-only');
+    expect(restricted).toEqual(alpha);
+  });
+
   test('lists only the instances a limited user may see, and never the names of the others', async () => {
     const { controller, cookies } = start();
 
