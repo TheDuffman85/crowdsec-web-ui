@@ -38,6 +38,13 @@ export interface IpGeolocator {
   lookup: (value: string) => IpGeolocation | null;
   /** Optional fast path for callers that already parsed the IP or range. */
   lookupParsed?: (parsed: ParsedIpValue) => IpGeolocation | null;
+  /**
+   * Reads the databases without blocking the event loop if they are not loaded,
+   * for example after an idle unload. Await it before a batch of lookups;
+   * otherwise the first lookup reads the files synchronously. With
+   * `metadataOnly`, it reads them only if `status` and `version` would.
+   */
+  prepare?: (options?: { metadataOnly?: boolean }) => Promise<void>;
   status: () => IpGeolocationStatus;
   /** Changes whenever the loaded databases change, so cached results can be told apart. */
   version: () => string;
@@ -299,6 +306,10 @@ export function createIpGeolocator(options: {
   const customOpener = Boolean(options.openDatabase);
   const openDatabase = options.openDatabase
     || ((file: string) => new Reader<CityResponse | AsnResponse>(fs.readFileSync(file)));
+  // A custom opener is synchronous; only the bundled MMDB reader can read the file asynchronously.
+  const openDatabaseAsync = options.openDatabase
+    ? async (file: string) => options.openDatabase!(file)
+    : async (file: string) => new Reader<CityResponse | AsnResponse>(await fs.promises.readFile(file));
   const warn = options.warn || ((message: string) => console.warn(message));
   const idleTimeoutMs = options.idleTimeoutMs ?? (customOpener ? 0 : WORKER_IDLE_TIMEOUT_MS);
   let loaded = false;
@@ -308,6 +319,7 @@ export function createIpGeolocator(options: {
   let cachedDatabases: IpGeolocationDatabaseInfo[] | undefined;
   let cachedVersion = 'none';
   let idleTimeout: ReturnType<typeof setTimeout> | null = null;
+  let preparing: Promise<void> | null = null;
   const cache = new Map<string, IpGeolocation | null>();
 
   function scheduleIdleUnload(): void {
@@ -322,38 +334,63 @@ export function createIpGeolocator(options: {
     idleTimeout.unref();
   }
 
+  function describe<T extends CityResponse | AsnResponse>(file: string, reader: IpDatabaseReader<T>): LoadedDatabase<T> {
+    return {
+      reader,
+      info: {
+        type: reader.metadata.databaseType,
+        file: path.basename(file),
+        buildDate: reader.metadata.buildEpoch.toISOString(),
+      },
+    };
+  }
+
+  function warnUnreadable(file: string, error: unknown): null {
+    warn(`IP geolocation database ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+
   function open<T extends CityResponse | AsnResponse>(candidates: string[]): LoadedDatabase<T> | null {
     const file = findDatabase(directory, candidates);
     if (!file) return null;
     try {
-      const reader = openDatabase(file) as IpDatabaseReader<T>;
-      return {
-        reader,
-        info: {
-          type: reader.metadata.databaseType,
-          file: path.basename(file),
-          buildDate: reader.metadata.buildEpoch.toISOString(),
-        },
-      };
+      return describe(file, openDatabase(file) as IpDatabaseReader<T>);
     } catch (error) {
-      warn(`IP geolocation database ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
-      return null;
+      return warnUnreadable(file, error);
     }
+  }
+
+  async function openAsync<T extends CityResponse | AsnResponse>(candidates: string[]): Promise<LoadedDatabase<T> | null> {
+    const file = findDatabase(directory, candidates);
+    if (!file) return null;
+    try {
+      return describe(file, await openDatabaseAsync(file) as IpDatabaseReader<T>);
+    } catch (error) {
+      return warnUnreadable(file, error);
+    }
+  }
+
+  function needsLoad(metadataOnly = false): boolean {
+    if (loaded) return retryAt > 0 && Date.now() >= retryAt;
+    return !metadataOnly || !cachedDatabases;
   }
 
   // Retry missing readers on demand, leaving any healthy reader in place.
   // Metadata requests can recover an unavailable database without waking idle readers.
   function load(metadataOnly = false): void {
-    if (loaded) {
-      if (!retryAt || Date.now() < retryAt) return;
-    } else if (metadataOnly && cachedDatabases) {
-      return;
-    }
+    if (!needsLoad(metadataOnly)) return;
     loaded = true;
     const previousCity = city;
     const previousAsn = asn;
     city ??= open<CityResponse>(CITY_DATABASE_FILES);
     asn ??= open<AsnResponse>(ASN_DATABASE_FILES);
+    finishLoad(previousCity, previousAsn);
+  }
+
+  function finishLoad(
+    previousCity: LoadedDatabase<CityResponse> | null,
+    previousAsn: LoadedDatabase<AsnResponse> | null,
+  ): void {
     retryAt = city && asn ? 0 : Date.now() + DATABASE_RETRY_MS;
     if (city !== previousCity || asn !== previousAsn) cache.clear();
     // Files may have changed while the readers were unloaded. Keep metadata
@@ -366,6 +403,27 @@ export function createIpGeolocator(options: {
     } else if (cachedDatabases.length && !idleTimeout) {
       scheduleIdleUnload();
     }
+  }
+
+  function prepare(prepareOptions: { metadataOnly?: boolean } = {}): Promise<void> {
+    if (!needsLoad(prepareOptions.metadataOnly)) return Promise.resolve();
+    preparing ??= (async () => {
+      const [nextCity, nextAsn] = await Promise.all([
+        city ? null : openAsync<CityResponse>(CITY_DATABASE_FILES),
+        asn ? null : openAsync<AsnResponse>(ASN_DATABASE_FILES),
+      ]);
+      // A synchronous lookup may have loaded the readers in the meantime.
+      if (!needsLoad()) return;
+      loaded = true;
+      const previousCity = city;
+      const previousAsn = asn;
+      city ??= nextCity;
+      asn ??= nextAsn;
+      finishLoad(previousCity, previousAsn);
+    })().finally(() => {
+      preparing = null;
+    });
+    return preparing;
   }
 
   function lookupAddress(address: string): IpGeolocation | null {
@@ -405,6 +463,7 @@ export function createIpGeolocator(options: {
       return parsed ? lookupParsed(parsed) : null;
     },
     lookupParsed,
+    prepare,
     status() {
       load(true);
       const databases = cachedDatabases!;

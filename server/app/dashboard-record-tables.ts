@@ -45,32 +45,49 @@ export const dashboardDecisionRecordSchema = completeSchema<DashboardDecisionSta
 
 // Each immutable Combined table gets at most one row number per record.
 // Replacement tables (including deltas) automatically get fresh offsets.
-const rowsByInstance = new WeakMap<object, Map<string, Uint32Array>>();
+const rowsByInstance = new WeakMap<object, Promise<Map<string, Uint32Array>>>();
+/** Rows grouped between pauses, so a 1M-row table never holds the event loop for long. */
+const GROUPING_YIELD_INTERVAL = 25_000;
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** A read-only view, in the same order as the Combined table. */
-export function dashboardInstanceTable<T extends { instanceId: string }>(
+async function groupRowsByInstance<T extends { instanceId: string }>(
+  table: RecordTable<T>,
+): Promise<Map<string, Uint32Array>> {
+  const instanceAt = table.column('instanceId');
+  const counts = new Map<string, number>();
+  for (let row = 0; row < table.length; row += 1) {
+    if (row > 0 && row % GROUPING_YIELD_INTERVAL === 0) await yieldToEventLoop();
+    const id = instanceAt(row);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const groups = new Map<string, Uint32Array>();
+  for (const [id, count] of counts) groups.set(id, new Uint32Array(count));
+  for (let row = table.length - 1, done = 0; row >= 0; row -= 1, done += 1) {
+    if (done > 0 && done % GROUPING_YIELD_INTERVAL === 0) await yieldToEventLoop();
+    const id = instanceAt(row);
+    const position = counts.get(id)! - 1;
+    counts.set(id, position);
+    groups.get(id)![position] = row;
+  }
+  return groups;
+}
+
+/**
+ * A read-only view, in the same order as the Combined table. The first call
+ * per table groups its rows in slices; concurrent callers share that work.
+ */
+export async function dashboardInstanceTable<T extends { instanceId: string }>(
   table: RecordTable<T>,
   instanceId: string,
-): RecordTable<T> {
-  let groups = rowsByInstance.get(table);
-  if (!groups) {
-    const instanceAt = table.column('instanceId');
-    const counts = new Map<string, number>();
-    for (let row = 0; row < table.length; row += 1) {
-      const id = instanceAt(row);
-      counts.set(id, (counts.get(id) ?? 0) + 1);
-    }
-    groups = new Map();
-    for (const [id, count] of counts) groups.set(id, new Uint32Array(count));
-    for (let row = table.length - 1; row >= 0; row -= 1) {
-      const id = instanceAt(row);
-      const position = counts.get(id)! - 1;
-      counts.set(id, position);
-      groups.get(id)![position] = row;
-    }
-    rowsByInstance.set(table, groups);
+): Promise<RecordTable<T>> {
+  let pending = rowsByInstance.get(table);
+  if (!pending) {
+    pending = groupRowsByInstance(table);
+    rowsByInstance.set(table, pending);
+    // Let a later request retry instead of caching a failure.
+    pending.catch(() => rowsByInstance.delete(table));
   }
-  const rows = groups.get(instanceId) ?? new Uint32Array();
+  const rows = (await pending).get(instanceId) ?? new Uint32Array();
   return {
     length: rows.length,
     at: (index) => table.at(rows[index]),

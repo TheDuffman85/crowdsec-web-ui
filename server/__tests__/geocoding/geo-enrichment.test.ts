@@ -67,6 +67,36 @@ describe('geolocation enrichment', () => {
     });
   });
 
+  test('prepares idle databases before the first lookup, and only when one is needed', async () => {
+    const order: string[] = [];
+    const geolocator: IpGeolocator = {
+      ...fakeGeolocator(),
+      lookup: vi.fn((value: string) => {
+        order.push('lookup');
+        return database[parseIpValue(value)?.address || ''] ?? null;
+      }),
+      prepare: vi.fn(async (options?: { metadataOnly?: boolean }) => { order.push(options?.metadataOnly ? 'metadata' : 'prepare'); }),
+    };
+    const enricher = createGeoEnricher({
+      instances: instances({ latitude: 52.52, longitude: 13.405 }),
+      geolocator,
+      locationResolver: resolver,
+    });
+
+    // CrowdSec located the first alert and the second is local: no reader is needed.
+    await enricher.enrichAlerts([
+      alert({ scope: 'Ip', value: '203.0.113.5', cn: 'FR', as_name: 'AS', latitude: 48.85, longitude: 2.35 }),
+      alert({ scope: 'Ip', value: '10.0.0.1', ip: '10.0.0.1' }),
+    ], 'home');
+    expect(geolocator.prepare).not.toHaveBeenCalledWith();
+
+    await enricher.enrichAlerts([
+      alert({ scope: 'Ip', value: '203.0.113.5', ip: '203.0.113.5' }),
+      alert({ scope: 'Ip', value: '198.51.100.7', ip: '198.51.100.7' }),
+    ], 'home');
+    expect(order).toEqual(['metadata', 'metadata', 'prepare', 'lookup', 'lookup']);
+  });
+
   test('places local addresses at the instance location with its country', async () => {
     const enricher = createGeoEnricher({
       instances: instances({ latitude: 52.52, longitude: 13.405 }),

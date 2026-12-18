@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -176,6 +176,58 @@ describe('IP geolocator', () => {
       });
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  test('prepare reloads idle readers once for concurrent callers, so lookups do not open files', async () => {
+    vi.useFakeTimers();
+    try {
+      const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+      try {
+        writeFileSync(path.join(directory, 'dbip-city-lite.mmdb'), '');
+        const reader = fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord });
+        const openDatabase = vi.fn(() => reader);
+        const locator = createIpGeolocator({ directory, openDatabase, idleTimeoutMs: 100 });
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        // Already loaded: nothing to read.
+        await locator.prepare!();
+        expect(openDatabase).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(100);
+        // Metadata survives the idle unload, so a metadata-only prepare reads nothing.
+        await locator.prepare!({ metadataOnly: true });
+        expect(openDatabase).toHaveBeenCalledTimes(1);
+        await Promise.all([locator.prepare!(), locator.prepare!()]);
+        expect(openDatabase).toHaveBeenCalledTimes(2);
+        expect(locator.lookup('8.8.8.8')).toBeNull();
+        expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+        expect(openDatabase).toHaveBeenCalledTimes(2);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('prepare reads the bundled database format without blocking file reads', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+    const readFileSync = vi.spyOn(fs, 'readFileSync');
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    try {
+      writeFileSync(path.join(directory, 'dbip-city-lite.mmdb'), 'not an mmdb file');
+      const warn = vi.fn();
+      const locator = createIpGeolocator({ directory, warn });
+      // At startup even metadata needs the files.
+      await locator.prepare!({ metadataOnly: true });
+      expect(readFile).toHaveBeenCalledWith(path.join(directory, 'dbip-city-lite.mmdb'));
+      expect(readFileSync).not.toHaveBeenCalledWith(path.join(directory, 'dbip-city-lite.mmdb'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+      expect(locator.status().available).toBe(false);
+    } finally {
+      readFileSync.mockRestore();
+      readFile.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

@@ -2278,13 +2278,17 @@ async function getDashboardStatsIndex(
   if (instanceId !== 'all' && !instanceId.startsWith('set:') && scopedInstanceIds().includes(instanceId)) {
     const combined: DashboardStatsCache | undefined = state.dashboardStatsCaches.get(getDashboardStatsCacheKey('all', false));
     if (combined) {
+      const [alerts, decisions] = await Promise.all([
+        dashboardInstanceTable(combined.alerts, instanceId),
+        dashboardInstanceTable(combined.decisions, instanceId),
+      ]);
       return {
         ...combined,
         key: cacheKey,
         scope: instanceId,
         primaryOnly,
-        alerts: dashboardInstanceTable(combined.alerts, instanceId),
-        decisions: dashboardInstanceTable(combined.decisions, instanceId),
+        alerts,
+        decisions,
       };
     }
   }

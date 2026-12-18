@@ -279,9 +279,18 @@ export function createGeoEnricher(options: {
     async enrichAlerts(alerts, instanceId) {
       if (alerts.length === 0) return alerts;
       const location = await instanceLocation(instanceId);
+      // status() and version() read the files once at startup; do that without blocking.
+      await geolocator.prepare?.({ metadataOnly: true });
       if (!location && !geolocator.status().available) return alerts;
       const instanceKey = locationKey(location);
       const slicer = createEventLoopSlicer();
+      // Idle readers are reloaded without blocking, but only once a lookup needs them.
+      let readersReady = false;
+      const prepareReaders = async (parsed: ParsedIpValue): Promise<void> => {
+        if (isLocalParsedIpValue(parsed)) return;
+        readersReady = true;
+        await geolocator.prepare?.();
+      };
       const enriched: AlertRecord[] = [];
       for (const alert of alerts) {
         const parsedSource = locatableParsedSourceValue(alert.source);
@@ -295,6 +304,7 @@ export function createGeoEnricher(options: {
           const version = locateDecisions ? geolocator.version() : undefined;
           let next = alert;
           if (alert.source && parsedSource && sourceNeedsLocation(alert.source)) {
+            if (!readersReady) await prepareReaders(parsedSource);
             const located = locateParsed(parsedSource, location);
             const source = located ? enrichSource(alert.source, located) : null;
             if (source) next = { ...next, source };
@@ -312,6 +322,7 @@ export function createGeoEnricher(options: {
             const parsed = locatableDecisionValue(decision);
             // Decisions for the alert's own source inherit its (now filled) location.
             if (!parsed || (sourceHasCountry && sameParsedIpValue(parsed, parsedSource))) continue;
+            if (!readersReady) await prepareReaders(parsed);
             const located = locateParsed(parsed, location);
             const enrichedDecision = located ? enrichDecision(decision, located) : null;
             if (!enrichedDecision) continue;
