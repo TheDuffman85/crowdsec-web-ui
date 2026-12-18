@@ -280,42 +280,56 @@ export function createGeoEnricher(options: {
       if (alerts.length === 0) return alerts;
       const location = await instanceLocation(instanceId);
       if (!location && !geolocator.status().available) return alerts;
-      const version = `${geolocator.version()}|${locationKey(location)}`;
+      const instanceKey = locationKey(location);
       const slicer = createEventLoopSlicer();
       const enriched: AlertRecord[] = [];
       for (const alert of alerts) {
-        if (slicer.due()) await slicer.pause();
-        let next = alert;
         const parsedSource = locatableParsedSourceValue(alert.source);
-        if (alert.source && parsedSource && sourceNeedsLocation(alert.source)) {
-          const located = locateParsed(parsedSource, location);
-          const source = located ? enrichSource(alert.source, located) : null;
-          if (source) next = { ...next, source };
-        }
-
         const decisions = Array.isArray(alert.decisions) ? alert.decisions : [];
-        // Decisions inherit the alert's location. When CrowdSec located the alert, that
-        // location takes precedence for all of them, even for other addresses such as a
-        // range remediation of the source.
-        if (decisions.length === 0 || hasCrowdsecLocation(alert.source)) {
-          enriched.push(next);
-          continue;
-        }
-        const sourceHasCountry = !isMissing(next.source?.cn);
-        let locatedDecisions: AlertDecision[] | null = null;
-        for (let index = 0; index < decisions.length; index += 1) {
+        // When CrowdSec located the alert, all decisions inherit its location.
+        const locateDecisions = decisions.length > 0 && !hasCrowdsecLocation(alert.source);
+        // Allow one retry per reader (city and ASN). If neither settles, keep the upstream data.
+        let result = alert;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
           if (slicer.due()) await slicer.pause();
-          const decision = decisions[index];
-          const parsed = locatableDecisionValue(decision);
-          // Decisions for the alert's own source inherit its (now filled) location.
-          if (!parsed || (sourceHasCountry && sameParsedIpValue(parsed, parsedSource))) continue;
-          const located = locateParsed(parsed, location);
-          const enrichedDecision = located ? enrichDecision(decision, located) : null;
-          if (!enrichedDecision) continue;
-          locatedDecisions ||= decisions.slice();
-          locatedDecisions[index] = enrichedDecision;
+          const version = locateDecisions ? geolocator.version() : undefined;
+          let next = alert;
+          if (alert.source && parsedSource && sourceNeedsLocation(alert.source)) {
+            const located = locateParsed(parsedSource, location);
+            const source = located ? enrichSource(alert.source, located) : null;
+            if (source) next = { ...next, source };
+          }
+
+          if (!locateDecisions) {
+            result = next;
+            break;
+          }
+          const sourceHasCountry = !isMissing(next.source?.cn);
+          let locatedDecisions: AlertDecision[] | null = null;
+          for (let index = 0; index < decisions.length; index += 1) {
+            if (slicer.due()) await slicer.pause();
+            const decision = decisions[index];
+            const parsed = locatableDecisionValue(decision);
+            // Decisions for the alert's own source inherit its (now filled) location.
+            if (!parsed || (sourceHasCountry && sameParsedIpValue(parsed, parsedSource))) continue;
+            const located = locateParsed(parsed, location);
+            const enrichedDecision = located ? enrichDecision(decision, located) : null;
+            if (!enrichedDecision) continue;
+            locatedDecisions ||= decisions.slice();
+            locatedDecisions[index] = enrichedDecision;
+          }
+
+          // A reader can recover halfway through a blocklist. The sync fingerprint
+          // omits decisions, so never tag a mixed result with the recovered version.
+          if (version !== geolocator.version()) continue;
+          result = locatedDecisions ? {
+            ...next,
+            decisions: locatedDecisions,
+            [GEO_ENRICHMENT_KEY]: `${version}|${instanceKey}`,
+          } : next;
+          break;
         }
-        enriched.push(locatedDecisions ? { ...next, decisions: locatedDecisions, [GEO_ENRICHMENT_KEY]: version } : next);
+        enriched.push(result);
       }
       return enriched;
     },

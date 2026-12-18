@@ -70,17 +70,32 @@ export function addDashboardAttackLocation(
 export function dashboardAttackLocationData(
   locations: DashboardAttackLocationAccumulator,
 ): DashboardAttackLocationDatum[] {
-  return Array.from(locations.entries())
-    .sort((left, right) => (
-      right[1].count - left[1].count
-      || formatLocationGridKey(left[0]).localeCompare(formatLocationGridKey(right[0]))
-    ))
-    .slice(0, DASHBOARD_ATTACK_LOCATION_LIMIT)
-    .map(([, summary]) => ({
-      latitude: Number((summary.latitudeSum / summary.count).toFixed(4)),
-      longitude: Number((summary.longitudeSum / summary.count).toFixed(4)),
-      count: summary.count,
-      liveCount: summary.liveCount,
-      simulatedCount: summary.simulatedCount,
-    }));
+  // Keep only the best markers. Preserve the original string ordering for
+  // equal counts, formatting each candidate's grid key at most once.
+  const top: Array<{ key: string; summary: DashboardAttackLocationSummary }> = [];
+  for (const [gridKey, summary] of locations) {
+    const last = top[DASHBOARD_ATTACK_LOCATION_LIMIT - 1];
+    if (last && summary.count < last.summary.count) continue;
+    const key = formatLocationGridKey(gridKey);
+    if (last && summary.count === last.summary.count && key.localeCompare(last.key) >= 0) continue;
+
+    let low = 0;
+    let high = top.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const other = top[mid];
+      const order = other.summary.count - summary.count || key.localeCompare(other.key);
+      if (order < 0) high = mid;
+      else low = mid + 1;
+    }
+    top.splice(low, 0, { key, summary });
+    if (top.length > DASHBOARD_ATTACK_LOCATION_LIMIT) top.pop();
+  }
+  return top.map(({ summary }) => ({
+    latitude: Number((summary.latitudeSum / summary.count).toFixed(4)),
+    longitude: Number((summary.longitudeSum / summary.count).toFixed(4)),
+    count: summary.count,
+    liveCount: summary.liveCount,
+    simulatedCount: summary.simulatedCount,
+  }));
 }

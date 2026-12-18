@@ -22,6 +22,29 @@ describe('dashboard attack locations', () => {
     }]);
   });
 
+  test('matches a full sort when tied markers straddle the cutoff', () => {
+    const locations: DashboardAttackLocationAccumulator = new Map();
+    const markers = Array.from({ length: 1_441 }, (_, index) => {
+      const longitudeBucket = (index * 37) % 1_441 - 720;
+      const latitudeBucket = index % 721 - 360;
+      const latitude = latitudeBucket / 4;
+      const longitude = longitudeBucket / 4;
+      const count = index % 7 + 1;
+      for (let i = 0; i < count; i += 1) {
+        addDashboardAttackLocation(locations, { latitude, longitude, simulated: i === 0 });
+      }
+      return {
+        key: `${latitudeBucket}:${longitudeBucket}`,
+        marker: { latitude, longitude, count, liveCount: count - 1, simulatedCount: 1 },
+      };
+    });
+    const expected = markers
+      .sort((a, b) => b.marker.count - a.marker.count || a.key.localeCompare(b.key))
+      .slice(0, DASHBOARD_ATTACK_LOCATION_LIMIT)
+      .map(({ marker }) => marker);
+    expect(dashboardAttackLocationData(locations)).toEqual(expected);
+  });
+
   test('keeps a 100,000-alert workload bounded to the marker limit', () => {
     const locations: DashboardAttackLocationAccumulator = new Map();
 

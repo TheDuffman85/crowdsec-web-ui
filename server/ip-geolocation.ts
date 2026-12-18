@@ -46,6 +46,7 @@ export interface IpGeolocator {
 const CITY_DATABASE_FILES = ['GeoLite2-City.mmdb', 'dbip-city-lite.mmdb'];
 const ASN_DATABASE_FILES = ['GeoLite2-ASN.mmdb', 'dbip-asn-lite.mmdb'];
 const LOOKUP_CACHE_LIMIT = 16_384;
+const DATABASE_RETRY_MS = 60_000;
 
 // Addresses that never route on the internet, so no database knows where they are.
 const LOCAL_ADDRESS_RANGES: Array<[string, number, 'ipv4' | 'ipv6']> = [
@@ -301,16 +302,16 @@ export function createIpGeolocator(options: {
   const warn = options.warn || ((message: string) => console.warn(message));
   const idleTimeoutMs = options.idleTimeoutMs ?? (customOpener ? 0 : WORKER_IDLE_TIMEOUT_MS);
   let loaded = false;
-  let inspected = false;
+  let retryAt = 0;
   let city: LoadedDatabase<CityResponse> | null = null;
   let asn: LoadedDatabase<AsnResponse> | null = null;
-  let cachedDatabases: IpGeolocationDatabaseInfo[] = [];
+  let cachedDatabases: IpGeolocationDatabaseInfo[] | undefined;
+  let cachedVersion = 'none';
   let idleTimeout: ReturnType<typeof setTimeout> | null = null;
   const cache = new Map<string, IpGeolocation | null>();
 
   function scheduleIdleUnload(): void {
     if (idleTimeoutMs <= 0) return;
-    if (idleTimeout) clearTimeout(idleTimeout);
     idleTimeout = setTimeout(() => {
       idleTimeout = null;
       city = null;
@@ -340,31 +341,34 @@ export function createIpGeolocator(options: {
     }
   }
 
-  // The databases are read on first use, so installations without them pay nothing.
-  function load(): void {
-    if (loaded) return;
-    loaded = true;
-    city = open<CityResponse>(CITY_DATABASE_FILES);
-    asn = open<AsnResponse>(ASN_DATABASE_FILES);
-    if (!inspected) {
-      inspected = true;
-      cachedDatabases = [city, asn].flatMap((database) => database ? [database.info] : []);
-      if (cachedDatabases.length === 0) {
-        warn(`No IP geolocation database found in ${directory}; missing locations stay empty. Run "pnpm geoip:data" to download one.`);
-      }
+  // Retry missing readers on demand, leaving any healthy reader in place.
+  // Metadata requests can recover an unavailable database without waking idle readers.
+  function load(metadataOnly = false): void {
+    if (loaded) {
+      if (!retryAt || Date.now() < retryAt) return;
+    } else if (metadataOnly && cachedDatabases) {
+      return;
     }
-    if (city || asn) scheduleIdleUnload();
-  }
-
-  function ensureMetadata(): IpGeolocationDatabaseInfo[] {
-    if (!inspected) load();
-    return cachedDatabases;
+    loaded = true;
+    const previousCity = city;
+    const previousAsn = asn;
+    city ??= open<CityResponse>(CITY_DATABASE_FILES);
+    asn ??= open<AsnResponse>(ASN_DATABASE_FILES);
+    retryAt = city && asn ? 0 : Date.now() + DATABASE_RETRY_MS;
+    if (city !== previousCity || asn !== previousAsn) cache.clear();
+    // Files may have changed while the readers were unloaded. Keep metadata
+    // available during idle periods, but always replace it on a real reload.
+    const wasUnavailable = cachedDatabases?.length === 0;
+    cachedDatabases = [city, asn].flatMap((database) => database ? [database.info] : []);
+    cachedVersion = cachedDatabases.map((database) => `${database.type}@${database.buildDate}`).join('+') || 'none';
+    if (!cachedDatabases.length && !wasUnavailable) {
+      warn(`No IP geolocation database found in ${directory}; missing locations stay empty. Run "pnpm geoip:data" to download one.`);
+    } else if (cachedDatabases.length && !idleTimeout) {
+      scheduleIdleUnload();
+    }
   }
 
   function lookupAddress(address: string): IpGeolocation | null {
-    load();
-    if (!city && !asn) return null;
-    scheduleIdleUnload();
     try {
       const result = {
         ...cityGeolocation(city?.reader.get(address) ?? null),
@@ -378,6 +382,9 @@ export function createIpGeolocator(options: {
 
   function lookupParsed(parsed: ParsedIpValue): IpGeolocation | null {
     if (isLocalParsedIpValue(parsed)) return null;
+    load();
+    if (!city && !asn) return null;
+    idleTimeout?.refresh();
     const key = parsed.address;
     if (cache.has(key)) {
       const cached = cache.get(key)!;
@@ -399,7 +406,8 @@ export function createIpGeolocator(options: {
     },
     lookupParsed,
     status() {
-      const databases = ensureMetadata();
+      load(true);
+      const databases = cachedDatabases!;
       return {
         available: databases.length > 0,
         databases,
@@ -407,10 +415,8 @@ export function createIpGeolocator(options: {
       };
     },
     version() {
-      const databases = ensureMetadata();
-      return databases.length > 0
-        ? databases.map((database) => `${database.type}@${database.buildDate}`).join('+')
-        : 'none';
+      load(true);
+      return cachedVersion;
     },
   };
 }

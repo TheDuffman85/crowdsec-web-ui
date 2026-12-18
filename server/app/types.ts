@@ -1,7 +1,6 @@
 import type {
   DashboardGranularity,
   DashboardSimulationFilter,
-  DashboardStatsTotals,
   FacetField,
 } from '../../shared/contracts';
 import type { DashboardAttackLocationAccumulator } from '../dashboard-locations';
@@ -84,7 +83,6 @@ export interface DashboardStatsCache {
   changeRevision: number;
   alerts: RecordTable<DashboardAlertStatsRecord>;
   decisions: RecordTable<DashboardDecisionStatsRecord>;
-  totals: DashboardStatsTotals;
   /** False when every decision row already carries a valid 2-letter country code. */
   hasDecisionsWithoutCountry?: boolean;
 }

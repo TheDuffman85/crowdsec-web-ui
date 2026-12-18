@@ -11,7 +11,7 @@ export interface RecordTableSchema<T> {
   numbers: ReadonlyArray<keyof T & string>;
   /** Booleans. */
   flags: ReadonlyArray<keyof T & string>;
-  /** Strings, numbers, string lists or missing values; each distinct value is stored once per column. */
+  /** Strings, numbers, string lists or missing values, deduplicated per column within each build. */
   values: ReadonlyArray<keyof T & string>;
   /**
    * High-cardinality identifiers (safe integers, canonical integer strings, or
@@ -40,6 +40,8 @@ export interface RecordTable<T> {
 const INITIAL_CAPACITY = 1024;
 /** How far a reused column dictionary may grow, mostly with unused entries, before it is rebuilt. */
 const MAX_DICTIONARY_GROWTH = 1.25;
+/** Only reindex small dictionaries when appending to a previous table. */
+const REINDEX_DICTIONARY_LIMIT = 256;
 
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
@@ -149,6 +151,13 @@ function nextCapacity(current: number, needed: number): number {
   return capacity;
 }
 
+function trimColumn<T extends ValueIndexArray | Float64Array>(array: T, length: number): T {
+  if (array.length === length) return array;
+  // A delta can replace rows instead of appending them. Keep a view when the
+  // estimate was within 1% to avoid copying the entire table for a few slots.
+  return (array.length <= length * 1.01 ? array.subarray(0, length) : array.slice(0, length)) as T;
+}
+
 class GrowableNumberColumn {
   private array: Float64Array | null = null;
   private allMissing = true;
@@ -185,7 +194,7 @@ class GrowableNumberColumn {
       this.array = null;
       return null;
     }
-    const result = this.array.length === length ? this.array : this.array.slice(0, length);
+    const result = trimColumn(this.array, length);
     this.array = null;
     return result;
   }
@@ -223,7 +232,7 @@ class GrowableFlagColumn {
       this.array = null;
       return null;
     }
-    const result = this.array.length === length ? this.array : this.array.slice(0, length);
+    const result = trimColumn(this.array, length);
     this.array = null;
     return result;
   }
@@ -232,7 +241,7 @@ class GrowableFlagColumn {
 interface StoredValueColumn {
   /** `null` when every row is missing (`undefined`). */
   indices: ValueIndexArray | null;
-  /** Index 0 is always `undefined`; distinct values live at 1..length-1. */
+  /** Index 0 is always `undefined`; values live at 1..length-1. */
   dictionary: unknown[];
   /** Dictionary length when last built from scratch. */
   compactDictionarySize: number;
@@ -246,7 +255,6 @@ class GrowableValueColumn {
   private maxId = 255;
   private scalarIds: Map<unknown, number> | null = null;
   private listIds: Map<string, number> | null = null;
-  private indexedUpTo = 1;
 
   constructor(private readonly initialCapacity: number, reused?: StoredValueColumn) {
     if (reused) {
@@ -272,11 +280,14 @@ class GrowableValueColumn {
     }
   }
 
-  private ensureLookupMaps(): void {
-    if (!this.scalarIds) this.scalarIds = new Map();
-    if (!this.listIds) this.listIds = new Map();
-    // Populate lazily from any reused dictionary entries only when `add()` runs.
-    for (let id = this.indexedUpTo; id < this.dictionary.length; id += 1) {
+  private initializeLookupMaps(): void {
+    this.scalarIds = new Map();
+    this.listIds = new Map();
+    // A one-row delta must not build a map of every IP in the previous table.
+    // For large columns, deduplicate only this delta. The next compaction
+    // merges repeated values across builds when the dictionary grows by 25%.
+    if (this.dictionary.length > REINDEX_DICTIONARY_LIMIT) return;
+    for (let id = 1; id < this.dictionary.length; id += 1) {
       const entry = this.dictionary[id];
       if (Array.isArray(entry)) {
         const key = entry.join('\u0000');
@@ -285,19 +296,17 @@ class GrowableValueColumn {
         this.scalarIds.set(entry, id);
       }
     }
-    this.indexedUpTo = this.dictionary.length;
   }
 
   idOf(value: unknown): number {
     if (value === undefined || value === null) return 0;
-    if (!this.scalarIds || this.indexedUpTo < this.dictionary.length) this.ensureLookupMaps();
+    if (!this.scalarIds) this.initializeLookupMaps();
     if (Array.isArray(value)) {
       const key = value.join('\u0000');
       let id = this.listIds!.get(key);
       if (id === undefined) {
         id = this.dictionary.push(value) - 1;
         this.listIds!.set(key, id);
-        this.indexedUpTo = this.dictionary.length;
       }
       return id;
     }
@@ -305,7 +314,6 @@ class GrowableValueColumn {
     if (id === undefined) {
       id = this.dictionary.push(value) - 1;
       this.scalarIds!.set(value, id);
-      this.indexedUpTo = this.dictionary.length;
     }
     return id;
   }
@@ -374,7 +382,7 @@ class GrowableValueColumn {
         compactDictionarySize: this.compactDictionarySize || this.dictionary.length,
       };
     }
-    const indices = this.indices.length === length ? this.indices : this.indices.slice(0, length);
+    const indices = trimColumn(this.indices, length);
     this.indices = null;
     return {
       indices,
@@ -554,12 +562,8 @@ class GrowableIdColumn {
       this.nums = null;
       return { uniformKind: ID_MISSING, kinds: null, nums: null, prefixes: [], fallbacks: [] };
     }
-    const kinds = this.kinds
-      ? (this.kinds.length === length ? this.kinds : this.kinds.slice(0, length))
-      : null;
-    const nums = this.nums
-      ? (this.nums.length === length ? this.nums : this.nums.slice(0, length))
-      : null;
+    const kinds = this.kinds ? trimColumn(this.kinds, length) : null;
+    const nums = this.nums ? trimColumn(this.nums, length) : null;
     this.kinds = null;
     this.nums = null;
     return {

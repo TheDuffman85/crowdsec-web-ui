@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { RecordTableBuilder, type RecordTableSchema } from '../utils/record-table';
 import { dashboardAlertRecordSchema, dashboardDecisionRecordSchema } from '../app/dashboard-record-tables';
 import type { DashboardAlertStatsRecord, DashboardDecisionStatsRecord } from '../app/types';
@@ -51,6 +51,21 @@ describe('RecordTable', () => {
     expect(table.at(4999)).toEqual(expect.objectContaining({ id: 4999, name: 'n1', active: false }));
   });
 
+  test('keeps only written rows when a reserved insert turns out to be a replacement', () => {
+    const records = Array.from({ length: 1_100 }, (_, id) => ({
+      id, name: String(id), score: id / 2, active: id % 2 === 0,
+    }));
+    const previous = build(records);
+    const delta = new RecordTableBuilder(schema, previous, previous.length + 1);
+    for (let index = 1; index < previous.length; index += 1) delta.copy(previous, index);
+    delta.add({ ...records[0], name: 'updated' });
+    const updated = delta.build();
+    expect(updated.length).toBe(previous.length);
+    expect(updated.at(0)).toEqual(records[1]);
+    expect(updated.at(updated.length - 1)).toEqual({ ...records[0], name: 'updated' });
+    expect(updated.get('score', updated.length)).toBeUndefined();
+  });
+
   test('copies selected rows into a new table and drops values nobody uses', () => {
     const source = build([
       { id: 1, name: 'keep', score: 2, active: true },
@@ -81,6 +96,32 @@ describe('RecordTable', () => {
     expect(table.at(1)).toEqual({ id: 3, name: 'new', tags: undefined, score: undefined, active: true });
     expect(previous.length).toBe(2);
     expect(previous.at(0)).toEqual({ id: 1, name: 'ssh', tags: ['a'], score: 2, active: true });
+  });
+
+  test('appends a small delta without reindexing large dictionaries and compacts after growth', () => {
+    const records = Array.from({ length: 1_000 }, (_, id) => ({ id, active: true, tags: [String(id)] }));
+    const previous = build(records);
+    const join = vi.spyOn(records[0].tags, 'join');
+    try {
+      const delta = new RecordTableBuilder(schema, previous);
+      delta.copy(previous, 0);
+      delta.add({ id: 1, active: true, tags: ['0'] });
+      delta.add({ id: 2, active: true, tags: ['0'] });
+      expect(join).not.toHaveBeenCalled();
+      for (let id = 3; id < 300; id += 1) delta.add({ id, active: true, tags: [String(id)] });
+      const updated = delta.build();
+      expect(updated.get('tags', 1)).toBe(updated.get('tags', 2));
+      expect(join).not.toHaveBeenCalled();
+
+      const compact = new RecordTableBuilder(schema, updated);
+      compact.copy(updated, 0);
+      compact.copy(updated, 1);
+      const result = compact.build();
+      expect(result.get('tags', 0)).toBe(result.get('tags', 1));
+      expect(previous.get('tags', 999)).toEqual(['999']);
+    } finally {
+      join.mockRestore();
+    }
   });
 
   test('keeps rows intact through refreshes that replace most values', () => {

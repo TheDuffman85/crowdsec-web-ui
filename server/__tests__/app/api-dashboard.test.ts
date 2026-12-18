@@ -4,6 +4,7 @@ import type { AlertRecord, DashboardStatsResponse, PaginatedResponse, SlimAlert 
 import { parseDashboardBucketKey } from '../../app/dashboard-stats';
 import { CrowdsecDatabase } from '../../database';
 import { DatabaseQueryWorker, QueryWorkerTimeoutError } from '../../query-worker-client';
+import { RecordTableBuilder } from '../../utils/record-table';
 import {
   createController,
   dashboardDateKey,
@@ -15,6 +16,97 @@ import {
 } from './harness';
 
 describe('createApp dashboard API', () => {
+  test('applies the current lookback to shared alert tables and cached responses', async () => {
+    const now = Date.now();
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    const analyticsQueryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+    const queries = vi.spyOn(analyticsQueryWorker, 'all');
+    const { controller } = createController({
+      database,
+      analyticsQueryWorker,
+      env: { CROWDSEC_LOOKBACK_PERIOD: '1h' },
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date(now).toISOString() },
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      seedAlert(database, sampleAlert({ created_at: new Date(now - 3_590_000).toISOString(), decisions: [] }));
+      seedAlert(database, { ...sampleSimulatedAlert(), created_at: new Date(now - 3_580_000).toISOString(), decisions: [] });
+      const stats = async (query = '') => await (await controller.fetch(
+        new Request(`http://localhost/crowdsec/api/dashboard/stats${query}`),
+      )).json() as DashboardStatsResponse;
+      expect((await stats()).totals).toMatchObject({ alerts: 2, simulatedAlerts: 1 });
+      queries.mockClear();
+
+      clock.mockReturnValue(now + 20_000);
+      const filtered = await stats('?country=DE');
+      expect(filtered.totals).toMatchObject({ alerts: 1, simulatedAlerts: 1 });
+      expect(filtered.globalTotal).toBe(1);
+      expect(filtered.filteredTotals.alerts).toBe(0);
+      expect(filtered.topCountries).toEqual([]);
+      expect(filtered.attackLocations).toEqual([]);
+
+      // The simulated alert was exactly on the inclusive cutoff. One ms later
+      // both modes must exclude it even though no database changes occurred.
+      clock.mockReturnValue(now + 20_001);
+      for (const query of ['?country=DE', '']) {
+        const expired = await stats(query);
+        expect(expired.totals).toMatchObject({ alerts: 0, simulatedAlerts: 0 });
+        expect(expired.globalTotal).toBe(0);
+        expect(expired.topIPs).toEqual([]);
+      }
+      expect(queries.mock.calls.some(([, , options]) => options?.label === 'dashboard alert index')).toBe(false);
+    } finally {
+      clock.mockRestore();
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
+  test('kind searches keep active decisions when their alerts age out before or after the index build', async () => {
+    const now = Date.parse('2026-12-17T14:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    const { controller, database } = createController({
+      env: { CROWDSEC_LOOKBACK_PERIOD: '1h' },
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date(now).toISOString() },
+    });
+    try {
+      for (const id of [1, 2, 3]) {
+        const ip = `1.2.3.${id}`;
+        seedAlert(database, sampleAlert({
+          id,
+          uuid: `retained-${id}`,
+          kind: id === 3 ? 'crowdsec' : 'waf',
+          created_at: new Date(now - (id === 1 ? 3_590_000 : 7_200_000)).toISOString(),
+          source: { ip, value: ip, cn: 'DE' },
+          decisions: [{
+            id, type: 'ban', value: ip, origin: 'manual',
+            created_at: new Date(now - 120_000).toISOString(),
+            stop_at: new Date(now + 7_200_000).toISOString(),
+          }],
+        }));
+      }
+
+      for (const elapsed of [0, 20_000]) {
+        vi.setSystemTime(now + elapsed);
+        const params = new URLSearchParams({ q: 'kind=waf', decision_q: 'kind=waf' });
+        const response = await controller.fetch(new Request(`http://localhost/crowdsec/api/dashboard/stats?${params}`));
+        const stats = await response.json() as DashboardStatsResponse;
+        const alerts = elapsed === 0 ? 1 : 0;
+        expect(stats.filteredTotals).toMatchObject({ alerts, decisions: 2 });
+        expect(stats.globalTotal).toBe(alerts);
+        expect(stats.series.activeDecisionsHistory.reduce((total, bucket) => total + bucket.count, 0)).toBe(2);
+        expect(stats.allCountries).toMatchObject([{ countryCode: 'DE', count: alerts, activeLiveDecisionCount: 2 }]);
+      }
+    } finally {
+      vi.useRealTimers();
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('filters cached dashboard alerts by first-class kind', async () => {
     const { controller, database } = createController({
       initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
@@ -787,7 +879,7 @@ describe('createApp dashboard API', () => {
     destroyTempDir();
   });
 
-  test('applies a dashboard delta of added and deleted alerts to the cached record tables', async () => {
+  test('applies a dashboard delta of added and deleted alerts once across both decision modes', async () => {
     const now = Date.now();
     const alertAt = (id: number, ip: string, scenario: string) => sampleAlert({
       id,
@@ -808,13 +900,16 @@ describe('createApp dashboard API', () => {
     });
     seedAlert(database, alertAt(401, '1.1.1.1', 'crowdsecurity/ssh-bf'));
     seedAlert(database, alertAt(402, '2.2.2.2', 'crowdsecurity/ssh-bf'));
+    const builds = vi.spyOn(RecordTableBuilder.prototype, 'build');
 
     try {
-      const stats = async () => await (await controller.fetch(
-        new Request('http://localhost/crowdsec/api/dashboard/stats'),
+      const stats = async (query = '') => await (await controller.fetch(
+        new Request(`http://localhost/crowdsec/api/dashboard/stats${query}`),
       )).json() as DashboardStatsResponse;
       expect((await stats()).totals.alerts).toBe(2);
+      expect((await stats('?country=DE')).filteredTotals.alerts).toBe(2);
       analyticsAllSpy.mockClear();
+      builds.mockClear();
 
       seedAlert(database, alertAt(403, '3.3.3.3', 'crowdsecurity/http-probing'));
       const deleteResponse = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts/401', {
@@ -823,8 +918,10 @@ describe('createApp dashboard API', () => {
       expect(deleteResponse.status).toBe(200);
 
       vi.spyOn(database, 'countAlerts').mockReturnValue(100_001);
-      const updated = await stats();
-      expect(analyticsAllSpy.mock.calls.some(([, , options]) => options?.label === 'dashboard alert delta')).toBe(true);
+      const [updated, filtered] = await Promise.all([stats(), stats('?country=DE')]);
+      expect(filtered.topIPs).toEqual(updated.topIPs);
+      expect(analyticsAllSpy.mock.calls.filter(([, , options]) => options?.label === 'dashboard alert delta')).toHaveLength(1);
+      expect(builds.mock.results.filter(({ value }) => value.length === 2)).toHaveLength(1);
       expect(analyticsAllSpy.mock.calls.some(([, , options]) => options?.label === 'dashboard alert index')).toBe(false);
       expect(updated.totals.alerts).toBe(2);
       expect(updated.topScenarios.map((entry) => entry.label).sort()).toEqual([
@@ -833,6 +930,7 @@ describe('createApp dashboard API', () => {
       ]);
       expect(updated.topIPs.map((entry) => entry.label).sort()).toEqual(['2.2.2.2', '3.3.3.3']);
     } finally {
+      builds.mockRestore();
       controller.stopBackgroundTasks();
       database.close();
       destroyTempDir();
