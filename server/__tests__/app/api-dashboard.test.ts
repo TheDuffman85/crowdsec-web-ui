@@ -635,6 +635,50 @@ describe('createApp dashboard API', () => {
     }
   });
 
+  test('ranks the selected hours and the full slider independently across a daylight saving gap', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-29T05:00:00Z'));
+    const { controller, database } = createController({
+      env: { TZ: 'Europe/Berlin', CROWDSEC_LOOKBACK_PERIOD: '1d' },
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    try {
+      // The first two live decisions tie on expiry. ID 10 wins the chart,
+      // while the longest ban starts outside the chart and wins the slider.
+      const ban = (id: number, hour: number, end: number, simulated = false) => ({
+        id, type: 'ban', origin: 'manual', value: '1.2.3.4', simulated,
+        created_at: `2026-03-29T0${hour}:15:00Z`,
+        stop_at: `2026-03-29T0${end}:00:00Z`,
+      });
+      seedAlert(database, sampleAlert({
+        created_at: '2026-03-29T00:15:00Z',
+        decisions: [ban(9, 0, 7), ban(10, 1, 7), ban(8, 2, 8), ban(11, 0, 9, true)],
+      }));
+      database.refreshDecisionDuplicateFlags(new Date().toISOString(), true);
+
+      for (const search of ['', '&q=origin:manual&decision_q=type:ban']) {
+        const response = await controller.fetch(new Request(
+          'http://localhost/crowdsec/api/dashboard/stats?granularity=hour&dateStart=2026-03-29T01&dateEnd=2026-03-29T03' + search,
+        ));
+        const { series } = await response.json() as DashboardStatsResponse;
+        expect(series.activeDecisionsHistory).toEqual([
+          { date: '2026-03-29T01', fullDate: '2026-03-29T00:00:00.000Z', count: 0 },
+          { date: '2026-03-29T03', fullDate: '2026-03-29T01:00:00.000Z', count: 1 },
+        ]);
+        expect(series.activeSimulatedDecisionsHistory.map(({ count }) => count)).toEqual([1, 0]);
+        expect(series.alertsHistory.map(({ count }) => count)).toEqual([1, 0]);
+        expect(series.unfilteredDecisionsHistory.filter(({ count }) => count)).toEqual([
+          { date: '2026-03-29T04', fullDate: '2026-03-29T02:00:00.000Z', count: 1 },
+        ]);
+      }
+    } finally {
+      vi.useRealTimers();
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('refreshes cached dashboard active totals when a decision expires without a database mutation', async () => {
     vi.useRealTimers();
     // The first request syncs and builds the dashboard index before the

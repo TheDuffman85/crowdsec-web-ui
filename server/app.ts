@@ -149,23 +149,19 @@ import {
   addDashboardAlertBuckets,
   addDashboardDecision,
   addDashboardDecisionCountry,
-  compareDashboardDecisionRank,
   createDashboardDecisionAccumulator,
   createDashboardStatsAccumulator,
-  dashboardBuckets,
   dashboardCountryList,
   dashboardIpList,
   dashboardMachineList,
   dashboardWorldMapData,
   getDashboardBucketKey,
-  getDashboardBucketKeys,
   matchesDashboardAlertFilters,
   matchesDashboardDecisionFilters,
   matchesDashboardSimulationFilter,
   normalizeDashboardCoordinate,
   normalizeDashboardCountryCode,
   requiresDashboardAlertIpJoin,
-  selectDashboardDecisionPrimary,
   topDashboardEntries,
 } from './app/dashboard-stats';
 import {
@@ -336,7 +332,8 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => {
   if (ms === 0) setImmediate(resolve);
   else setTimeout(resolve, ms);
 });
-const DASHBOARD_LOOP_YIELD_INTERVAL = 4_000;
+// Let list requests handle worker replies between short chart aggregation batches.
+const DASHBOARD_LOOP_YIELD_INTERVAL = 1_000;
 const DASHBOARD_INDEX_BATCH_SIZE = 2_000;
 // Keep worker-message overhead reasonable while bounding each transaction so
 // interactive writes do not sit behind a long cache batch in the shared queue.
@@ -1117,7 +1114,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     alertFieldCondition,
     alertFromRow,
     buildInstanceFacetLabelSql,
-    compareDashboardDecisionRank,
     compileAlertSearch,
     compileDecisionSearch,
     compileSearchNodeSql,
@@ -1126,7 +1122,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     createDashboardStatsAccumulator,
     createSqlWhere,
     decisionSearchCanSplitDuplicateGroup,
-    dashboardBuckets,
     dashboardCountryList,
     dashboardIpList,
     dashboardMachineList,
@@ -1146,7 +1141,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     getAlertSourceValue,
     getAlertTargetSummary,
     getDashboardBucketKey,
-    getDashboardBucketKeys,
     getDecisionListFiltersFromValues,
     getDecisionPageIndexHint,
     getEffectiveRequestTimeZoneValue,
@@ -1183,7 +1177,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     resolveAlertScenario,
     requiresDashboardAlertIpJoin,
     resolveMachineName,
-    selectDashboardDecisionPrimary,
     serializeSearchNode,
     targetFieldCondition,
     toDecisionListItem,

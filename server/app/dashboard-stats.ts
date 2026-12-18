@@ -5,6 +5,7 @@ import type {
   DashboardStatsBucket,
   DashboardWorldMapDatum,
 } from '../../shared/contracts';
+import type { RecordTable } from '../utils/record-table';
 import { normalizeMachineId } from '../../shared/machine';
 import { matchesIpSearchValue } from '../../shared/search';
 import { isUnspecifiedSourceAddress } from '../../shared/source';
@@ -286,28 +287,50 @@ export function addDashboardDecision(
   addDashboardDecisionFields(accumulator, decision.simulated, isActive, bucketKey);
 }
 
-export function selectDashboardDecisionPrimary(
-  primaries: Map<string, DashboardDecisionStatsRecord>,
-  candidate: DashboardDecisionStatsRecord,
-): void {
-  const valueKey = candidate.value === undefined ? '\u0001' : `\u0002${candidate.value}`;
-  const key = `${candidate.instanceId}\u0000${valueKey}\u0000${candidate.simulated ? '1' : '0'}`;
-  const current = primaries.get(key);
-  if (!current || compareDashboardDecisionRank(candidate, current) > 0) {
-    primaries.set(key, candidate);
+/**
+ * Rank matching rows without retaining reconstructed records or concatenating
+ * a key per decision. Each group keeps its first position even if a later row
+ * wins, preserving the order of countries in the dashboard response.
+ */
+export function createDashboardDecisionPrimaries(table: RecordTable<DashboardDecisionStatsRecord>) {
+  const instanceAt = table.column('instanceId');
+  const simulatedAt = table.column('simulated');
+  const valueAt = table.column('value');
+  const stopAt = table.column('stopTimestamp');
+  const idAt = table.column('id');
+  const live = new Map<string, Map<string | undefined, number>>();
+  const simulated = new Map<string, Map<string | undefined, number>>();
+  const indices: number[] = [];
+
+  function select(index: number): void {
+    const instances = simulatedAt(index) ? simulated : live;
+    const instance = instanceAt(index);
+    let positions = instances.get(instance);
+    if (!positions) {
+      positions = new Map();
+      instances.set(instance, positions);
+    }
+    const value = valueAt(index);
+    const position = positions.get(value);
+    if (position === undefined) {
+      positions.set(value, indices.length);
+      indices.push(index);
+      return;
+    }
+
+    const current = indices[position];
+    const difference = stopAt(index) - stopAt(current);
+    if (difference > 0 || (difference === 0 && compareDashboardDecisionIds(idAt(index), idAt(current)) > 0)) {
+      indices[position] = index;
+    }
   }
+
+  return { select, indices };
 }
 
-export function compareDashboardDecisionRank(
-  left: DashboardDecisionStatsRecord,
-  right: DashboardDecisionStatsRecord,
-): number {
-  if (left.stopTimestamp !== right.stopTimestamp) {
-    return left.stopTimestamp - right.stopTimestamp;
-  }
-
-  const leftId = String(left.id);
-  const rightId = String(right.id);
+function compareDashboardDecisionIds(left: string | number, right: string | number): number {
+  const leftId = String(left);
+  const rightId = String(right);
   const leftNumericId = /^\d+$/.test(leftId) ? Number(leftId) : -1;
   const rightNumericId = /^\d+$/.test(rightId) ? Number(rightId) : -1;
   if (leftNumericId !== rightNumericId) {
@@ -464,17 +487,20 @@ export function dashboardWorldMapData(
     });
 }
 
-export function dashboardBuckets(
-  counts: Map<string, number>,
+/** Resolve wall-clock dates once per range for all series in this response. */
+export function createDashboardBucketSeries(
   filters: DashboardStatsFilters,
   lookbackDays: number,
   ignoreDateRange = false,
-): DashboardStatsBucket[] {
-  const bucketKeys = getDashboardBucketKeys(filters, lookbackDays, ignoreDateRange);
-  return bucketKeys.map((date) => ({
+) {
+  const dates = getDashboardBucketKeys(filters, lookbackDays, ignoreDateRange).map((date) => ({
+    date,
+    fullDate: getDashboardBucketFullDate(date, filters.timezoneOffsetMinutes, filters.timeZone),
+  }));
+  return (counts: Map<string, number>): DashboardStatsBucket[] => dates.map(({ date, fullDate }) => ({
     date,
     count: counts.get(date) || 0,
-    fullDate: getDashboardBucketFullDate(date, filters.timezoneOffsetMinutes, filters.timeZone),
+    fullDate,
   }));
 }
 

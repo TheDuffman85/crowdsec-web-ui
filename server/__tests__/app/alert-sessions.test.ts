@@ -48,6 +48,25 @@ function walk(rows: AlertSessionScanRow[]) {
 }
 
 describe('AlertSessionWalker', () => {
+  test('bounds a page without losing older alerts that extend its last session', () => {
+    const walker = new AlertSessionWalker(2);
+    const rows = [
+      scanRow(5, 0),
+      scanRow(4, 1, { source_ip: '2.2.2.2' }),
+      scanRow(3, 5, { source_ip: '3.3.3.3' }),
+      scanRow(2, 31, { source_ip: '2.2.2.2' }),
+      scanRow(1, 62, { source_ip: '2.2.2.2' }),
+    ];
+    walker.add(rows[0]);
+    walker.add(rows[1]);
+    expect(walker.hasMore).toBe(false);
+    for (const row of rows.slice(2)) walker.add(row);
+    walker.finish();
+    expect(walker.hasMore).toBe(true);
+    expect(walker.toScans()).toEqual(walk(rows).slice(0, 2));
+    expect(walker.toScans()[1].alertIds).toEqual([4, 2]);
+  });
+
   test('keeps alerts exactly one gap apart in a session and splits beyond it', () => {
     const gapMinutes = ALERT_SESSION_GAP_MS / 60_000;
     const sessions = walk([
@@ -406,6 +425,18 @@ describe('alert sessions API', () => {
     await fetchSessions(controller, '?page=2&page_size=10');
     await fetchSessions(controller, '?page=3&page_size=10');
     expect(scanCount()).toBe(1);
+  });
+
+  test('reports overflow at the last cached page even if the first batch exhausts the database', async () => {
+    const { controller } = seededController(Array.from({ length: 201 }, (_, index) => sessionAlert(index + 1, index, {
+      source: { ip: `10.2.1.${index + 1}`, scope: 'Ip' },
+    })));
+    const fourth = await fetchSessions(controller, '?page=4&page_size=50');
+    const fifth = await fetchSessions(controller, '?page=5&page_size=50');
+    expect(fourth.data).toHaveLength(50);
+    expect(fourth.pagination.has_more).toBe(true);
+    expect(fifth.data.map((session) => session.latest.source?.ip)).toEqual(['10.2.1.201']);
+    expect(fifth.pagination.has_more).toBe(false);
   });
 
   test('stops reading once a page of sessions is complete', async () => {
