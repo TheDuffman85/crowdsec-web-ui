@@ -28,6 +28,9 @@ const { setLanguagePreferenceMock, tMock, useAuthMock } = vi.hoisted(() => {
     'pages.settings.fontSystem': 'System default',
     'pages.settings.manualDecisionScenarios': 'Scenarios',
     'pages.settings.manualDecisionScenarioInvalid': '"{scenario}" is not a valid scenario.',
+    'pages.settings.manualDecisionDefaultDuration': 'Default duration',
+    'pages.settings.manualDecisionDefaultDurationHelp': 'Filled in when you add a decision.',
+    'pages.settings.manualDecisionDefaultDurationInvalid': 'Enter a whole number above 0 followed by s, m, h or d.',
     'pages.settings.removeManualDecisionScenario': 'Remove {scenario}',
     'pages.settings.refresh': 'Refresh',
     'pages.settings.refreshDescription': 'Control how often the backend imports CrowdSec changes.',
@@ -139,6 +142,7 @@ const { setLanguagePreferenceMock, tMock, useAuthMock } = vi.hoisted(() => {
 vi.mock('../../../lib/api', () => ({
   fetchConfig: vi.fn(),
   updateManualDecisionScenarios: vi.fn(),
+  updateManualDecisionDefaultDuration: vi.fn(),
   updateManualRefreshSetting: vi.fn(),
   updateMetricsSidebarPreference: vi.fn(),
   updateAllowlistsSidebarPreference: vi.fn(),

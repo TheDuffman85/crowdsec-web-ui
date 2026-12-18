@@ -183,6 +183,8 @@ export interface RuntimeConfig {
   auditEnabled: boolean;
   auditLogFile?: string;
   manualDecisionScenarios: string[];
+  /** Set by the application config, which then locks it in Settings. */
+  manualDecisionDefaultDuration?: string;
   dashboardAuth: DashboardAuthConfig;
   instances: CrowdsecInstanceConfig[];
 }
@@ -630,6 +632,7 @@ function createRuntimeConfigFromParsedConfig(parsed: ParsedConfigFile): RuntimeC
   runtimeConfig.sqliteIncrementalVacuumEnabled = parsed.sqliteIncrementalVacuumEnabled;
   runtimeConfig.sqliteJournalSizeLimitBytes = parsed.sqliteJournalSizeLimitBytes;
   runtimeConfig.manualDecisionScenarios = parsed.manualDecisionScenarios;
+  runtimeConfig.manualDecisionDefaultDuration = parsed.manualDecisionDefaultDuration;
   const primaryInstance = parsed.instances[0];
   runtimeConfig.crowdsecUrl = primaryInstance.lapiUrl;
   runtimeConfig.crowdsecAuth = primaryInstance.lapiAuth.mode === 'mtls'

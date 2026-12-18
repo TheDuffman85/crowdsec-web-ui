@@ -270,6 +270,26 @@ describe('Statistics page', () => {
     expect(within(await row()).getByRole('button', { name: 'Ban' })).toBeInTheDocument();
   });
 
+  test('starts bans with the default duration and never escalates below it', async () => {
+    const data = payload();
+    const attacker = (value: string, returnedAfterRemediation: boolean) => ({ ...data.attackers[0], value, label: value, returnedAfterRemediation });
+    vi.mocked(sessionFetch).mockImplementation(async () => Response.json({
+      ...data, attackers: [attacker('192.0.2.7', false), attacker('192.0.2.8', true)],
+    } satisfies StatisticsResponse));
+    const banDuration = async (defaultDuration: string, ip: string) => {
+      vi.mocked(fetchConfig).mockResolvedValue({ statistics: configuration, lookback_days: 7, instances: [{ id: 'default', name: 'Production' }], manual_decision_default_duration: defaultDuration } as ConfigResponse);
+      const view = mount();
+      fireEvent.click(within(await screen.findByRole('row', { name: ip })).getByRole('button', { name: 'Ban' }));
+      const value = (await screen.findByLabelText('Duration') as HTMLInputElement).value;
+      view.unmount();
+      return value;
+    };
+
+    expect(await banDuration('12h', '192.0.2.7')).toBe('12h');
+    expect(await banDuration('12h', '192.0.2.8')).toBe('7d');
+    expect(await banDuration('14d', '192.0.2.8')).toBe('14d');
+  });
+
   test('bans every top IP without a decision at once', async () => {
     const data = payload();
     const attacker = (value: string, returnedAfterRemediation: boolean) => ({ ...data.attackers[0], value, label: value, returnedAfterRemediation });

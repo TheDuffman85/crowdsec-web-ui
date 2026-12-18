@@ -39,6 +39,7 @@ import type {
   UpdateAllowlistsSidebarPreferenceRequest,
   UpdateStatisticsSidebarPreferenceRequest,
   UpdateManualDecisionScenariosRequest,
+  UpdateManualDecisionDefaultDurationRequest,
   UpdateManualRefreshSettingRequest,
   UpsertNotificationChannelRequest,
   UpsertNotificationRuleRequest,
@@ -509,6 +510,17 @@ export async function updateManualDecisionScenarios(data: UpdateManualDecisionSc
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     }, 'Failed to update manual decision scenarios');
+}
+
+export async function updateManualDecisionDefaultDuration(data: UpdateManualDecisionDefaultDurationRequest): Promise<{
+    success: boolean;
+    manual_decision_default_duration: string;
+}> {
+    return sendJson('/api/config/manual-decision-default-duration', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+    }, 'Failed to update manual decision default duration');
 }
 
 export async function updateLanguagePreference(language: string): Promise<{

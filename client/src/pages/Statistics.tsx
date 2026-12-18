@@ -36,7 +36,8 @@ import { DASHBOARD_COLORS } from '../lib/dashboardColors';
 import { formatCustomDate } from '../../../shared/date-format';
 import type { ConfigResponse, FacetField } from '../types';
 import type { SearchDateRange } from '../../../shared/search';
-import { MANUAL_DECISION_LOOKUP_MAX } from '../../../shared/contracts';
+import { DEFAULT_MANUAL_DECISION_DURATION, MANUAL_DECISION_LOOKUP_MAX } from '../../../shared/contracts';
+import { atLeastDecisionDuration } from '../lib/decisionDuration';
 import {
   BOT_DETECTION_SCENARIOS, addStatisticsDays, statisticsDay, statisticsDayStart, type StatisticsBotDetection, type StatisticsRanking,
   type StatisticsResponse, type StatisticsScenario,
@@ -433,6 +434,11 @@ export function Statistics() {
 
   const configuration = config?.statistics ?? data?.configuration;
   const instances = config?.instances || [];
+  // Bans start with the default from Settings; IPs that came back after a remediation and network ranges
+  // get a longer one, but never shorter than the default.
+  const defaultDuration = config?.manual_decision_default_duration || DEFAULT_MANUAL_DECISION_DURATION;
+  const returnedDuration = atLeastDecisionDuration(defaultDuration, '7d');
+  const rangeDuration = atLeastDecisionDuration(defaultDuration, '24h');
   // Days are calendar dates, so they are formatted as such, independent of any time zone.
   const formatDay = (day: string, compact = false) => {
     const date = new Date(`${day}T00:00:00Z`);
@@ -529,7 +535,7 @@ export function Statistics() {
     const returned = pending.every((value) => rows.find((row) => row.value === value)?.returnedAfterRemediation);
     const banAll = pending.length > 0 && (
       <BanAllButton count={pending.length} onClick={() => setPendingDecision({
-        value: '', values: pending, reason: t(returned ? 'pages.statistics.reasonReturned' : 'pages.statistics.reasonTopAttacker'), duration: returned ? '7d' : '4h',
+        value: '', values: pending, reason: t(returned ? 'pages.statistics.reasonReturned' : 'pages.statistics.reasonTopAttacker'), duration: returned ? returnedDuration : defaultDuration,
       })} />
     );
     const reset = resetWidths(table);
@@ -572,7 +578,7 @@ export function Statistics() {
                             : (
                               <DecisionIconButton
                                 label={t('pages.statistics.ban')}
-                                onClick={() => setPendingDecision({ value: row.value, reason: row.scenarios[0]?.label && row.scenarios[0].label !== 'Unknown' ? row.scenarios[0].label : 'manual', duration: row.returnedAfterRemediation ? '7d' : '4h' })}
+                                onClick={() => setPendingDecision({ value: row.value, reason: row.scenarios[0]?.label && row.scenarios[0].label !== 'Unknown' ? row.scenarios[0].label : 'manual', duration: row.returnedAfterRemediation ? returnedDuration : defaultDuration })}
                                 className="-my-2"
                               />
                             )}
@@ -681,7 +687,7 @@ export function Statistics() {
   const findings: Finding[] = [];
   if (data) {
     const compare = !data.coverage.comparisonPartial;
-    const scenarioDraft = (scenario: string): DecisionDraft => ({ reason: scenario, duration: '4h' });
+    const scenarioDraft = (scenario: string): DecisionDraft => ({ reason: scenario, duration: defaultDuration });
     // Scenarios from Settings → Manual decisions label decisions added by hand, not attacks CrowdSec detected.
     // Each instance has its own list, so findings use the alerts from instances that do not use the scenario that way.
     const attackScenarios = data.scenarios.map((row) => (row.detected ? { ...row, ...row.detected } : row)).filter((row) => row.count > 0);
@@ -702,7 +708,7 @@ export function Statistics() {
       findings.push({ key: 'returned', severity: 'warning',
         text: t('pages.statistics.findingReturnedAfterRemediation', { count: formatNumber(data.totals.returnedAfterRemediation) }),
         help: { text: t('pages.statistics.findingReturnedAfterRemediationHelp'), href: `${PROFILE_DOCS}#duration_expr` },
-        detail: { kind: 'returned', history: compare, decision: { reason: t('pages.statistics.reasonReturned'), duration: '7d' } } });
+        detail: { kind: 'returned', history: compare, decision: { reason: t('pages.statistics.reasonReturned'), duration: returnedDuration } } });
     }
     if (compare) {
       data.increases.filter((row) => row.current >= FINDINGS.spikeAlerts && row.current >= row.previous * FINDINGS.spikeFactor).forEach((row) => findings.push({
@@ -753,12 +759,12 @@ export function Statistics() {
       findings.push({ key: 'network', severity: 'info', text: t('pages.statistics.findingNetwork', {
         network: network.label, percent: Math.round(network.count / data.totals.alerts * 100), ips: formatNumber(network.uniqueIPs) }),
       help: { text: t('pages.statistics.findingNetworkHelp') },
-      detail: { kind: 'ips', network: network.label, decision: { reason: t('pages.statistics.reasonNetwork', { network: network.label }), duration: '4h', rangeDuration: '24h' } } });
+      detail: { kind: 'ips', network: network.label, decision: { reason: t('pages.statistics.reasonNetwork', { network: network.label }), duration: defaultDuration, rangeDuration } } });
     }
     const scanners = data.attackers.filter((row) => row.machines >= FINDINGS.wideScannerMachines);
     if (scanners.length) findings.push({ key: 'scanners', severity: 'info',
       text: t('pages.statistics.findingWideScanners', { count: scanners.length, machines: FINDINGS.wideScannerMachines }),
-      detail: { kind: 'scanners', rows: scanners, decision: { reason: t('pages.statistics.reasonScanner'), duration: '4h' } } });
+      detail: { kind: 'scanners', rows: scanners, decision: { reason: t('pages.statistics.reasonScanner'), duration: defaultDuration } } });
   }
   const findingContext = {
     query: queryString, canBan, decided, loadDecided, formatTimestamp, machineName: (value: string) => machineName(value),
@@ -1052,6 +1058,7 @@ export function Statistics() {
       {pendingDecision && (
         <AddDecisionModal
           initialDecision={{ ip: pendingDecision.value, duration: pendingDecision.duration, reason: pendingDecision.reason }}
+          defaultDuration={defaultDuration}
           values={pendingDecision.values}
           instances={instances}
           multipleInstances={instances.length > 1}

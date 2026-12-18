@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
-import { isValidDecisionScenario } from '../../shared/contracts';
+import { isValidDecisionScenario, isValidDefaultDecisionDuration } from '../../shared/contracts';
 import type { CrowdsecDatabase } from '../database';
 
 const METRICS_SIDEBAR_VISIBLE_META_KEY = 'metrics_sidebar_visible';
 const ALLOWLISTS_SIDEBAR_VISIBLE_META_KEY = 'allowlists_sidebar_visible';
 const STATISTICS_SIDEBAR_VISIBLE_META_KEY = 'statistics_sidebar_visible';
 const MANUAL_DECISION_SCENARIOS_META_KEY = 'manual_decision_scenarios';
+const MANUAL_DECISION_DEFAULT_DURATION_META_KEY = 'manual_decision_default_duration';
 const NOTIFICATION_SECRET_KEY_META_KEY = 'notification_secret_key';
 
 export interface PersistedConfig {
@@ -68,6 +69,21 @@ export function loadManualDecisionScenarios(database: CrowdsecDatabase): string[
 
 export function saveManualDecisionScenarios(database: CrowdsecDatabase, scenarios: string[]): void {
   database.setMeta(MANUAL_DECISION_SCENARIOS_META_KEY, JSON.stringify(scenarios));
+}
+
+/** The default duration saved in Settings, or undefined when none is saved. */
+export function loadManualDecisionDefaultDuration(database: CrowdsecDatabase): string | undefined {
+  try {
+    const value = database.getMeta(MANUAL_DECISION_DEFAULT_DURATION_META_KEY)?.value;
+    return value && isValidDefaultDecisionDuration(value) ? value : undefined;
+  } catch (error) {
+    console.error('Error loading manual decision default duration from database:', error);
+    return undefined;
+  }
+}
+
+export function saveManualDecisionDefaultDuration(database: CrowdsecDatabase, duration: string): void {
+  database.setMeta(MANUAL_DECISION_DEFAULT_DURATION_META_KEY, duration);
 }
 
 export function loadPersistedConfig(database: CrowdsecDatabase): PersistedConfig {

@@ -826,6 +826,76 @@ describe('createApp API responses', () => {
     }
   });
 
+  test('saves the manual decision default duration and uses it for decisions sent without one', async () => {
+    const { controller, database, lapiClient, fetchCalls } = createController();
+    try {
+      await lapiClient.login();
+      const putDuration = (body: unknown) => controller.fetch(new Request('http://localhost/crowdsec/api/config/manual-decision-default-duration', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }));
+      const readConfig = async () => (await (await controller.fetch(new Request('http://localhost/crowdsec/api/config'))).json()) as ConfigResponse;
+      const postDecision = (body: Record<string, unknown>) => controller.fetch(new Request('http://localhost/crowdsec/api/decisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }));
+      const postedDurations = () => fetchCalls
+        .filter((call) => call.url.endsWith('/v1/alerts') && call.method === 'POST')
+        .map((call) => ((call.body as Array<{ decisions: Array<{ duration: string }> }>)[0]).decisions[0].duration);
+
+      const initial = await readConfig();
+      expect(initial.manual_decision_default_duration).toBe('4h');
+      expect(initial.managed_settings?.manual_decision_default_duration).toBeUndefined();
+
+      for (const body of [{}, { duration: 24 }, { duration: '' }, { duration: '0h' }, { duration: '1w' }, { duration: '4 hours' }]) {
+        expect((await putDuration(body)).status).toBe(400);
+      }
+
+      const update = await putDuration({ duration: ' 7D ' });
+      expect(update.status).toBe(200);
+      expect(await update.json()).toEqual({ success: true, manual_decision_default_duration: '7d' });
+      expect(database.getMeta('manual_decision_default_duration')?.value).toBe('7d');
+      expect((await readConfig()).manual_decision_default_duration).toBe('7d');
+
+      expect((await postDecision({ ip: '5.6.7.8' })).status).toBe(200);
+      expect((await postDecision({ ip: '5.6.7.9', duration: '1h' })).status).toBe(200);
+      expect(postedDurations()).toEqual(['7d', '1h']);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
+  test('locks a manual decision default duration set by the application config', async () => {
+    const { controller, database } = createController({
+      env: { CONFIG_CROWDSEC_MANUAL_DECISIONS_DEFAULT_DURATION: '24h' },
+    });
+    try {
+      database.setMeta('manual_decision_default_duration', '1h');
+      const config = (await (await controller.fetch(new Request('http://localhost/crowdsec/api/config'))).json()) as ConfigResponse;
+      expect(config.manual_decision_default_duration).toBe('24h');
+      expect(config.managed_settings?.manual_decision_default_duration).toEqual({
+        path: 'crowdsec.manualDecisions.defaultDuration',
+        env: 'CONFIG_CROWDSEC_MANUAL_DECISIONS_DEFAULT_DURATION',
+      });
+
+      const update = await controller.fetch(new Request('http://localhost/crowdsec/api/config/manual-decision-default-duration', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ duration: '7d' }),
+      }));
+      expect(update.status).toBe(409);
+      expect(await update.json()).toMatchObject({ code: 'MANAGED_BY_CONFIG' });
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('read-only mode blocks enforcement and management mutations but allows preferences and notification read state', async () => {
     const alert = sampleAlert();
     const { controller, database, lapiClient, fetchCalls } = createController({
@@ -901,6 +971,11 @@ describe('createApp API responses', () => {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scenarios: ['custom/scanner'] }),
+      }),
+      new Request('http://localhost/crowdsec/api/config/manual-decision-default-duration', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ duration: '7d' }),
       }),
       new Request('http://localhost/crowdsec/api/notifications/bulk-delete', {
         method: 'POST',

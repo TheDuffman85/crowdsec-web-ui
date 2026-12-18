@@ -717,7 +717,7 @@ export interface UpsertNotificationRuleRequest {
   config: NotificationRuleConfig;
 }
 
-export type ManagedConfigSetting = 'refresh_interval' | 'manual_refresh_enabled' | 'allowlists_sidebar_visible' | 'metrics_sidebar_visible' | 'statistics_sidebar_visible';
+export type ManagedConfigSetting = 'refresh_interval' | 'manual_refresh_enabled' | 'allowlists_sidebar_visible' | 'metrics_sidebar_visible' | 'statistics_sidebar_visible' | 'manual_decision_default_duration';
 
 /** Where the application config sets a value that Settings cannot change. */
 export interface ManagedSettingSource {
@@ -756,6 +756,8 @@ export interface ConfigResponse {
   /** Whether the data pages warn when an instance's last sync ended partial or failed. */
   sync_warning_visible?: boolean;
   manual_decision_scenario_settings?: ManualDecisionScenarioSettings;
+  /** Duration the Add Decision form starts with, such as 4h. */
+  manual_decision_default_duration?: string;
   deployment_mode?: 'load-test';
   load_test_profile?: string;
   permissions?: {
@@ -793,6 +795,10 @@ export interface ManualDecisionScenarioSettings {
 
 export interface UpdateManualDecisionScenariosRequest {
   scenarios: string[];
+}
+
+export interface UpdateManualDecisionDefaultDurationRequest {
+  duration: string;
 }
 
 export type CrowdsecMetricsBouncerMode = 'live' | 'stream' | 'mixed' | 'unknown';
@@ -978,6 +984,8 @@ export interface CrowdsecMetricsResponse {
 }
 
 export const DEFAULT_MANUAL_DECISION_SCENARIO = 'manual/web-ui';
+/** Duration the Add Decision form starts with unless Settings or the config set another. */
+export const DEFAULT_MANUAL_DECISION_DURATION = '4h';
 /** Prefix of the alert message the Web UI writes when it adds a manual decision. */
 export const MANUAL_DECISION_MESSAGE_PREFIX = 'Manual decision from Web UI';
 
@@ -994,6 +1002,14 @@ const DECISION_SCENARIO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 
 export function isValidDecisionScenario(scenario: string): boolean {
   return scenario.length <= 256 && DECISION_SCENARIO_PATTERN.test(scenario);
+}
+
+const DECISION_DURATION_PATTERN = /^(\d{1,6})[smhd]$/;
+
+/** Whether a default decision duration is a whole, positive number of seconds, minutes, hours or days, such as 4h. */
+export function isValidDefaultDecisionDuration(duration: string): boolean {
+  const match = DECISION_DURATION_PATTERN.exec(duration);
+  return match !== null && Number.parseInt(match[1], 10) > 0;
 }
 
 export interface AddDecisionRequest {

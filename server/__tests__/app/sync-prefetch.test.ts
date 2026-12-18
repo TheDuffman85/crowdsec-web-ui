@@ -89,13 +89,23 @@ describe('historical sync prefetch', () => {
     const database = openDatabase();
     const alerts = windowAlerts(Date.now());
     const storedWhenRequested: number[] = [];
-    const controller = await sync(database, (request) => {
-      storedWhenRequested[windowIndex(request)] = database.countAlerts();
+    const requests = [0, 0, 0, 0];
+    const controller = await sync(database, async (request) => {
+      const index = windowIndex(request);
+      requests[index] += 1;
+      // Later scopes can arrive after the previous window is stored. Force
+      // that ordering so this check cannot depend on worker scheduling.
+      if (index > 0 && requests[index] > 1) {
+        await vi.waitFor(() => expect(database.countAlerts()).toBe(index));
+      }
+      // Prefetch starts with the first scope; later scopes must not overwrite it.
+      storedWhenRequested[index] ??= database.countAlerts();
       return Response.json(alertsInRange(alerts, request));
     });
 
     expect(controller.getSyncStatus().state).toBe('complete');
     expect(database.countAlerts()).toBe(WINDOWS);
+    expect(requests).toEqual([SCOPES, SCOPES, SCOPES, SCOPES]);
     // Window n is requested while window n - 1 is still being written, so only
     // the windows before that one are stored.
     expect(storedWhenRequested).toEqual([0, 0, 1, 2]);

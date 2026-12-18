@@ -99,6 +99,7 @@ export type {
   UpdateStatisticsSidebarPreferenceRequest,
   UpdateManualRefreshSettingRequest,
   UpdateManualDecisionScenariosRequest,
+  UpdateManualDecisionDefaultDurationRequest,
   ManualDecisionScenarioSettings,
   UpdateCheckResponse,
 } from '../../../shared/contracts';

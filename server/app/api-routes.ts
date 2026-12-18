@@ -20,6 +20,7 @@ import type {
   StatsAlert,
   StatsDecision,
   UpdateManualDecisionScenariosRequest,
+  UpdateManualDecisionDefaultDurationRequest,
   UpdateManualRefreshSettingRequest,
   UpdateMetricsSidebarPreferenceRequest,
   UpdateAllowlistsSidebarPreferenceRequest,
@@ -27,7 +28,7 @@ import type {
   UpsertNotificationChannelRequest,
   UpsertNotificationRuleRequest,
 } from '../../shared/contracts';
-import { BULK_ADD_DECISIONS_MAX, DEFAULT_MANUAL_DECISION_SCENARIO, MANUAL_DECISION_LOOKUP_MAX, isValidDecisionScenario } from '../../shared/contracts';
+import { BULK_ADD_DECISIONS_MAX, DEFAULT_MANUAL_DECISION_SCENARIO, MANUAL_DECISION_LOOKUP_MAX, isValidDecisionScenario, isValidDefaultDecisionDuration } from '../../shared/contracts';
 import type { AuditOutcome } from '../audit-log';
 import { resolveManagedSettingSource, type RuntimeConfig } from '../config';
 import type { CrowdsecDatabase } from '../database';
@@ -58,6 +59,7 @@ export interface ApiRouteState {
   allowlistsSidebarVisible: boolean;
   statisticsSidebarVisible: boolean;
   manualDecisionScenarios: string[];
+  manualDecisionDefaultDuration: string;
   cacheRefreshCompletedAt: string | null;
   cache: { isInitialized: boolean; isComplete: boolean; lastUpdate: string | null };
   initialHistorySyncs: Set<string>;
@@ -188,6 +190,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     runNotificationEvaluation,
     saveLanguagePreference,
     saveManualDecisionScenarios,
+    saveManualDecisionDefaultDuration,
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,
     saveStatisticsSidebarVisible,
@@ -800,6 +803,9 @@ const managedConfigSettings: Partial<Record<ManagedConfigSetting, ManagedSetting
   ...(config.manualRefreshEnabledManaged
     ? { manual_refresh_enabled: resolveManagedSettingSource(config.configEnvironmentOverrides, 'crowdsec.sync.manualRefreshEnabled') }
     : {}),
+  ...(config.manualDecisionDefaultDuration
+    ? { manual_decision_default_duration: resolveManagedSettingSource(config.configEnvironmentOverrides, 'crowdsec.manualDecisions.defaultDuration') }
+    : {}),
 };
 // Personal preferences belong to the signed-in user. Without dashboard authentication there
 // are no users, so they stay instance-wide.
@@ -877,6 +883,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
       configured: configuredManualDecisionScenarios(instances),
       custom: [...state.manualDecisionScenarios],
     },
+    manual_decision_default_duration: state.manualDecisionDefaultDuration,
     ...(config.deploymentMode === 'load-test' ? { deployment_mode: config.deploymentMode } : {}),
     ...(config.loadTestProfile ? { load_test_profile: config.loadTestProfile } : {}),
     permissions: dashboardAuth.getPermissions(context),
@@ -1126,6 +1133,29 @@ app.put(`${config.basePath}/api/config/manual-decision-scenarios`, ensureAuth, a
   } catch (error: any) {
     console.error('Error updating manual decision scenarios:', error.message);
     return context.json({ error: 'Failed to update manual decision scenarios' }, 500);
+  }
+});
+
+app.put(`${config.basePath}/api/config/manual-decision-default-duration`, ensureAuth, async (context) => {
+  const readOnlyResponse = ensureCanManageSettings(context);
+  if (readOnlyResponse) return readOnlyResponse;
+  if (config.manualDecisionDefaultDuration) return managedByConfigResponse(context, 'Manual decision default duration');
+
+  try {
+    const body = await context.req.json<UpdateManualDecisionDefaultDurationRequest>();
+    const duration = typeof body?.duration === 'string' ? body.duration.trim().toLowerCase() : '';
+    if (!isValidDefaultDecisionDuration(duration)) {
+      return context.json({ error: 'Invalid duration. Use a positive whole number followed by s, m, h or d, e.g. "4h", "30m", "7d"' }, 400);
+    }
+
+    await syncWorker.runExclusive(() => saveManualDecisionDefaultDuration(database, duration));
+    state.manualDecisionDefaultDuration = duration;
+    console.log(`Manual decision default duration updated: ${duration}`);
+
+    return context.json({ success: true, manual_decision_default_duration: duration });
+  } catch (error: any) {
+    console.error('Error updating manual decision default duration:', error.message);
+    return context.json({ error: 'Failed to update manual decision default duration' }, 500);
   }
 });
 
@@ -1777,7 +1807,7 @@ app.get(`${config.basePath}/api/dashboard/stats`, ensureAuth, ensurePublishedRev
 
 /** Validates the settings shared by single and bulk decision adds. */
 function parseDecisionSettings(body: Omit<AddDecisionRequest, 'ip'>): { error: string } | { duration: string; reason: string; type: string; scenario: string } {
-  const duration = body.duration || '4h';
+  const duration = body.duration || state.manualDecisionDefaultDuration;
   const reason = body.reason || 'manual';
   const type = body.type || 'ban';
   const scenario = typeof body.scenario === 'string' && body.scenario.trim()

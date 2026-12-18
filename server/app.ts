@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { compress } from 'hono/compress';
 import { bodyLimit } from 'hono/body-limit';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { DEFAULT_MANUAL_DECISION_DURATION } from '../shared/contracts';
 import type {
   AlertRecord,
   BulkDeleteResult,
@@ -99,12 +100,14 @@ import type {
 } from './app/types';
 import {
   loadManualDecisionScenarios,
+  loadManualDecisionDefaultDuration,
   loadMetricsSidebarVisible,
   loadAllowlistsSidebarVisible,
   loadStatisticsSidebarVisible,
   loadPersistedConfig,
   resolveNotificationSecretKey,
   saveManualDecisionScenarios,
+  saveManualDecisionDefaultDuration,
   saveMetricsSidebarVisible,
   saveAllowlistsSidebarVisible,
   saveStatisticsSidebarVisible,
@@ -707,6 +710,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ? config.statisticsSidebarVisible
     : loadStatisticsSidebarVisible(database);
   let manualDecisionScenarios = loadManualDecisionScenarios(database);
+  // A duration set by the application config wins over one saved in Settings.
+  let manualDecisionDefaultDuration = config.manualDecisionDefaultDuration
+    ?? loadManualDecisionDefaultDuration(database)
+    ?? DEFAULT_MANUAL_DECISION_DURATION;
   const reconcileConfigFingerprint = crypto.createHash('sha256').update(JSON.stringify({
     lookbackMs: config.lookbackMs,
     reconcileWindowMs: config.reconcileWindowMs,
@@ -1496,6 +1503,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     set statisticsSidebarVisible(value: boolean) { statisticsSidebarVisible = value; },
     get manualDecisionScenarios() { return manualDecisionScenarios; },
     set manualDecisionScenarios(value: string[]) { manualDecisionScenarios = value; },
+    get manualDecisionDefaultDuration() { return manualDecisionDefaultDuration; },
+    set manualDecisionDefaultDuration(value: string) { manualDecisionDefaultDuration = value; },
     get cacheRefreshCompletedAt() { return cacheRefreshCompletedAt; },
     set cacheRefreshCompletedAt(value: string | null) { cacheRefreshCompletedAt = value; },
     cache,
@@ -1651,6 +1660,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     runNotificationEvaluation,
     saveLanguagePreference,
     saveManualDecisionScenarios,
+    saveManualDecisionDefaultDuration,
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,
     saveStatisticsSidebarVisible,

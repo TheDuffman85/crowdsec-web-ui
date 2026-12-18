@@ -63,7 +63,7 @@ import {
 } from "../lib/quickFilters";
 import { getQuickFilterCompatibility } from "../lib/quickFilterCompatibility";
 import { formatAlertSessionDuration, loadStoredAlertGrouping, saveStoredAlertGrouping } from "../lib/alertGrouping";
-import { TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
+import { DEFAULT_MANUAL_DECISION_DURATION, TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
 import { resolveMachineName } from "../../../shared/machine";
 import { collectDistinctOrigins, getOriginDisplayValue, getOriginTitle } from "../../../shared/origin";
 import { isUnspecifiedSourceAddress } from "../../../shared/source";
@@ -364,6 +364,7 @@ export function Alerts() {
     const [multipleInstances, setMultipleInstances] = useState(false);
     const [instanceNames, setInstanceNames] = useState<Record<string, string>>({});
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
+    const [defaultDecisionDuration, setDefaultDecisionDuration] = useState(DEFAULT_MANUAL_DECISION_DURATION);
     const [tableColumnPreferences, setTableColumnPreferences] = useState<TableColumnPreferences>(() => loadStoredTableColumnPreferences());
     const { phone, compact, setCompact } = useCompactTable('alerts');
     const [showColumnsModal, setShowColumnsModal] = useState(false);
@@ -481,6 +482,7 @@ export function Alerts() {
         multipleInstances: boolean;
         instanceNames: Record<string, string>;
         instances: InstanceSummary[];
+        defaultDecisionDuration: string;
     } | null>(null);
     const hasLoadedAlertsRef = useRef(false);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -876,6 +878,7 @@ export function Alerts() {
                 (configData.instances || []).map((instance) => [instance.id, instance.name]),
             ),
             instances: configData.instances || [],
+            defaultDecisionDuration: configData.manual_decision_default_duration || DEFAULT_MANUAL_DECISION_DURATION,
         };
 
         configRef.current = nextConfig;
@@ -885,6 +888,7 @@ export function Alerts() {
         setMultipleInstances(nextConfig.multipleInstances);
         setInstanceNames(nextConfig.instanceNames);
         setInstances(nextConfig.instances);
+        setDefaultDecisionDuration(nextConfig.defaultDecisionDuration);
 
         return nextConfig;
     }, []);
@@ -3143,9 +3147,10 @@ export function Alerts() {
                 <AddDecisionModal
                     initialDecision={{
                         ip: getAlertDecisionIp(pendingDecisionAlert) || '',
-                        duration: '4h',
+                        duration: defaultDecisionDuration,
                         reason: pendingDecisionAlert.scenario?.trim() || 'manual',
                     }}
+                    defaultDuration={defaultDecisionDuration}
                     instances={instances}
                     multipleInstances={multipleInstances}
                     currentInstanceId={pendingDecisionAlert.instance_id}
