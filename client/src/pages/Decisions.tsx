@@ -29,7 +29,7 @@ import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/Resiza
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import { getDecisionExpirationState } from "../lib/decisionExpiration";
-import { TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
+import { DEFAULT_MANUAL_DECISION_DURATION, TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
 import {
     loadStoredTableColumnOrders,
     loadStoredTableColumnPreferences,
@@ -210,6 +210,7 @@ export function Decisions() {
     const [multipleInstances, setMultipleInstances] = useState(false);
     const [instanceNames, setInstanceNames] = useState<Record<string, string>>({});
     const [instances, setInstances] = useState<InstanceSummary[]>([]);
+    const [defaultDecisionDuration, setDefaultDecisionDuration] = useState(DEFAULT_MANUAL_DECISION_DURATION);
     const [tableColumnPreferences, setTableColumnPreferences] = useState<TableColumnPreferences>(() => loadStoredTableColumnPreferences());
     const { phone, compact, setCompact } = useCompactTable('decisions');
     const [showColumnsModal, setShowColumnsModal] = useState(false);
@@ -271,6 +272,7 @@ export function Decisions() {
         multipleInstances: boolean;
         instanceNames: Record<string, string>;
         instances: InstanceSummary[];
+        defaultDecisionDuration: string;
     } | null>(null);
     const hasLoadedDecisionsRef = useRef(false);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -844,6 +846,7 @@ export function Decisions() {
                 (configData.instances || []).map((instance) => [instance.id, instance.name]),
             ),
             instances: configData.instances || [],
+            defaultDecisionDuration: configData.manual_decision_default_duration || DEFAULT_MANUAL_DECISION_DURATION,
         };
 
         configRef.current = nextConfig;
@@ -854,6 +857,7 @@ export function Decisions() {
         setMultipleInstances(nextConfig.multipleInstances);
         setInstanceNames(nextConfig.instanceNames);
         setInstances(nextConfig.instances);
+        setDefaultDecisionDuration(nextConfig.defaultDecisionDuration);
 
         return nextConfig;
     }, []);
@@ -1863,7 +1867,8 @@ export function Decisions() {
 
             {showAddModal && (
                 <AddDecisionModal
-                    initialDecision={{ ip: "", duration: "4h", reason: "manual" }}
+                    initialDecision={{ ip: "", duration: defaultDecisionDuration, reason: "manual" }}
+                    defaultDuration={defaultDecisionDuration}
                     instances={instances}
                     multipleInstances={multipleInstances}
                     currentInstanceId={searchParams.get('instance') && searchParams.get('instance') !== 'all'

@@ -308,10 +308,10 @@ function parseSync(value: unknown, label: string): InstanceSyncOverrides {
   };
 }
 
-export function parseManualDecisionScenarios(value: unknown, label: string): string[] | undefined {
+export function parseManualDecisionScenarios(value: unknown, label: string, allowedKeys: readonly string[] = ['scenarios']): string[] | undefined {
   if (value === undefined) return undefined;
   const input = record(value, label);
-  knownKeys(input, ['scenarios'], label);
+  knownKeys(input, allowedKeys, label);
   if (input.scenarios === undefined) return undefined;
   const entries = Array.isArray(input.scenarios) ? Array.from(input.scenarios) : null;
   if (!entries || entries.some((entry) => typeof entry !== 'string' || !entry.trim())) {

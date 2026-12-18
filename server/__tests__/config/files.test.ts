@@ -616,6 +616,48 @@ crowdsec:
       .toThrow(/unknown instances\[0\]\.manualDecisions setting.*scenario/i);
   });
 
+  test('loads the manual decision default duration from YAML and CONFIG_ overrides', () => {
+    const instance = `
+instances:
+  - id: default
+    name: CrowdSec
+    lapi:
+      url: http://crowdsec:8080
+      auth: { type: none }`;
+    const configFor = (defaultDuration: string) => createTempConfig(`
+crowdsec:
+  manualDecisions:
+    scenarios: [custom/abuse-report]
+    defaultDuration: ${defaultDuration}${instance}
+`);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const config = createRuntimeConfig({ CONFIG_FILE: configFor('" 24h "') });
+      expect(config.manualDecisionDefaultDuration).toBe('24h');
+      expect(config.manualDecisionScenarios).toEqual(['custom/abuse-report']);
+      expect(createRuntimeConfig({ CONFIG_FILE: createTempConfig(instance) }).manualDecisionDefaultDuration).toBeUndefined();
+      expect(createRuntimeConfig({
+        CONFIG_FILE: configFor('24h'),
+        CONFIG_CROWDSEC_MANUAL_DECISIONS_DEFAULT_DURATION: '7d',
+      }).manualDecisionDefaultDuration).toBe('7d');
+    } finally {
+      log.mockRestore();
+    }
+
+    for (const invalid of ['0h', '4', '4 hours', '1w', '[4h]']) {
+      expect(() => createRuntimeConfig({ CONFIG_FILE: configFor(invalid) }))
+        .toThrow(/crowdsec\.manualDecisions\.defaultDuration must be a positive whole number followed by s, m, h or d/i);
+    }
+
+    // Instances only override the scenario list.
+    const instanceDuration = createTempConfig(`${instance}
+    manualDecisions:
+      defaultDuration: 24h
+`);
+    expect(() => createRuntimeConfig({ CONFIG_FILE: instanceDuration }))
+      .toThrow(/unknown instances\[0\]\.manualDecisions setting.*defaultDuration/i);
+  });
+
   test('loads auth.passwordLogin.enabled from YAML and CONFIG_ overrides', () => {
     const instance = `
 instances:

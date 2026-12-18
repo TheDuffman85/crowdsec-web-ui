@@ -13,8 +13,8 @@ import { Badge } from "../components/ui/Badge";
 import { TabPanel, Tabs, type TabItem } from "../components/ui/Tabs";
 import { useRefresh } from "../contexts/useRefresh";
 import { useOptionalToast } from "../contexts/useToast";
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateThemePreference, updateManualDecisionScenarios, updateManualRefreshSetting, updateMetricsSidebarPreference } from "../lib/api";
-import { DEFAULT_MANUAL_DECISION_SCENARIO, isValidDecisionScenario, type ManagedSettingSource } from "../../../shared/contracts";
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateThemePreference, updateManualDecisionDefaultDuration, updateManualDecisionScenarios, updateManualRefreshSetting, updateMetricsSidebarPreference } from "../lib/api";
+import { DEFAULT_MANUAL_DECISION_DURATION, DEFAULT_MANUAL_DECISION_SCENARIO, isValidDecisionScenario, isValidDefaultDecisionDuration, type ManagedSettingSource } from "../../../shared/contracts";
 import { apiUrl, withBasePath } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
 import { ThemeContext, type ThemeMode } from "../lib/theme";
@@ -173,6 +173,7 @@ export function Settings() {
     const [isSavingPreferences, setIsSavingPreferences] = useState(false);
     const [customScenarios, setCustomScenarios] = useState<string[]>([]);
     const [scenarioDraft, setScenarioDraft] = useState('');
+    const [defaultDecisionDuration, setDefaultDecisionDuration] = useState(DEFAULT_MANUAL_DECISION_DURATION);
     const [appNameDraft, setAppNameDraft] = useState<string | null>(null);
     const [themeDraft, setThemeDraft] = useState<BrandingTheme | null>(null);
     const [isSavingBranding, setIsSavingBranding] = useState(false);
@@ -228,6 +229,7 @@ export function Settings() {
                     setAllowlistsSidebarVisible(nextConfig.allowlists_sidebar_visible !== false);
                     setStatisticsSidebarVisible(nextConfig.statistics_sidebar_visible !== false);
                     setCustomScenarios(nextConfig.manual_decision_scenario_settings?.custom ?? []);
+                    setDefaultDecisionDuration(nextConfig.manual_decision_default_duration ?? DEFAULT_MANUAL_DECISION_DURATION);
                 }
             })
             .catch((error) => {
@@ -338,6 +340,7 @@ export function Settings() {
     const allowlistsSidebarSource = config?.managed_settings?.allowlists_sidebar_visible;
     const metricsSidebarSource = config?.managed_settings?.metrics_sidebar_visible;
     const statisticsSidebarSource = config?.managed_settings?.statistics_sidebar_visible;
+    const defaultDecisionDurationSource = config?.managed_settings?.manual_decision_default_duration;
     const isOidcManaged = (setting: OidcSetting) => Boolean(authSettings?.managedSettings?.[setting]);
     const refreshOptions: { value: number; label: string }[] = REFRESH_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }));
     if (!refreshOptions.some((option) => option.value === refreshInterval)) {
@@ -353,6 +356,13 @@ export function Settings() {
     const savedCustomScenarios = config?.manual_decision_scenario_settings?.custom ?? [];
     const hasScenarioChange = customScenarios.length !== savedCustomScenarios.length
         || customScenarios.some((scenario, index) => scenario !== savedCustomScenarios[index]);
+    const savedDefaultDecisionDuration = config?.manual_decision_default_duration ?? DEFAULT_MANUAL_DECISION_DURATION;
+    const normalizedDefaultDecisionDuration = defaultDecisionDuration.trim().toLowerCase();
+    const defaultDecisionDurationValid = isValidDefaultDecisionDuration(normalizedDefaultDecisionDuration);
+    const hasDefaultDecisionDurationChange = !defaultDecisionDurationSource
+        && normalizedDefaultDecisionDuration !== savedDefaultDecisionDuration;
+    // An invalid duration blocks saving here, so it never shows up only as an error after Save.
+    const defaultDecisionDurationBlocksSave = hasDefaultDecisionDurationChange && !defaultDecisionDurationValid;
 
     const inputClass = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100 dark:disabled:bg-gray-800 dark:disabled:text-gray-500";
     const labelClass = "block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400";
@@ -420,6 +430,14 @@ export function Settings() {
                     manual_refresh_enabled: payload.manual_refresh_enabled,
                 } : current);
                 window.dispatchEvent(new Event(MANUAL_REFRESH_SETTING_EVENT));
+            }
+            if (canManageSettings && hasDefaultDecisionDurationChange && defaultDecisionDurationValid) {
+                const payload = await updateManualDecisionDefaultDuration({ duration: normalizedDefaultDecisionDuration });
+                setConfig((current) => current ? {
+                    ...current,
+                    manual_decision_default_duration: payload.manual_decision_default_duration,
+                } : current);
+                setDefaultDecisionDuration(payload.manual_decision_default_duration);
             }
             if (canManageSettings && hasScenarioChange) {
                 const payload = await updateManualDecisionScenarios({ scenarios: customScenarios });
@@ -1266,6 +1284,36 @@ export function Settings() {
                             <div className="mt-6 border-t border-gray-200 pt-6 dark:border-gray-700">
                                 <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t("pages.settings.manualDecisions")}</h3>
                                 <p className="mt-1 mb-4 text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.manualDecisionsDescription")}</p>
+                                <div className="mb-6 max-w-xs space-y-2">
+                                    <div className="flex items-center gap-1.5">
+                                        <label htmlFor="settings-manual-decision-default-duration" className={labelClass}>
+                                            {t("pages.settings.manualDecisionDefaultDuration")}
+                                        </label>
+                                        {renderManagedLock(defaultDecisionDurationSource)}
+                                    </div>
+                                    <input
+                                        id="settings-manual-decision-default-duration"
+                                        type="text"
+                                        inputMode="text"
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        value={defaultDecisionDuration}
+                                        onChange={(event) => setDefaultDecisionDuration(event.target.value)}
+                                        disabled={!canManageSettings || isSaving || Boolean(defaultDecisionDurationSource)}
+                                        placeholder={DEFAULT_MANUAL_DECISION_DURATION}
+                                        aria-invalid={defaultDecisionDurationBlocksSave}
+                                        aria-describedby="settings-manual-decision-default-duration-help"
+                                        className={`${inputClass}${defaultDecisionDurationBlocksSave ? " border-red-500 focus:ring-red-500 dark:border-red-500" : ""}`}
+                                    />
+                                    <p
+                                        id="settings-manual-decision-default-duration-help"
+                                        className={`text-xs ${defaultDecisionDurationBlocksSave ? "text-red-600 dark:text-red-400" : "text-gray-500 dark:text-gray-400"}`}
+                                    >
+                                        {t(defaultDecisionDurationBlocksSave
+                                            ? "pages.settings.manualDecisionDefaultDurationInvalid"
+                                            : "pages.settings.manualDecisionDefaultDurationHelp")}
+                                    </p>
+                                </div>
                                 <GroupListEditor
                                     id="settings-manual-decision-scenarios"
                                     label={t("pages.settings.manualDecisionScenarios")}
@@ -1313,7 +1361,7 @@ export function Settings() {
                                 <button
                                     type="button"
                                     onClick={() => void handleSave()}
-                                    disabled={isSaving}
+                                    disabled={isSaving || defaultDecisionDurationBlocksSave}
                                     className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
                                 >
                                     <Save className="h-4 w-4" />

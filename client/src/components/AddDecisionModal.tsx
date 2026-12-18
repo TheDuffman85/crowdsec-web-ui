@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AlertCircle, ShieldCheck } from 'lucide-react';
-import { DEFAULT_MANUAL_DECISION_SCENARIO } from '../../../shared/contracts';
+import { DEFAULT_MANUAL_DECISION_DURATION, DEFAULT_MANUAL_DECISION_SCENARIO } from '../../../shared/contracts';
 import { addDecision, addDecisions, checkAllowlist } from '../lib/api';
+import { decisionDurationPresets, sameDecisionDuration } from '../lib/decisionDuration';
 import { useI18n } from '../lib/i18n';
 import type {
     AddDecisionRequest,
@@ -29,6 +30,8 @@ type SkippedBatch = BulkTarget & { entries: BulkAddDecisionResponse['allowlisted
 interface AddDecisionModalProps {
     /** In bulk mode (`values` set), `ip` is ignored. */
     initialDecision: AddDecisionRequest;
+    /** The configured default duration, named in the hint and always offered as a preset. */
+    defaultDuration?: string;
     /** Adds the same decision for each of these values instead of the single `ip`. */
     values?: string[];
     instances: InstanceSummary[];
@@ -75,6 +78,7 @@ interface ErrorInfo {
 
 export function AddDecisionModal({
     initialDecision,
+    defaultDuration = DEFAULT_MANUAL_DECISION_DURATION,
     values,
     instances,
     multipleInstances,
@@ -350,11 +354,26 @@ export function AddDecisionModal({
                         type="text"
                         disabled={inProgress}
                         className="block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-primary-500 focus:border-primary-500 sm:text-sm"
-                        placeholder="4h"
+                        placeholder={defaultDuration}
                         value={decision.duration}
+                        aria-describedby="add-decision-duration-hint"
                         onChange={(event) => updateDecision({ duration: event.target.value })}
                     />
-                    <p className="text-xs text-gray-500 mt-1">{t('pages.decisions.durationHint')}</p>
+                    <div role="group" aria-label={t('pages.decisions.durationPresets')} className="mt-2 flex flex-wrap gap-1.5">
+                        {decisionDurationPresets(defaultDuration).map((preset) => (
+                            <button
+                                key={preset}
+                                type="button"
+                                disabled={inProgress}
+                                aria-pressed={sameDecisionDuration(decision.duration, preset)}
+                                onClick={() => updateDecision({ duration: preset })}
+                                className="rounded-md border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 aria-pressed:border-primary-500 aria-pressed:bg-primary-50 aria-pressed:text-primary-700 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700 dark:aria-pressed:border-primary-400 dark:aria-pressed:bg-primary-900/40 dark:aria-pressed:text-primary-300"
+                            >
+                                {preset}
+                            </button>
+                        ))}
+                    </div>
+                    <p id="add-decision-duration-hint" className="text-xs text-gray-500 mt-1">{t('pages.decisions.durationDefaultHint', { duration: defaultDuration })}</p>
                 </div>
                 {scenarioOptions.length > 1 && (
                     <div>

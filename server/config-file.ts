@@ -4,6 +4,7 @@ import { isMap, isSeq, parse as parseYaml, parseDocument as parseYamlDocument, s
 import type { RuntimeConfig } from './config';
 import { validateStatisticsSettings, type StatisticsSettings } from '../shared/statistics';
 import { parseDurationMs } from '../shared/duration';
+import { DEFAULT_MANUAL_DECISION_DURATION, isValidDefaultDecisionDuration } from '../shared/contracts';
 import { ConfigurationEnvironmentError } from './config-error';
 import { parseInstancesConfig, parseManualDecisionScenarios, type CrowdsecInstanceConfig } from './instances-config';
 
@@ -20,6 +21,8 @@ export interface ParsedConfigFile {
   sqliteJournalSizeLimitBytes: number;
   updateCheckEnabled?: boolean;
   manualDecisionScenarios: string[];
+  /** Set only when the config file or a CONFIG_ variable sets it, which locks it in Settings. */
+  manualDecisionDefaultDuration?: string;
 }
 
 export const DEFAULT_SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -309,7 +312,8 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     setArray(env, legacyFilters, 'origins', 'CROWDSEC_ALERT_ORIGINS', 'crowdsec.alertFilters.legacy');
     setArray(env, legacyFilters, 'extraScenarios', 'CROWDSEC_ALERT_EXTRA_SCENARIOS', 'crowdsec.alertFilters.legacy');
   }
-  const manualDecisionScenarios = parseManualDecisionScenarios(crowdsec.manualDecisions, 'crowdsec.manualDecisions') ?? [];
+  const manualDecisionScenarios = parseManualDecisionScenarios(crowdsec.manualDecisions, 'crowdsec.manualDecisions', ['scenarios', 'defaultDuration']) ?? [];
+  const manualDecisionDefaultDuration = parseManualDecisionDefaultDuration(crowdsec.manualDecisions);
 
   const sync = crowdsec.sync === undefined ? {} : record(crowdsec.sync, 'crowdsec.sync');
   const syncKeys = {
@@ -353,7 +357,19 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     sqliteJournalSizeLimitBytes,
     updateCheckEnabled,
     manualDecisionScenarios,
+    ...(manualDecisionDefaultDuration ? { manualDecisionDefaultDuration } : {}),
   };
+}
+
+function parseManualDecisionDefaultDuration(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const defaultDuration = record(value, 'crowdsec.manualDecisions').defaultDuration;
+  if (defaultDuration === undefined) return undefined;
+  const duration = typeof defaultDuration === 'string' ? defaultDuration.trim() : '';
+  if (!isValidDefaultDecisionDuration(duration)) {
+    throw new Error('Configuration error: crowdsec.manualDecisions.defaultDuration must be a positive whole number followed by s, m, h or d, such as 4h.');
+  }
+  return duration;
 }
 
 export function readApplicationConfig(file: string): unknown {
@@ -409,7 +425,7 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['crowdsec', ['simulationsEnabled', 'alertFilters', 'manualDecisions', 'sync']],
   ['crowdsec.alertFilters', ['includeOrigins', 'excludeOrigins', 'includeCapi', 'includeOriginEmpty', 'excludeOriginEmpty', 'legacy']],
   ['crowdsec.alertFilters.legacy', ['origins', 'extraScenarios']],
-  ['crowdsec.manualDecisions', ['scenarios']],
+  ['crowdsec.manualDecisions', ['scenarios', 'defaultDuration']],
   ['crowdsec.sync', [
     'lookback', 'refreshInterval', 'manualRefreshEnabled', 'idleRefreshInterval', 'idleThreshold',
     'requestTimeout', 'bouncerPropagationDelay', 'deletionQueueMaxAge', 'metricsRequestTimeout', 'heartbeatInterval',
@@ -761,6 +777,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_CROWDSEC_ALERT_FILTERS_LEGACY_ORIGINS', ['crowdsec', 'alertFilters', 'legacy', 'origins']],
   ['CONFIG_CROWDSEC_ALERT_FILTERS_LEGACY_EXTRA_SCENARIOS', ['crowdsec', 'alertFilters', 'legacy', 'extraScenarios']],
   ['CONFIG_CROWDSEC_MANUAL_DECISIONS_SCENARIOS', ['crowdsec', 'manualDecisions', 'scenarios']],
+  ['CONFIG_CROWDSEC_MANUAL_DECISIONS_DEFAULT_DURATION', ['crowdsec', 'manualDecisions', 'defaultDuration']],
   ['CONFIG_CROWDSEC_SYNC_LOOKBACK', ['crowdsec', 'sync', 'lookback']],
   ['CONFIG_CROWDSEC_SYNC_REFRESH_INTERVAL', ['crowdsec', 'sync', 'refreshInterval']],
   ['CONFIG_CROWDSEC_SYNC_MANUAL_REFRESH_ENABLED', ['crowdsec', 'sync', 'manualRefreshEnabled']],
@@ -1512,6 +1529,8 @@ function initialConfigReference(document: UnknownRecord): UnknownRecord {
     },
     crowdsec: {
       ...crowdsec,
+      // Commented out unless set, so Settings can change it.
+      manualDecisions: { defaultDuration: DEFAULT_MANUAL_DECISION_DURATION, ...manualDecisions },
       alertFilters: {
         includeOrigins: [],
         excludeOrigins: [],

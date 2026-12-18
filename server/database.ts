@@ -63,6 +63,7 @@ const STATE_SETTING_KEYS = new Set([
   'allowlists_sidebar_visible',
   'statistics_sidebar_visible',
   'manual_decision_scenarios',
+  'manual_decision_default_duration',
   'refresh_interval_ms',
   'manual_refresh_enabled',
 ]);

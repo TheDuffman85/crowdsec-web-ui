@@ -150,11 +150,14 @@ Omitting `crowdsec.alertFilters` uses the standard non-CAPI feed. Setting any ex
 
 The Add Decision form always offers `manual/web-ui` and selects it by default. With no other scenarios available, the scenario field is hidden and `manual/web-ui` is used; additional scenarios turn it into a dropdown. Admins can also add and remove scenarios under **Settings → General → Manual decisions**; those are stored in the database, offered for every instance on top of the configured list, and take effect without a restart. Scenarios from `config.yaml` or `CONFIG_` variables are shown there as read-only. When **All instances** targets instances with different lists, only `manual/web-ui` is used and the field is hidden. These lists only shape the form: `POST /api/decisions` accepts any `author/name` scenario. If `crowdsec.alertFilters.legacy.extraScenarios` is used to show manual decisions, add the configured scenarios there too.
 
+The form starts with a duration of `4h`. Admins can change that default under **Settings → General → Manual decisions**; it applies to the Decisions, Alerts, and Statistics pages without a restart, and to `POST /api/decisions` requests that send no duration. Setting `crowdsec.manualDecisions.defaultDuration` locks it in Settings. Statistics suggests longer bans for IPs that returned after a remediation (`7d`) and for network ranges (`24h`); a longer default replaces those too. The form also offers one-click durations (1h, 4h, 24h, 7d, 30d, and the default), and any other value can still be typed in.
+
 CrowdSec LAPI does not check allowlists for decisions sent with an alert, which is how the Web UI adds them. Like `cscli decisions add`, the Web UI therefore checks the target instances' allowlists first and refuses an allowlisted IP or range until **Bypass allowlist** is confirmed. Instances whose LAPI predates allowlists (CrowdSec 1.6.5) or cannot be checked do not block the decision.
 
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
 | `crowdsec.manualDecisions.scenarios` | `[]` | Additional `author/name` scenarios offered by the Add Decision form. | `CONFIG_CROWDSEC_MANUAL_DECISIONS_SCENARIOS` or `CONFIG_CROWDSEC_MANUAL_DECISIONS_SCENARIOS_<INDEX>` |
+| `crowdsec.manualDecisions.defaultDuration` | Unset (`4h`, changeable in Settings) | Duration the Add Decision form starts with: a whole number above 0 followed by `s`, `m`, `h`, or `d`, such as `24h` or `7d`. Setting it locks the value in Settings. | `CONFIG_CROWDSEC_MANUAL_DECISIONS_DEFAULT_DURATION` |
 
 ### Global synchronization
 

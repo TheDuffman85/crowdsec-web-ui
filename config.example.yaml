@@ -110,9 +110,12 @@
 #     includeOriginEmpty: false
 #     excludeOriginEmpty: false
 #   Scenarios offered by the Add Decision form in addition to manual/web-ui,
-#   which is always available and selected by default.
+#   which is always available and selected by default. defaultDuration sets
+#   the duration the form starts with (4h unless changed in Settings); setting
+#   it here locks it in Settings.
 #   manualDecisions:
 #     scenarios: [custom/abuse-report]
+#     defaultDuration: 24h
 #   sync:
 #     lookback: 168h
 #     refreshInterval: 1m

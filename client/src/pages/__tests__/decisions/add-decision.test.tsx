@@ -115,6 +115,38 @@ describe('shared Add Decision modal on Decisions page', () => {
     }));
   });
 
+  test('starts with the configured default duration and offers one-click presets', async () => {
+    const config = createDefaultConfigResponse();
+    vi.mocked(api.fetchConfig).mockResolvedValue({ ...config, manual_decision_default_duration: '12h' });
+    vi.mocked(api.addDecision).mockResolvedValue(undefined);
+    const dialog = await openAddDecision('/decisions');
+    const duration = within(dialog).getByRole('textbox', { name: 'Duration' });
+    expect(duration).toHaveValue('12h');
+    expect(duration).toHaveAttribute('placeholder', '12h');
+    expect(within(dialog).getByText(/^Default: 12h\./)).toBeInTheDocument();
+
+    const presets = within(within(dialog).getByRole('group', { name: 'Duration presets' })).getAllByRole('button');
+    expect(presets.map((preset) => preset.textContent)).toEqual(['1h', '4h', '12h', '24h', '7d', '30d']);
+    expect(within(dialog).getByRole('button', { name: '12h' })).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '7d' }));
+    expect(duration).toHaveValue('7d');
+    expect(within(dialog).getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByRole('button', { name: '12h' })).toHaveAttribute('aria-pressed', 'false');
+
+    // A typed value lasting as long as a preset selects that preset.
+    await userEvent.clear(duration);
+    await userEvent.type(duration, '1d');
+    expect(within(dialog).getByRole('button', { name: '24h' })).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '30d' }));
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'IP / Range' }), '203.0.113.15');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add Decision' }));
+    await waitFor(() => expect(api.addDecision).toHaveBeenCalledWith({
+      ip: '203.0.113.15', duration: '30d', type: 'ban', reason: 'manual', scenario: 'manual/web-ui',
+    }));
+  });
+
   test('offers the configured scenarios with the manual scenario selected first', async () => {
     configureInstances(['main'], { main: ['manual/web-ui', 'custom/abuse-report'] });
     vi.mocked(api.addDecision).mockResolvedValue(undefined);
