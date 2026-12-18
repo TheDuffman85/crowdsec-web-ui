@@ -63,7 +63,7 @@ import {
 } from "../lib/quickFilters";
 import { getQuickFilterCompatibility } from "../lib/quickFilterCompatibility";
 import { formatAlertSessionDuration, loadStoredAlertGrouping, saveStoredAlertGrouping } from "../lib/alertGrouping";
-import { alertKey, buildAlertNavigationSlots, findAlertNeighbors } from "../lib/alertNavigation";
+import { alertKey, buildAlertNavigationSlots, findAlertNeighbors, type AlertNavigationSlot } from "../lib/alertNavigation";
 import { DEFAULT_MANUAL_DECISION_DURATION, TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
 import { resolveMachineName } from "../../../shared/machine";
 import { collectDistinctOrigins, getOriginDisplayValue, getOriginTitle } from "../../../shared/origin";
@@ -459,7 +459,9 @@ export function Alerts() {
     const expandedAlertSessionLoadSequenceRef = useRef(0);
     const refreshExpandedAlertSessionsRef = useRef<(sessions: AlertSession[]) => Promise<void>>(async () => {});
     const currentPageRef = useRef(1);
-    const inFlightLoadKeysRef = useRef(new Map<string, number>());
+    // A caller that asks for a load already running waits for that load instead of returning at once.
+    const inFlightLoadKeysRef = useRef(new Map<string, { requestId: number; promise: Promise<void> }>());
+    const totalPagesRef = useRef(1);
     const loadRequestSequenceRef = useRef(0);
     const lastCompletedLoadRef = useRef<{ key: string; completedAt: number } | null>(null);
     const modalDecisionsLoadRef = useRef<{ alertId: string | null; page: number | null }>({ alertId: null, page: null });
@@ -969,17 +971,18 @@ export function Alerts() {
             groupedView,
             refreshConfig,
         });
+        const inFlightLoad = inFlightLoadKeysRef.current.get(loadKey);
+        if (inFlightLoad) return inFlightLoad.promise;
         const lastCompletedLoad = lastCompletedLoadRef.current;
-        if (
-            inFlightLoadKeysRef.current.has(loadKey) ||
-            (!forceRefresh && lastCompletedLoad?.key === loadKey && Date.now() - lastCompletedLoad.completedAt < 250)
-        ) {
+        if (!forceRefresh && lastCompletedLoad?.key === loadKey && Date.now() - lastCompletedLoad.completedAt < 250) {
             return;
         }
 
         const requestId = ++loadRequestSequenceRef.current;
         const isCurrentRequest = () => requestId === loadRequestSequenceRef.current;
-        inFlightLoadKeysRef.current.set(loadKey, requestId);
+        let settleLoad = () => {};
+        const promise = new Promise<void>((resolve) => { settleLoad = resolve; });
+        inFlightLoadKeysRef.current.set(loadKey, { requestId, promise });
         if (!append) setLoadingMore(false);
         let completedSuccessfully = false;
         const shouldBlockWithInitialLoading = !append && !isBackground && !hasLoadedAlertsRef.current;
@@ -1033,7 +1036,8 @@ export function Alerts() {
                 }
                 currentPageRef.current = nextPage;
                 setCurrentPage(nextPage);
-                setTotalPages(hasMore ? nextPage + 1 : nextPage);
+                totalPagesRef.current = hasMore ? nextPage + 1 : nextPage;
+                setTotalPages(totalPagesRef.current);
                 setTotalAlerts(totalAlertCount);
                 setTotalUnfilteredAlerts(unfilteredAlertCount);
             } else {
@@ -1055,13 +1059,16 @@ export function Alerts() {
                         ...alertsRef.current.filter((alert) => !refreshedAlertKeys.has(alertKey(alert))),
                     ].slice(0, visibleAlertCount);
                 } else if (append) {
-                    alertsData = [...alertsRef.current, ...alertsData];
+                    // Alerts that arrive between page loads shift the next page onto rows already loaded.
+                    const loadedAlertKeys = new Set(alertsRef.current.map(alertKey));
+                    alertsData = [...alertsRef.current, ...alertsData.filter((alert) => !loadedAlertKeys.has(alertKey(alert)))];
                 }
 
                 alertsRef.current = alertsData;
                 setAlerts(alertsData);
                 currentPageRef.current = append ? alertsResult.pagination.page : nextPage;
                 setCurrentPage(currentPageRef.current);
+                totalPagesRef.current = totalPagesAtDefaultSize;
                 setTotalPages(totalPagesAtDefaultSize);
                 setTotalAlerts(alertsResult.pagination.total);
                 setTotalUnfilteredAlerts(alertsResult.pagination.unfiltered_total);
@@ -1079,7 +1086,8 @@ export function Alerts() {
         } catch (err) {
             console.error(err);
         } finally {
-            if (inFlightLoadKeysRef.current.get(loadKey) === requestId) inFlightLoadKeysRef.current.delete(loadKey);
+            if (inFlightLoadKeysRef.current.get(loadKey)?.requestId === requestId) inFlightLoadKeysRef.current.delete(loadKey);
+            settleLoad();
             if (isCurrentRequest()) {
                 if (completedSuccessfully) {
                     lastCompletedLoadRef.current = { key: loadKey, completedAt: Date.now() };
@@ -1115,6 +1123,7 @@ export function Alerts() {
         setSelectableAlertIds([]);
         setSelectedAlertIds([]);
         setCurrentPage(1);
+        totalPagesRef.current = 1;
         setTotalPages(1);
         setInitialLoading(true);
         expandedAlertSessionLoadsRef.current.clear();
@@ -1876,29 +1885,37 @@ export function Alerts() {
             return;
         }
 
-        setAlertNavigationLoading(true);
-        try {
-            if (next.sessionKey === null) {
-                await loadAlerts({ isBackground: true, page: currentPage + 1, append: true });
-            } else {
-                const session = alertSessionsRef.current.find((candidate) => candidate.key === next.sessionKey);
-                if (session) await loadExpandedAlertSession(session, 'more');
-            }
-        } finally {
-            setAlertNavigationLoading(false);
-        }
-
-        const stillSelected = selectedAlertIdRef.current !== null
+        const isStillSelected = () => selectedAlertIdRef.current !== null
             && alertKey({ id: selectedAlertIdRef.current, instance_id: selectedAlertInstanceIdRef.current }) === selectedAlertKey;
-        if (!stillSelected) return;
-        const loadedNext = findAlertNeighbors(buildAlertNavigationSlots({
+        // Reads the refs, not render state, so that a page loaded during this call is already seen.
+        const currentNext = () => findAlertNeighbors(buildAlertNavigationSlots({
             groupedView,
             alerts: alertsRef.current,
             sessions: alertSessionsRef.current,
             expandedSessions: expandedAlertSessionsRef.current,
-            hasMoreAlerts: false,
-        }), selectedAlertKey)?.next;
-        if (loadedNext?.type === 'alert') moveToAlert(loadedNext.alert);
+            hasMoreAlerts: currentPageRef.current < totalPagesRef.current,
+        }), selectedAlertKey)?.next ?? null;
+
+        setAlertNavigationLoading(true);
+        try {
+            // A refresh that starts during the load drops its page, so the load is tried once more.
+            let pending: AlertNavigationSlot | null = next;
+            for (let attempt = 0; attempt < 2 && pending?.type === 'more'; attempt += 1) {
+                if (pending.sessionKey === null) {
+                    await loadAlerts({ isBackground: true, page: currentPageRef.current + 1, append: true });
+                } else {
+                    const sessionKey = pending.sessionKey;
+                    const session = alertSessionsRef.current.find((candidate) => candidate.key === sessionKey);
+                    if (!session) return;
+                    await loadExpandedAlertSession(session, 'more');
+                }
+                if (!isStillSelected()) return;
+                pending = currentNext();
+            }
+            if (pending?.type === 'alert') moveToAlert(pending.alert);
+        } finally {
+            setAlertNavigationLoading(false);
+        }
     };
 
     const previousAlert = selectedAlertNeighbors?.previous;

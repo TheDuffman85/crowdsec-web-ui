@@ -1,4 +1,4 @@
-import { createDeferred, setRefreshSignalMock, toPaginatedAlerts } from './harness';
+import { createDeferred, installControlledIntersectionObserver, setRefreshSignalMock, toPaginatedAlerts } from './harness';
 import { describe, expect, test, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -165,6 +165,51 @@ describe('Alerts page details navigation', () => {
 
     await details(51);
     expect(vi.mocked(api.fetchAlertsPaginated).mock.lastCall?.slice(0, 2)).toEqual([2, 50]);
+  });
+
+  test('moves past an alert that the next page repeats', async () => {
+    // A new alert shifted the second page, so it starts with the last alert of the first.
+    const firstPage = Array.from({ length: 50 }, (_, index) => listAlert(index + 1));
+    vi.mocked(api.fetchAlertsPaginated).mockImplementation(async (page) => (page === 1
+      ? { ...toPaginatedAlerts([...firstPage, listAlert(51)], 1, 50) }
+      : { ...toPaginatedAlerts([...firstPage, listAlert(51)], 2, 50), data: [listAlert(50), listAlert(51)] }));
+    vi.mocked(api.fetchAlert).mockImplementation(async (id) => fullAlert(id));
+    renderAlerts();
+    await openRow('10.0.0.50');
+    await details(50);
+
+    await userEvent.keyboard('{ArrowRight}');
+
+    await details(51);
+    await userEvent.keyboard('{ArrowLeft}');
+    await details(50);
+    await userEvent.keyboard('{ArrowLeft}');
+    await details(49);
+  });
+
+  test('waits for a next page that scrolling already started loading', async () => {
+    const triggerIntersection = installControlledIntersectionObserver();
+    const alerts = Array.from({ length: 51 }, (_, index) => listAlert(index + 1));
+    const secondPage = createDeferred<ReturnType<typeof toPaginatedAlerts>>();
+    vi.mocked(api.fetchAlertsPaginated).mockImplementation(async (page, pageSize) => (page === 1
+      ? toPaginatedAlerts(alerts, page, pageSize)
+      : secondPage.promise));
+    vi.mocked(api.fetchAlert).mockImplementation(async (id) => fullAlert(id));
+    renderAlerts();
+    await screen.findByText('10.0.0.50');
+    act(() => triggerIntersection());
+    await waitFor(() => expect(vi.mocked(api.fetchAlertsPaginated).mock.lastCall?.[0]).toBe(2));
+    await openRow('10.0.0.50');
+    await details(50);
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(screen.getByRole('button', { name: 'Next alert' })).toHaveAttribute('aria-busy', 'true');
+    await act(async () => {
+      secondPage.resolve(toPaginatedAlerts(alerts, 2, 50));
+      await secondPage.promise;
+    });
+
+    await details(51);
   });
 
   test('walks an expanded session and continues with the next session', async () => {

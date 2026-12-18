@@ -70,6 +70,19 @@ describe('buildAlertNavigationSlots', () => {
     expect(ids(slots)).toEqual([3, 2, { type: 'more', sessionKey: 'a' }, 800]);
   });
 
+  test('lists an alert loaded twice only once', () => {
+    const slots = buildAlertNavigationSlots({
+      groupedView: false,
+      alerts: [alert(1), alert(2), alert(2), alert(3)],
+      sessions: [],
+      expandedSessions: new Map(),
+      hasMoreAlerts: false,
+    });
+
+    expect(ids(slots)).toEqual([1, 2, 3]);
+    expect(findAlertNeighbors(slots, alertKey(alert(2)))?.next).toEqual({ type: 'alert', alert: alert(3) });
+  });
+
   test('treats an expanded session without loaded alerts as collapsed', () => {
     const slots = buildAlertNavigationSlots({
       groupedView: true,

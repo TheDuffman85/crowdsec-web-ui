@@ -29,18 +29,26 @@ export function buildAlertNavigationSlots({
     hasMoreAlerts,
 }: AlertNavigationInput): AlertNavigationSlot[] {
     const slots: AlertNavigationSlot[] = [];
+    // An alert listed twice would resolve to its first copy, so next and previous could never pass it.
+    const seenKeys = new Set<string>();
+    const pushAlert = (alert: SlimAlert) => {
+        const key = alertKey(alert);
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        slots.push({ type: 'alert', alert });
+    };
     if (groupedView) {
         for (const session of sessions) {
             const expanded = expandedSessions.get(session.key);
             if (expanded && expanded.alerts.length > 0) {
-                slots.push(...expanded.alerts.map((alert) => ({ type: 'alert' as const, alert })));
+                expanded.alerts.forEach(pushAlert);
                 if (expanded.alerts.length < expanded.total) slots.push({ type: 'more', sessionKey: session.key });
             } else {
-                slots.push({ type: 'alert', alert: session.latest });
+                pushAlert(session.latest);
             }
         }
     } else {
-        slots.push(...alerts.map((alert) => ({ type: 'alert' as const, alert })));
+        alerts.forEach(pushAlert);
     }
     if (hasMoreAlerts) slots.push({ type: 'more', sessionKey: null });
     return slots;
