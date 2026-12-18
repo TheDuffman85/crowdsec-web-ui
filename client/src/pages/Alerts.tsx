@@ -465,6 +465,8 @@ export function Alerts() {
     const loadRequestSequenceRef = useRef(0);
     const lastCompletedLoadRef = useRef<{ key: string; completedAt: number } | null>(null);
     const modalDecisionsLoadRef = useRef<{ alertId: string | null; page: number | null }>({ alertId: null, page: null });
+    // Bumped whenever the alert whose decisions are shown changes, so a late response for the old alert is dropped.
+    const modalDecisionsGenerationRef = useRef(0);
     const modalDecisionsPageRef = useRef(1);
     const loadAlertsRef = useRef<(options?: {
         isBackground?: boolean;
@@ -1321,6 +1323,8 @@ export function Alerts() {
         : [];
 
     const selectedAlertId = selectedAlert ? String(selectedAlert.id) : null;
+    // Alerts of different instances can share an id, so decisions follow the instance as well.
+    const selectedAlertDecisionsKey = selectedAlert ? alertKey(selectedAlert) : null;
     const selectedAlertLinks = useMemo(
         () => (selectedAlert ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(selectedAlert)) : []),
         [externalLinks, selectedAlert],
@@ -1346,6 +1350,11 @@ export function Alerts() {
         }
 
         modalDecisionsLoadRef.current = { alertId, page };
+        const generation = modalDecisionsGenerationRef.current;
+        const requestedAlertKey = alertKey({ id: alertId, instance_id: selectedAlertInstanceIdRef.current });
+        const isCurrentRequest = () => generation === modalDecisionsGenerationRef.current
+            && selectedAlertIdRef.current !== null
+            && alertKey({ id: selectedAlertIdRef.current, instance_id: selectedAlertInstanceIdRef.current }) === requestedAlertKey;
 
         if (append) {
             setModalDecisionsLoadingMore(true);
@@ -1363,6 +1372,7 @@ export function Alerts() {
                 include_expired: "true",
                 tz_offset: String(new Date().getTimezoneOffset()),
             });
+            if (!isCurrentRequest()) return;
 
             let nextPage = result.pagination.page;
             const modalTotalPages = Math.ceil(result.pagination.total / PAGE_SIZE);
@@ -1401,38 +1411,43 @@ export function Alerts() {
             setModalDecisionsTotalPages(modalTotalPages);
             setModalDecisionsTotal(result.pagination.total);
         } catch (error) {
-            console.error("Failed to load alert decisions", error);
+            if (isCurrentRequest()) console.error("Failed to load alert decisions", error);
         } finally {
-            if (append) {
-                setModalDecisionsLoadingMore(false);
-            } else {
-                setModalDecisionsLoading(false);
+            // A change of alert resets both flags, and the new alert's load may have raised them again.
+            if (isCurrentRequest()) {
+                if (append) {
+                    setModalDecisionsLoadingMore(false);
+                } else {
+                    setModalDecisionsLoading(false);
+                }
             }
         }
     }, [searchParams]);
 
     useEffect(() => {
         const timeoutId = window.setTimeout(() => {
-            if (!selectedAlertId) {
+            const resetModalDecisions = () => {
+                modalDecisionsGenerationRef.current += 1;
                 modalDecisionsLoadRef.current = { alertId: null, page: null };
                 setModalDecisions([]);
                 modalDecisionsPageRef.current = 1;
                 setModalDecisionsPage(1);
                 setModalDecisionsTotalPages(1);
                 setModalDecisionsTotal(0);
+                setModalDecisionsLoading(false);
+                setModalDecisionsLoadingMore(false);
+            };
+
+            if (!selectedAlertId || !selectedAlertDecisionsKey) {
+                resetModalDecisions();
                 modalSelectedAlertIdRef.current = null;
                 return;
             }
 
-            const selectedAlertChanged = modalSelectedAlertIdRef.current !== selectedAlertId;
-            modalSelectedAlertIdRef.current = selectedAlertId;
+            const selectedAlertChanged = modalSelectedAlertIdRef.current !== selectedAlertDecisionsKey;
+            modalSelectedAlertIdRef.current = selectedAlertDecisionsKey;
             if (selectedAlertChanged) {
-                modalDecisionsLoadRef.current = { alertId: null, page: null };
-                setModalDecisions([]);
-                modalDecisionsPageRef.current = 1;
-                setModalDecisionsPage(1);
-                setModalDecisionsTotalPages(1);
-                setModalDecisionsTotal(0);
+                resetModalDecisions();
                 void loadModalDecisions(selectedAlertId, 1, { forceRefresh: true });
                 return;
             }
@@ -1444,7 +1459,7 @@ export function Alerts() {
         }, 0);
 
         return () => window.clearTimeout(timeoutId);
-    }, [loadModalDecisions, modalDecisionsRefreshToken, selectedAlertId]);
+    }, [loadModalDecisions, modalDecisionsRefreshToken, selectedAlertDecisionsKey, selectedAlertId]);
 
     const lastModalDecisionElementRef = useCallback((node: HTMLTableRowElement | null) => {
         if (!selectedAlertId || modalDecisionsLoading || modalDecisionsLoadingMore || !hasMoreModalDecisions) return;

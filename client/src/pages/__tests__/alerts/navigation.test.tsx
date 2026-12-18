@@ -1,11 +1,11 @@
-import { createDeferred, installControlledIntersectionObserver, setRefreshSignalMock, toPaginatedAlerts } from './harness';
+import { createDeferred, installControlledIntersectionObserver, setRefreshSignalMock, toPaginatedAlerts, toPaginatedDecisions } from './harness';
 import { describe, expect, test, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import * as api from '../../../lib/api';
 import { Alerts } from '../../Alerts';
-import type { AlertRecord, AlertSession, AlertSessionsResponse, SlimAlert } from '../../../types';
+import type { AlertRecord, AlertSession, AlertSessionsResponse, DecisionListItem, PaginatedResponse, SlimAlert } from '../../../types';
 
 function LocationProbe() {
   const location = useLocation();
@@ -245,6 +245,39 @@ describe('Alerts page details navigation', () => {
 
     await details(1);
     expect(vi.mocked(api.fetchAlertsPaginated).mock.lastCall?.[0]).toBe(2);
+  });
+
+  test('keeps the decisions of the alert moved to when the previous alert answers last', async () => {
+    const decision = (id: number, alertId: number, value: string): DecisionListItem => ({
+      id,
+      created_at: '2026-11-01T13:41:53.000Z',
+      value,
+      expired: false,
+      is_duplicate: false,
+      simulated: false,
+      detail: { origin: 'crowdsec', type: 'ban', reason: 'crowdsecurity/ssh-bf', action: 'ban', duration: '4h', expiration: '2030-01-01T00:00:00.000Z', alert_id: alertId },
+    });
+    const firstAlertDecisions = createDeferred<PaginatedResponse<DecisionListItem>>();
+    vi.mocked(api.fetchDecisionsPaginated).mockImplementation(async (_page, pageSize, filters) => (filters?.alert_id === '1'
+      ? firstAlertDecisions.promise
+      : toPaginatedDecisions([decision(9002, 2, '198.51.100.2')], 1, pageSize)));
+    vi.mocked(api.fetchAlertsPaginated).mockImplementation(async (page, pageSize) => toPaginatedAlerts([listAlert(1), listAlert(2)], page, pageSize));
+    vi.mocked(api.fetchAlert).mockImplementation(async (id) => fullAlert(id));
+    renderAlerts();
+    await openRow('10.0.0.1');
+    await details(1);
+    await waitFor(() => expect(vi.mocked(api.fetchDecisionsPaginated).mock.lastCall?.[2]?.alert_id).toBe('1'));
+
+    await userEvent.keyboard('{ArrowRight}');
+    const dialog = await details(2);
+    expect(await within(dialog).findByText('198.51.100.2')).toBeInTheDocument();
+    await act(async () => {
+      firstAlertDecisions.resolve(toPaginatedDecisions([decision(9001, 1, '203.0.113.1'), decision(9003, 1, '203.0.113.3')]));
+      await firstAlertDecisions.promise;
+    });
+
+    expect(within(dialog).getByText('198.51.100.2')).toBeInTheDocument();
+    expect(within(dialog).queryByText('203.0.113.1')).not.toBeInTheDocument();
   });
 
   test('moves a linked alert to the new id so a refresh stays on it', async () => {
