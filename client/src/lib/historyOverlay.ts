@@ -23,6 +23,8 @@ export interface HistoryBackedOverlay {
     open: (to?: To) => void;
     /** Removes the overlay's history entry again; returns false when there is none. */
     close: (fallback?: To) => boolean;
+    /** Moves the overlay to another URL in place, so one Back or `close` still removes it. */
+    replace: (to: To) => void;
 }
 
 /**
@@ -95,5 +97,11 @@ export function useHistoryBackedOverlay(key: string, onBack: () => void): Histor
         return true;
     }, [key, location, navigate]);
 
-    return { isActive, open, close };
+    const replace = useCallback((to: To) => {
+        // Replacing gives the entry a new key; keep it ours when we pushed it.
+        if (activeRef.current && pushedEntryKeyRef.current === location.key) pushPendingRef.current = true;
+        navigate(to, { replace: true, state: location.state });
+    }, [location, navigate]);
+
+    return { isActive, open, close, replace };
 }

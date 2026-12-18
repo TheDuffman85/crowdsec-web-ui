@@ -13,6 +13,7 @@ function Overlay({ name }: { name: string }) {
     <div>
       <button onClick={() => { setOpen(true); overlayHistory.open(); }}>Open {name}</button>
       <button onClick={() => { setOpen(false); overlayHistory.close(); }}>Close {name}</button>
+      <button onClick={() => overlayHistory.replace(`/page?${name}=moved`)}>Move {name}</button>
       {open && <p>{name} is open</p>}
     </div>
   );
@@ -177,5 +178,18 @@ describe('useHistoryBackedOverlay', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
     expect(history.path).toBe('/page?instance=east');
     expect(history.state).toBeNull();
+  });
+
+  test('still pops its entry after moving it to another URL', async () => {
+    const { history, goBack } = renderOverlays();
+    await userEvent.click(screen.getByRole('button', { name: 'Open drawer' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Move drawer' }));
+    expect(history.path).toBe('/page?drawer=moved');
+    expect(screen.getByText('drawer is open')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+    expect(history.path).toBe('/page');
+    goBack();
+    expect(await screen.findByText('Home page')).toBeInTheDocument();
   });
 });
