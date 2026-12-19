@@ -598,6 +598,7 @@ Administrators can replace the application name, logo, and colors from **Setting
 - Logos may be PNG, JPEG, GIF, WebP, or SVG images up to 512 KB. The image type is detected from the file content, and SVG logos are served with a sandboxed Content Security Policy.
 - An optional dark mode logo replaces the sidebar, sign-in, and setup logos while the dark theme is active. Without one, the main logo is used in both themes. The favicon and home screen icon always use the main logo.
 - Colors can be set separately for light and dark mode: an accent color, from which the full accent palette is generated, and a neutral tone (gray, slate, zinc, neutral, or stone) for backgrounds, borders, and text. Dark mode uses the light mode colors unless it has its own. Status colors such as red for bans stay unchanged. The settings page previews both modes and warns when the accent has low contrast.
+- The sidebar is dark in both modes by default. For each mode, it can be switched to a light sidebar or given its own background color; its text and icons adapt automatically. Dark mode does not inherit the light mode sidebar.
 - The server injects the branded title, icons, and colors into the page shell, so the page is branded before JavaScript loads.
 - Branding is stored in the application database and requires admin mode to change.
 

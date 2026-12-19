@@ -90,13 +90,13 @@ describe('branding', () => {
     expect(normalizeBranding({
       appName: 'Acme',
       logoDarkUrl: '/api/branding/logo/dark?v=1',
-      theme: { light: { accent: '#E11D48', neutral: 'bogus' }, dark: { neutral: 'zinc' } },
+      theme: { light: { accent: '#E11D48', neutral: 'bogus', sidebar: null }, dark: { neutral: 'zinc' } },
     })).toEqual({
       appName: 'Acme',
       defaultAppName: 'CrowdSec Web UI',
       logoUrl: null,
       logoDarkUrl: '/api/branding/logo/dark?v=1',
-      theme: { light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'zinc' } },
+      theme: { light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } },
     });
   });
 
@@ -106,7 +106,7 @@ describe('branding', () => {
     injected.textContent = ':root{--color-primary-600:#000000;}';
     document.head.appendChild(injected);
 
-    applyThemeBranding({ light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'slate' } });
+    applyThemeBranding({ light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'slate', sidebar: null } });
     const style = document.getElementById('branding-theme');
     expect(style).toBe(injected);
     expect(style?.textContent).toContain('--color-primary-600:#e11d48;');
@@ -115,7 +115,7 @@ describe('branding', () => {
     applyThemeBranding(DEFAULT_BRANDING_THEME);
     expect(document.getElementById('branding-theme')).toBeNull();
 
-    applyThemeBranding({ light: { accent: null, neutral: 'stone' }, dark: { accent: null, neutral: null } });
+    applyThemeBranding({ light: { accent: null, neutral: 'stone', sidebar: null }, dark: { accent: null, neutral: null, sidebar: null } });
     expect(document.getElementById('branding-theme')?.textContent).toMatch(/^:root\{--color-gray-50:/);
   });
 

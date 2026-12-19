@@ -32,6 +32,20 @@
   --color-primary-800: #193cb8;
   --color-primary-900: #1c398e;
   --color-primary-950: #162456;
+
+  /* Sidebar colors; branding can replace them per theme. */
+  --color-sidebar: var(--color-gray-900);
+  --color-sidebar-foreground: #ffffff;
+  --color-sidebar-muted: var(--color-gray-300);
+  --color-sidebar-subtle: var(--color-gray-400);
+  --color-sidebar-surface: var(--color-gray-800);
+  --color-sidebar-surface-strong: var(--color-gray-700);
+  --color-sidebar-border: rgb(255 255 255 / 10%);
+  --color-sidebar-edge: transparent;
+  --color-sidebar-highlight: var(--color-primary-400);
+  --color-sidebar-accent: var(--color-primary-300);
+  --color-sidebar-accent-strong: var(--color-primary-200);
+  --color-sidebar-warning: oklch(82.8% 0.189 84.429);
 }
 
 @layer base {
@@ -42,6 +56,7 @@
 
   :root.dark {
     color-scheme: dark;
+    --color-sidebar: var(--color-gray-950);
   }
 
   button:enabled, [role="button"]:not([aria-disabled="true"]) {

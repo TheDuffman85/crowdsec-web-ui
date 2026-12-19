@@ -119,7 +119,9 @@ type SettingsTab = typeof SETTINGS_TABS[number];
 const SETTINGS_TAB_PARAM = 'tab';
 
 function sameTheme(left: BrandingTheme, right: BrandingTheme): boolean {
-    return THEME_MODES.every((mode) => left[mode].accent === right[mode].accent && left[mode].neutral === right[mode].neutral);
+    return THEME_MODES.every((mode) => left[mode].accent === right[mode].accent
+        && left[mode].neutral === right[mode].neutral
+        && left[mode].sidebar === right[mode].sidebar);
 }
 
 // Formats a refresh interval from the application config that the preset options do not cover.

@@ -181,7 +181,7 @@ describe('Settings branding', () => {
   test('edits, previews, and saves the colors for each theme', async () => {
     const user = userEvent.setup();
     mockAdminConfig();
-    const savedTheme = { light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'zinc' } };
+    const savedTheme = { light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } };
     const saved = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: savedTheme };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(saved));
     vi.stubGlobal('fetch', fetchMock);
@@ -216,13 +216,49 @@ describe('Settings branding', () => {
     expect(addToast).toHaveBeenLastCalledWith('Settings saved.', 'success');
   });
 
+  test('switches the sidebar between light and a custom color per theme', async () => {
+    const user = userEvent.setup();
+    mockAdminConfig();
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ appName: 'CrowdSec Web UI' }));
+    vi.stubGlobal('fetch', fetchMock);
+    renderSettings();
+    const light = within(await screen.findByTestId('settings-theme-light'));
+    const dark = within(screen.getByTestId('settings-theme-dark'));
+    const sidebarVariable = (mode: string) => screen.getByTestId(`settings-theme-preview-${mode}`).style.getPropertyValue('--color-sidebar');
+    await waitFor(() => expect(light.getByLabelText('pages.settings.sidebarColor')).toBeEnabled());
+    expect(sidebarVariable('light')).toBe('var(--color-gray-900)');
+    expect(sidebarVariable('dark')).toBe('var(--color-gray-950)');
+
+    await user.selectOptions(light.getByLabelText('pages.settings.sidebarColor'), 'light');
+    expect(sidebarVariable('light')).toBe('#ffffff');
+    expect(sidebarVariable('dark')).toBe('var(--color-gray-950)');
+    expect(light.queryByLabelText('pages.settings.sidebarColors.custom')).not.toBeInTheDocument();
+
+    await user.selectOptions(dark.getByLabelText('pages.settings.sidebarColor'), 'custom');
+    const custom = dark.getByLabelText('pages.settings.sidebarColors.custom');
+    // Emptying the field keeps the last valid color instead of leaving the custom mode.
+    await user.clear(custom);
+    expect(sidebarVariable('dark')).toBe('#1e293b');
+    await user.type(custom, '#0f766e');
+    expect(sidebarVariable('dark')).toBe('#0f766e');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body))).toEqual({
+      theme: {
+        light: { accent: null, neutral: null, sidebar: 'light' },
+        dark: { accent: null, neutral: null, sidebar: '#0f766e' },
+      },
+    });
+  });
+
   test('warns about low contrast and restores the default colors', async () => {
     const user = userEvent.setup();
     mockAdminConfig();
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'Database is busy' }, 500));
     vi.stubGlobal('fetch', fetchMock);
     const { setBranding, addToast } = renderSettings({
-      theme: { light: { accent: '#16a34a', neutral: 'stone' }, dark: { accent: null, neutral: null } },
+      theme: { light: { accent: '#16a34a', neutral: 'stone', sidebar: null }, dark: { accent: null, neutral: null, sidebar: null } },
     });
     const light = within(await screen.findByTestId('settings-theme-light'));
     await waitFor(() => expect(light.getByLabelText('pages.settings.accentColor')).toBeEnabled());

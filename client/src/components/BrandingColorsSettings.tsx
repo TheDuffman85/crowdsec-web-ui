@@ -1,9 +1,11 @@
 import { useState, type CSSProperties } from "react";
-import { AlertTriangle, RotateCcw } from "lucide-react";
+import { AlertTriangle, LayoutDashboard, RotateCcw, ShieldAlert } from "lucide-react";
 import {
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_CUSTOM_SIDEBAR_COLOR,
   DEFAULT_NEUTRAL_TONE,
   DEFAULT_BRANDING_THEME,
+  LIGHT_SIDEBAR,
   MIN_ACCENT_CONTRAST,
   NEUTRAL_TONES,
   THEME_MODES,
@@ -30,6 +32,57 @@ interface BrandingColorsSettingsProps {
 
 const secondaryButtonClass = "inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800";
 
+/** Color picker with a hex field that keeps incomplete input until it is a valid color or loses focus. */
+function HexColorInput({ id, value, pickerValue, pickerLabel, inputLabel, placeholder, onChange, onClear, disabled, inputClass }: {
+  id: string;
+  value: string | null;
+  pickerValue: string;
+  pickerLabel: string;
+  inputLabel?: string;
+  placeholder?: string;
+  onChange: (color: string) => void;
+  /** Called when the field is emptied; without it, the last valid color is kept. */
+  onClear?: () => void;
+  disabled: boolean;
+  inputClass: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  return (
+    <>
+      <input
+        type="color"
+        value={pickerValue}
+        onChange={(event) => {
+          setDraft(null);
+          onChange(event.target.value.toLowerCase());
+        }}
+        disabled={disabled}
+        aria-label={pickerLabel}
+        className="h-10 w-12 shrink-0 cursor-pointer rounded-lg border border-gray-300 bg-white p-1 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-900"
+      />
+      <input
+        id={id}
+        type="text"
+        value={draft ?? value ?? ""}
+        placeholder={placeholder}
+        aria-label={inputLabel}
+        maxLength={7}
+        spellCheck={false}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          const color = normalizeHexColor(event.target.value);
+          if (color) onChange(color);
+          else if (!event.target.value.trim()) onClear?.();
+        }}
+        onBlur={() => setDraft(null)}
+        disabled={disabled}
+        className={`${inputClass} font-mono`}
+      />
+    </>
+  );
+}
+
 /**
  * Previews a mode with explicit (non-`dark:`) classes and every color variable
  * set inline, so it shows the draft regardless of the theme currently active.
@@ -45,26 +98,42 @@ function ThemePreview({ theme, mode }: { theme: BrandingTheme; mode: ThemeModeNa
       data-testid={`settings-theme-preview-${mode}`}
       className={`space-y-3 rounded-lg border p-3 ${dark ? "border-gray-800 bg-gray-950" : "border-gray-200 bg-gray-50"}`}
     >
-      <div className={`rounded-md border p-3 ${dark ? "border-gray-800 bg-gray-900" : "border-gray-200 bg-white"}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className={`text-sm font-semibold ${dark ? "text-gray-100" : "text-gray-900"}`}>
-            {t("pages.settings.themePreviewTitle")}
-          </span>
-          <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${dark ? "bg-primary-900/40 text-primary-300" : "bg-primary-50 text-primary-700"}`}>
-            {t("pages.settings.themePreviewBadge")}
-          </span>
+      <div className="flex gap-3">
+        <div
+          aria-hidden="true"
+          data-testid={`settings-sidebar-preview-${mode}`}
+          className="w-32 shrink-0 space-y-1 rounded-md border border-sidebar-edge bg-sidebar p-2 text-xs font-medium"
+        >
+          <div className="flex items-center gap-1.5 rounded bg-sidebar-highlight/15 px-1.5 py-1.5 text-sidebar-foreground">
+            <LayoutDashboard className="size-3.5 shrink-0 text-sidebar-accent" />
+            <span className="truncate">{t("components.sidebar.nav.dashboard")}</span>
+          </div>
+          <div className="flex items-center gap-1.5 px-1.5 py-1.5 text-sidebar-muted">
+            <ShieldAlert className="size-3.5 shrink-0" />
+            <span className="truncate">{t("components.sidebar.nav.alerts")}</span>
+          </div>
         </div>
-        <p className={`mt-1 text-xs ${dark ? "text-gray-400" : "text-gray-500"}`}>{t("pages.settings.themePreviewText")}</p>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <span className="inline-flex h-8 items-center rounded-lg bg-primary-600 px-3 text-xs font-medium text-white">
-            {t("pages.settings.themePreviewButton")}
-          </span>
-          <span className={`text-xs font-medium ${dark ? "text-primary-400" : "text-primary-600"}`}>{t("pages.settings.themePreviewLink")}</span>
+        <div className={`min-w-0 flex-1 rounded-md border p-3 ${dark ? "border-gray-800 bg-gray-900" : "border-gray-200 bg-white"}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className={`text-sm font-semibold ${dark ? "text-gray-100" : "text-gray-900"}`}>
+              {t("pages.settings.themePreviewTitle")}
+            </span>
+            <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${dark ? "bg-primary-900/40 text-primary-300" : "bg-primary-50 text-primary-700"}`}>
+              {t("pages.settings.themePreviewBadge")}
+            </span>
+          </div>
+          <p className={`mt-1 text-xs ${dark ? "text-gray-400" : "text-gray-500"}`}>{t("pages.settings.themePreviewText")}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <span className="inline-flex h-8 items-center rounded-lg bg-primary-600 px-3 text-xs font-medium text-white">
+              {t("pages.settings.themePreviewButton")}
+            </span>
+            <span className={`text-xs font-medium ${dark ? "text-primary-400" : "text-primary-600"}`}>{t("pages.settings.themePreviewLink")}</span>
+          </div>
         </div>
       </div>
-      <div className="flex overflow-hidden rounded-md" aria-hidden="true">
+      <div className="flex h-4 overflow-hidden rounded-md" aria-hidden="true">
         {THEME_SHADES.map((shade) => (
-          <span key={shade} className="h-4 flex-1" style={{ backgroundColor: `var(--color-primary-${shade})` }} />
+          <span key={shade} className="flex-1" style={{ backgroundColor: `var(--color-primary-${shade})` }} />
         ))}
       </div>
     </div>
@@ -80,33 +149,13 @@ export function BrandingColorsSettings({
   labelClass,
 }: BrandingColorsSettingsProps) {
   const { t } = useI18n();
-  const [hexDrafts, setHexDrafts] = useState<Partial<Record<ThemeModeName, string>>>({});
 
   const updateMode = (mode: ThemeModeName, colors: Partial<ThemeModeColors>) => {
     onChange({ ...theme, [mode]: { ...theme[mode], ...colors } });
   };
 
-  const handleHexChange = (mode: ThemeModeName, value: string) => {
-    setHexDrafts((drafts) => ({ ...drafts, [mode]: value }));
-    if (!value.trim()) {
-      updateMode(mode, { accent: null });
-      return;
-    }
-    const accent = normalizeHexColor(value);
-    if (accent) updateMode(mode, { accent });
-  };
-
-  const clearHexDraft = (mode: ThemeModeName) => {
-    setHexDrafts((drafts) => {
-      const next = { ...drafts };
-      delete next[mode];
-      return next;
-    });
-  };
-
   const handleRestoreDefaults = () => {
     onChange(DEFAULT_BRANDING_THEME);
-    setHexDrafts({});
   };
 
   return (
@@ -124,11 +173,14 @@ export function BrandingColorsSettings({
           const minContrast = contrast ? Math.min(contrast.buttonText, contrast.accentText) : null;
           const accentId = `settings-theme-${mode}-accent`;
           const neutralId = `settings-theme-${mode}-neutral`;
+          const sidebarId = `settings-theme-${mode}-sidebar`;
+          const modeLabel = t(mode === "light" ? "pages.settings.lightMode" : "pages.settings.darkMode");
+          const customSidebar = colors.sidebar !== null && colors.sidebar !== LIGHT_SIDEBAR ? colors.sidebar : null;
 
           return (
             <div key={mode} className="space-y-4" data-testid={`settings-theme-${mode}`}>
               <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                {t(mode === "light" ? "pages.settings.lightMode" : "pages.settings.darkMode")}
+                {modeLabel}
               </h4>
 
               <div className="space-y-2">
@@ -136,38 +188,23 @@ export function BrandingColorsSettings({
                   {t("pages.settings.accentColor")}
                 </label>
                 <div className="flex gap-2">
-                  <input
-                    type="color"
-                    value={pickerValue}
-                    onChange={(event) => {
-                      clearHexDraft(mode);
-                      updateMode(mode, { accent: event.target.value.toLowerCase() });
-                    }}
-                    disabled={disabled}
-                    aria-label={t("pages.settings.accentColorPicker", { mode: t(mode === "light" ? "pages.settings.lightMode" : "pages.settings.darkMode") })}
-                    className="h-10 w-12 shrink-0 cursor-pointer rounded-lg border border-gray-300 bg-white p-1 disabled:cursor-not-allowed dark:border-gray-700 dark:bg-gray-900"
-                  />
-                  <input
+                  <HexColorInput
                     id={accentId}
-                    type="text"
-                    value={hexDrafts[mode] ?? colors.accent ?? ""}
+                    value={colors.accent}
+                    pickerValue={pickerValue}
+                    pickerLabel={t("pages.settings.accentColorPicker", { mode: modeLabel })}
                     placeholder={inheritsLight && theme.light.accent
                       ? t("pages.settings.sameAsLightMode")
                       : t("pages.settings.defaultColor", { color: DEFAULT_ACCENT_COLOR })}
-                    maxLength={7}
-                    spellCheck={false}
-                    onChange={(event) => handleHexChange(mode, event.target.value)}
-                    onBlur={() => clearHexDraft(mode)}
+                    onChange={(accent) => updateMode(mode, { accent })}
+                    onClear={() => updateMode(mode, { accent: null })}
                     disabled={disabled}
-                    className={`${inputClass} font-mono`}
+                    inputClass={inputClass}
                   />
                   {colors.accent && (
                     <button
                       type="button"
-                      onClick={() => {
-                        clearHexDraft(mode);
-                        updateMode(mode, { accent: null });
-                      }}
+                      onClick={() => updateMode(mode, { accent: null })}
                       disabled={disabled}
                       aria-label={t(inheritsLight ? "pages.settings.useLightModeAccent" : "pages.settings.useDefaultAccent")}
                       title={t(inheritsLight ? "pages.settings.useLightModeAccent" : "pages.settings.useDefaultAccent")}
@@ -202,6 +239,42 @@ export function BrandingColorsSettings({
                     <option key={tone} value={tone}>{t(`pages.settings.neutralTones.${tone}`)}</option>
                   ))}
                 </select>
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor={sidebarId} className={labelClass}>
+                  {t("pages.settings.sidebarColor")}
+                </label>
+                <select
+                  id={sidebarId}
+                  value={customSidebar ? "custom" : colors.sidebar ?? ""}
+                  onChange={(event) => updateMode(mode, {
+                    sidebar: event.target.value === "custom" ? DEFAULT_CUSTOM_SIDEBAR_COLOR : event.target.value || null,
+                  })}
+                  disabled={disabled}
+                  className={inputClass}
+                >
+                  <option value="">{t("pages.settings.sidebarColors.default")}</option>
+                  <option value={LIGHT_SIDEBAR}>{t("pages.settings.sidebarColors.light")}</option>
+                  <option value="custom">{t("pages.settings.sidebarColors.custom")}</option>
+                </select>
+                {customSidebar && (
+                  <>
+                    <div className="flex gap-2">
+                      <HexColorInput
+                        id={`${sidebarId}-custom`}
+                        value={customSidebar}
+                        pickerValue={customSidebar}
+                        pickerLabel={t("pages.settings.sidebarColorPicker", { mode: modeLabel })}
+                        inputLabel={t("pages.settings.sidebarColors.custom")}
+                        onChange={(sidebar) => updateMode(mode, { sidebar })}
+                        disabled={disabled}
+                        inputClass={inputClass}
+                      />
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.sidebarColorHelp")}</p>
+                  </>
+                )}
               </div>
 
               <ThemePreview theme={theme} mode={mode} />

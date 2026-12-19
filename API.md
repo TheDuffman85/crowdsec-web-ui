@@ -179,11 +179,11 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 | DELETE | `/api/branding/logo` | Restore the default logo. Blocked in read-only mode. |
 | PUT | `/api/branding/logo/dark` | Upload a logo used while the dark theme is active. Body: `{ "dataUrl": "data:image/png;base64,..." }`. Blocked in read-only mode. |
 | DELETE | `/api/branding/logo/dark` | Remove the dark mode logo so the main logo is used in both themes. Blocked in read-only mode. |
-| PUT | `/api/branding/theme` | Set the colors. Body: `{ "theme": { "light": { "accent": "#e11d48", "neutral": "slate" }, "dark": { "accent": null, "neutral": null } } }`. Blocked in read-only mode. |
+| PUT | `/api/branding/theme` | Set the colors. Body: `{ "theme": { "light": { "accent": "#e11d48", "neutral": "slate", "sidebar": "light" }, "dark": { "accent": null, "neutral": null, "sidebar": null } } }`. Blocked in read-only mode. |
 
 Names are limited to 60 characters. Logos may be PNG, JPEG, GIF, WebP, or SVG images up to 512 KB; the image type is detected from the file content, and SVG logos are served with a sandboxed Content Security Policy.
 
-Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. Sending all values as `null` restores the default colors.
+Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. `sidebar` is `light` or a `#rrggbb` (or `#rgb`) background color; `null` keeps the default dark sidebar in either mode. Sending all values as `null` restores the default colors.
 
 ## External Links
 
