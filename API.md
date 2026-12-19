@@ -244,9 +244,10 @@ Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|
 | DELETE | `/api/decisions/:id` | Delete one decision from CrowdSec LAPI and local cache. `:id` must be numeric. Allowed for administrators and operators; blocked in read-only mode. |
 | DELETE | `/api/instances/:instanceId/decisions/:id` | Delete one decision from a specific instance and its local cache. Allowed for administrators and operators; blocked in read-only mode. |
 
-Supported decision query parameters: `instance`, `include_expired`, `page`, `page_size`, `q`, `alert_id`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `hide_duplicates`, `tz_offset`, `browser_tz`.
+Supported decision query parameters: `instance`, `include_expired`, `expires_within`, `page`, `page_size`, `q`, `alert_id`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `hide_duplicates`, `tz_offset`, `browser_tz`.
 
 - `include_expired=true` includes expired decisions within the configured lookback window.
+- Paginated lists and facets accept `expires_within=15m`, `1h`, `24h`, or `7d`. Only decisions expiring after the request time and up to and including the end of the interval match, even with `include_expired=true`. The filter runs before deduplication and pagination. Lists show the earliest expiry first. For example, `/api/decisions?page=1&expires_within=1h` shows decisions expiring in the next hour.
 - Paginated rows include `message`, the linked alert's message, when it has one. The non-paginated list omits it.
 - Duplicate decisions are hidden by default in paginated results. Deduplication is applied after active filters, so the preferred matching row remains visible even when the globally preferred row does not match. Set `hide_duplicates=false` or filter by `alert_id` to show every row.
 - `alert_id` accepts one alert ID or a comma-separated list. Combine it with `instance` when instances can share alert IDs.

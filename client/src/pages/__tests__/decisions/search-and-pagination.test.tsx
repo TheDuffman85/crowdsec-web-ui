@@ -137,6 +137,70 @@ describe('Decisions page search and pagination', () => {
     expect(await screen.findByRole('button', { name: 'Show duplicate decisions' })).toHaveAttribute('aria-pressed', 'false');
   });
 
+  test('applies one expiry window at a time and clears it with the expiration controls', async () => {
+    const user = userEvent.setup();
+    const latestFilters = () => vi.mocked(api.fetchDecisionsPaginated).mock.calls.at(-1)?.[2];
+    render(
+      <MemoryRouter initialEntries={['/decisions?instance=west&include_expired=true&hide_duplicates=false&q=action%3Dban']}>
+        <Decisions />
+      </MemoryRouter>,
+    );
+    await screen.findByText('1.2.3.4');
+    const inactive = screen.getByRole('button', { name: 'Show inactive decisions' });
+    const filters = screen.getByRole('button', { name: 'Filters' });
+    await user.click(filters);
+    const drawer = screen.getByRole('dialog', { name: 'Quick filters' });
+    await user.click(within(drawer).getByRole('button', { name: 'Expiration' }));
+    const group = within(drawer).getByRole('group', { name: 'Expires within' });
+    for (const duration of ['15m', '1h', '24h', '7d']) {
+      const preset = within(group).getByRole('button', { name: duration });
+      await user.click(preset);
+      await waitFor(() => expect(latestFilters()).toMatchObject({
+        expires_within: duration, q: 'action=ban', instance: 'west', hide_duplicates: 'false',
+      }));
+      expect(latestFilters()?.include_expired).toBeUndefined();
+      expect(inactive).toHaveAttribute('aria-pressed', 'false');
+      expect(within(group).getByRole('button', { pressed: true })).toBe(preset);
+    }
+    await user.click(within(drawer).getByRole('button', { name: 'Clear Expiration' }));
+    await waitFor(() => expect(latestFilters()?.expires_within).toBeUndefined());
+    expect(latestFilters()?.q).toBe('action=ban');
+    await user.click(within(group).getByRole('button', { name: '1h' }));
+    await user.click(within(drawer).getByRole('button', { name: 'Close filters' }));
+    expect(screen.getByRole('button', { name: 'Clear Expires within 1h' })).toBeVisible();
+    await user.click(inactive);
+    await waitFor(() => expect(latestFilters()?.include_expired).toBe('true'));
+    expect(latestFilters()?.expires_within).toBeUndefined();
+  });
+
+  test('refreshes a linked expiry window without a sync and stops when cleared', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const fetchPage = vi.mocked(api.fetchDecisionsPaginated);
+    fetchPage.mockClear();
+    fetchPage.mockResolvedValueOnce(toPaginatedDecisions([{
+      id: 33, value: '192.0.2.33', created_at: new Date().toISOString(),
+      expired: false, is_duplicate: false,
+      detail: { origin: 'manual', expiration: new Date(Date.now() + 2_000).toISOString() },
+    }]));
+    render(
+      <MemoryRouter initialEntries={['/decisions?expires_within=15m']}>
+        <Decisions />
+      </MemoryRouter>,
+    );
+    await screen.findByText('192.0.2.33');
+    expect(within(screen.getByRole('button', { name: 'Filters' })).getByText('1')).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.queryByText('192.0.2.33')).not.toBeInTheDocument();
+    fetchPage.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(58_000));
+    expect(fetchPage).toHaveBeenCalledWith(1, 50, expect.objectContaining({ expires_within: '15m' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all filters' }));
+    await waitFor(() => expect(fetchPage.mock.calls.at(-1)?.[2]?.expires_within).toBeUndefined());
+    fetchPage.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
   test('keeps the status facet synchronized with expired-decision visibility', async () => {
     const user = userEvent.setup();
     const fetchDecisionsPaginatedMock = vi.mocked(api.fetchDecisionsPaginated);
