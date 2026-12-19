@@ -92,6 +92,7 @@ const LANGUAGE_FONTS: Record<SupportedLanguage, FontPresetId> = {
   ja: 'ibm-plex-sans-jp',
   ko: 'ibm-plex-sans-kr',
   pt: 'ibm-plex-sans',
+  'pt-PT': 'ibm-plex-sans',
   ru: 'ibm-plex-sans',
   zh: 'noto-sans-sc',
 };

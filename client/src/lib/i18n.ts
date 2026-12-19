@@ -2,26 +2,26 @@ import { createContext, useContext } from 'react';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import en from '../locales/en.json';
+import {
+  BROWSER_LANGUAGE_SETTING,
+  LANGUAGE_CODES,
+  LANGUAGE_SETTING_KEY,
+  normalizeLanguageCode,
+  normalizeLanguagePreference,
+  type LanguagePreference,
+  type SupportedLanguage,
+} from '../../../shared/language';
 
-export const LANGUAGE_SETTING_KEY = 'language';
-export const BROWSER_LANGUAGE_SETTING = 'browser';
+export {
+  BROWSER_LANGUAGE_SETTING,
+  LANGUAGE_SETTING_KEY,
+  normalizeLanguagePreference,
+  type LanguagePreference,
+  type SupportedLanguage,
+};
 
-export const SUPPORTED_LANGUAGES = [
-  { code: 'ar', labelKey: 'languages.ar' },
-  { code: 'en', labelKey: 'languages.en' },
-  { code: 'de', labelKey: 'languages.de' },
-  { code: 'fr', labelKey: 'languages.fr' },
-  { code: 'hi', labelKey: 'languages.hi' },
-  { code: 'ja', labelKey: 'languages.ja' },
-  { code: 'ko', labelKey: 'languages.ko' },
-  { code: 'pt', labelKey: 'languages.pt' },
-  { code: 'es', labelKey: 'languages.es' },
-  { code: 'ru', labelKey: 'languages.ru' },
-  { code: 'zh', labelKey: 'languages.zh' },
-] as const;
+export const SUPPORTED_LANGUAGES = LANGUAGE_CODES.map((code) => ({ code, labelKey: getLanguageLabelKey(code) }));
 
-export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number]['code'];
-export type LanguagePreference = SupportedLanguage | typeof BROWSER_LANGUAGE_SETTING;
 export type TranslationValues = Record<string, string | number | boolean | null | undefined>;
 
 export const i18nResources = { en: { translation: en } } as const;
@@ -36,14 +36,11 @@ const localeLoaders: Record<SupportedLanguage, () => Promise<{ default: Record<s
   ja: () => import('../locales/ja.json'),
   ko: () => import('../locales/ko.json'),
   pt: () => import('../locales/pt.json'),
+  'pt-PT': () => import('../locales/pt-PT.json'),
   ru: () => import('../locales/ru.json'),
   zh: () => import('../locales/zh.json'),
 };
 const languageResourcePromises = new Map<SupportedLanguage, Promise<void>>();
-
-const supportedLanguageCodes = new Set<string>(
-  SUPPORTED_LANGUAGES.map((language) => language.code),
-);
 
 if (!i18next.isInitialized) {
   void i18next
@@ -52,7 +49,7 @@ if (!i18next.isInitialized) {
       resources: i18nResources,
       lng: 'en',
       fallbackLng: 'en',
-      supportedLngs: SUPPORTED_LANGUAGES.map((language) => language.code),
+      supportedLngs: [...LANGUAGE_CODES],
       interpolation: {
         escapeValue: false,
         prefix: '{',
@@ -86,23 +83,6 @@ export async function loadLanguageResources(language: SupportedLanguage): Promis
   return promise;
 }
 
-function normalizeLanguageCode(language: string | null | undefined): SupportedLanguage | null {
-  if (!language) return null;
-  const normalized = language.trim().toLowerCase().replace('_', '-');
-  const exact = normalized as SupportedLanguage;
-  if (supportedLanguageCodes.has(exact)) return exact;
-
-  const base = normalized.split('-')[0] as SupportedLanguage;
-  return supportedLanguageCodes.has(base) ? base : null;
-}
-
-export function normalizeLanguagePreference(
-  preference: string | null | undefined,
-): LanguagePreference {
-  if (!preference || preference === BROWSER_LANGUAGE_SETTING) return BROWSER_LANGUAGE_SETTING;
-  return normalizeLanguageCode(preference) ?? BROWSER_LANGUAGE_SETTING;
-}
-
 export function getBrowserLanguage(): SupportedLanguage {
   if (typeof navigator === 'undefined') return 'en';
 
@@ -126,10 +106,7 @@ export function resolveLanguagePreference(
 }
 
 export function getLanguageLabelKey(language: SupportedLanguage): string {
-  return (
-    SUPPORTED_LANGUAGES.find((candidate) => candidate.code === language)?.labelKey ??
-    language
-  );
+  return `languages.${language}`;
 }
 
 export type I18nContextValue = {

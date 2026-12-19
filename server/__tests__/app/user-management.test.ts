@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { SESSION_ROLE_HEADER } from '../../../shared/session-role';
+import { getServerTranslator } from '../../i18n';
 import { createAuthSessionCookie, createController } from './harness';
 
 type Controller = ReturnType<typeof createController>['controller'];
@@ -273,6 +274,10 @@ test('display preferences are saved per user', async () => {
 
   expect((await put('language', { language: 'fr' }, adminCookie)).status).toBe(200);
   expect(database.getMeta('language')?.value).toBe('fr');
+
+  expect((await put('language', { language: 'pt-PT' }, adminCookie)).status).toBe(200);
+  expect(await readStatus(adminCookie)).toMatchObject({ preferences: { language: 'pt-PT' } });
+  expect(getServerTranslator(database)('server.notifications.ipBan.title', { ruleName: 'SSH' })).toBe('SSH: IP bloqueado');
 });
 
 test('sign-in configuration is only returned to administrators', async () => {
