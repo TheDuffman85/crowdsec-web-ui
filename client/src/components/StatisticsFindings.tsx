@@ -1,6 +1,7 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
-import { AlertCircle, ChevronRight, CircleCheck, ExternalLink, Filter, Gavel, Info, ListChecks, type LucideIcon } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { AlertCircle, ChevronRight, CircleCheck, Clock3, ExternalLink, EyeOff, Filter, Gavel, Info, ListChecks, ListX, type LucideIcon } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
+import { FloatingMenu } from './ui/FloatingMenu';
 import { ClickableTableRow } from './ui/ClickableTableRow';
 import { ResetColumnWidthsButton, ResizableTable } from './ui/ResizableTable';
 import { useResizableTable, type ResizableTableColumn } from '../lib/useResizableTable';
@@ -12,9 +13,14 @@ import { sessionFetch } from '../lib/sessionFetch';
 import { apiUrl } from '../lib/basePath';
 import { useI18n } from '../lib/i18n';
 import { getCountryName } from '../lib/utils';
+import { dismissalsOf, dismissalsOfType, type FindingDismissals, type FindingIdentity } from '../lib/dismissedFindings';
+import { FLOATING_MENU_ITEM_CLASS } from '../lib/floatingMenu';
 import { pendingBanValues } from '../lib/pendingBans';
 import { STICKY_ACTIONS_CELL_CLASS_NAME, STICKY_ACTIONS_HEADER_CLASS_NAME } from '../lib/tableColumns';
-import { STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, type StatisticsDetailIP, type StatisticsDetails, type StatisticsRanking } from '../../../shared/statistics';
+import {
+  DISMISS_ALL_SUBJECT, FINDING_SNOOZE_DAYS, SNOOZE_ONLY_FINDING_TYPES, STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE,
+  type DismissedFinding, type StatisticsDetailIP, type StatisticsDetails, type StatisticsRanking,
+} from '../../../shared/statistics';
 
 /** What an expanded finding shows. Server-backed kinds load only when opened. */
 export type FindingDetail =
@@ -27,8 +33,7 @@ export type FindingDetail =
 /** Prefilled values for the add-decision dialog; `value` is filled in per row. */
 export interface DecisionDraft { reason: string; duration: string; rangeDuration?: string }
 
-export interface Finding {
-  key: string;
+export interface Finding extends FindingIdentity {
   severity: 'warning' | 'info';
   text: string;
   help?: { text: string; href?: string };
@@ -363,24 +368,59 @@ function DetailBody({ detail, context, actions }: { detail: FindingDetail; conte
   );
 }
 
-function FindingItem({ finding, context }: { finding: Finding; context: DetailContext }) {
+function FindingIcon({ severity }: { severity: Finding['severity'] }) {
+  const Icon = severity === 'warning' ? AlertCircle : Info;
+  return <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${severity === 'warning' ? 'text-amber-600 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`} aria-hidden="true" />;
+}
+
+function DismissMenu({ finding, describedBy, onDismiss }: { finding: Finding; describedBy: string; onDismiss: (finding: FindingIdentity, days: number | null) => void }) {
+  const { t } = useI18n();
+  const { type, subject } = finding;
+  const choices: Array<{ icon: LucideIcon; label: string; subject: string; days: number | null }> = [
+    ...(SNOOZE_ONLY_FINDING_TYPES.includes(type) ? [] : [{ icon: EyeOff, label: t('pages.statistics.dismiss'), subject, days: null }]),
+    { icon: Clock3, label: t('pages.statistics.dismissForDays', { count: FINDING_SNOOZE_DAYS }), subject, days: FINDING_SNOOZE_DAYS },
+    ...(type === 'in-band-scenario' ? [{ icon: ListX, label: t('pages.statistics.dismissAllInBand'), subject: DISMISS_ALL_SUBJECT, days: null }] : []),
+  ];
+  return (
+    <FloatingMenu
+      label={t('pages.statistics.dismissFinding')}
+      describedBy={describedBy}
+      triggerClassName="mr-2 mt-1.5 shrink-0 cursor-pointer rounded-full p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-2 focus-visible:outline-primary-500 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+      trigger={<EyeOff size={16} aria-hidden="true" />}
+    >
+      {(close) => choices.map(({ icon: Icon, label, ...choice }) => (
+        <button key={label} type="button" role="menuitem" className={FLOATING_MENU_ITEM_CLASS}
+          onClick={() => { close(); onDismiss({ type, subject: choice.subject }, choice.days); }}>
+          <Icon size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-gray-400" />
+          {label}
+        </button>
+      ))}
+    </FloatingMenu>
+  );
+}
+
+function FindingItem({ finding, context, onDismiss }: { finding: Finding; context: DetailContext; onDismiss: (finding: FindingIdentity, days: number | null) => void }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const Icon = finding.severity === 'warning' ? AlertCircle : Info;
-  const detailId = `finding-${finding.key.replace(/[^\w-]/g, '_')}`;
+  const id = useId();
+  const detailId = `${id}-detail`;
+  const textId = `${id}-text`;
   return (
     <li className="text-sm">
-      <button
-        type="button"
-        aria-expanded={finding.detail ? open : undefined}
-        aria-controls={finding.detail ? detailId : undefined}
-        onClick={() => finding.detail ? setOpen((value) => !value) : finding.action?.onSelect()}
-        className="flex w-full cursor-pointer items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-primary-500 dark:hover:bg-gray-700/50"
-      >
-        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${finding.severity === 'warning' ? 'text-amber-600 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`} aria-hidden="true" />
-        <span className="min-w-0 flex-1 break-words text-gray-800 dark:text-gray-200">{finding.text}</span>
-        {finding.detail && <ChevronRight className={`mt-0.5 h-4 w-4 shrink-0 text-gray-400 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true" />}
-      </button>
+      <div className="flex items-start transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50">
+        <button
+          type="button"
+          aria-expanded={finding.detail ? open : undefined}
+          aria-controls={finding.detail ? detailId : undefined}
+          onClick={() => finding.detail ? setOpen((value) => !value) : finding.action?.onSelect()}
+          className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 py-3 pl-4 pr-2 text-left focus-visible:outline-2 focus-visible:outline-primary-500"
+        >
+          <FindingIcon severity={finding.severity} />
+          <span id={textId} className="min-w-0 flex-1 break-words text-gray-800 dark:text-gray-200">{finding.text}</span>
+          {finding.detail && <ChevronRight className={`mt-0.5 h-4 w-4 shrink-0 text-gray-400 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true" />}
+        </button>
+        <DismissMenu finding={finding} describedBy={textId} onDismiss={onDismiss} />
+      </div>
       {open && finding.detail && (
         <div id={detailId} className="space-y-3 border-t border-gray-100 px-3 pb-3 pt-3 sm:pl-10 dark:border-gray-700/60">
           {finding.help && (
@@ -398,13 +438,53 @@ function FindingItem({ finding, context }: { finding: Finding; context: DetailCo
   );
 }
 
-export function StatisticsFindings({ findings, context }: { findings: Finding[]; context: DetailContext }) {
+/** A hidden finding with its current counts. One that was dismissed with all others of its type is restored with them. */
+function DismissedItem({ finding, entries, context, onRestore }: { finding: Finding; entries: DismissedFinding[]; context: DetailContext; onRestore: (all: boolean) => void }) {
+  const { t } = useI18n();
+  const textId = useId();
+  const all = entries.some((entry) => entry.subject === DISMISS_ALL_SUBJECT);
+  // Another dismissal of the same finding may last longer.
+  const until = entries.some((entry) => entry.expiresAt === null) ? null : entries.map((entry) => entry.expiresAt!).sort().at(-1);
+  return (
+    <li className="flex flex-col items-start gap-x-3 gap-y-1.5 px-4 py-3 text-sm sm:flex-row">
+      <span className="flex min-w-0 flex-1 items-start gap-3 text-gray-500 dark:text-gray-400">
+        <FindingIcon severity={finding.severity} />
+        <span className="min-w-0 break-words">
+          <span id={textId}>{finding.text}</span>
+          {until && <span className="block text-xs">{t('pages.statistics.dismissedUntil', { date: context.formatTimestamp(until) })}</span>}
+        </span>
+      </span>
+      <button type="button" aria-describedby={textId} className={`${linkClass} ml-7 shrink-0 text-left text-xs sm:ml-0`} onClick={() => onRestore(all)}>
+        {t(all ? 'pages.statistics.restoreAllInBand' : 'pages.statistics.restoreFinding')}
+      </button>
+    </li>
+  );
+}
+
+export function StatisticsFindings({ findings, dismissals, instance, now, context }: {
+  findings: Finding[]; dismissals: FindingDismissals;
+  /** The selected instance or `all`; a dismissal for one instance only applies while it is selected. */
+  instance: string; now: number; context: DetailContext;
+}) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [failed, setFailed] = useState(false);
   const listId = useId();
-  const ordered = [...findings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
-  const shown = expanded ? ordered : ordered.slice(0, LISTED);
-  const extraCount = findings.length - LISTED;
+  const dismissedId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const loading = dismissals.dismissed === null;
+  const ordered = [...findings].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+    .map((finding) => ({ finding, entries: dismissalsOf(finding, dismissals.dismissed ?? [], instance, now) }));
+  const active = ordered.filter(({ entries }) => entries.length === 0);
+  const hidden = ordered.filter(({ entries }) => entries.length > 0);
+  const shown = expanded ? active : active.slice(0, LISTED);
+  const extraCount = active.length - LISTED;
+  const save = (change: Promise<void>) => {
+    setFailed(false);
+    // The used button disappears with its row; keep the keyboard focus in the card.
+    change.then(() => cardRef.current?.focus({ preventScroll: true }), () => setFailed(true));
+  };
   return (
     // Clipping without overflow-hidden lets the scrollbars of the detail tables stick to the page.
     <Card className="overflow-clip">
@@ -415,17 +495,39 @@ export function StatisticsFindings({ findings, context }: { findings: Finding[];
         </CardTitle>
       </CardHeader>
       <CardContent className="p-0">
-        {shown.length === 0 ? <p className="py-4 text-center text-sm text-gray-500 dark:text-gray-400">{t('pages.statistics.noFindings')}</p> : (
-          <ul id={listId} className="divide-y divide-gray-100 dark:divide-gray-700">
-            {shown.map((finding) => <FindingItem key={finding.key} finding={finding} context={context} />)}
-          </ul>
-        )}
-        {extraCount > 0 && (
-          <button type="button" aria-expanded={expanded} aria-controls={listId}
-            className={`${linkClass} m-3 px-1 text-xs`} onClick={() => setExpanded((value) => !value)}>
-            {expanded ? t('pages.statistics.showFewer') : t('pages.statistics.showMore', { count: extraCount })}
-          </button>
-        )}
+        <div ref={cardRef} tabIndex={-1} className="focus:outline-none">
+          {failed && <p role="alert" className="px-4 py-3 text-sm text-red-600 dark:text-red-400">{t('pages.statistics.dismissError')}</p>}
+          {loading ? <p role="status" className="py-4 text-center text-sm text-gray-500 dark:text-gray-400">{t('app.loading')}</p>
+            : shown.length === 0 ? <p className="py-4 text-center text-sm text-gray-500 dark:text-gray-400">{t('pages.statistics.noFindings')}</p> : (
+              <ul id={listId} className="divide-y divide-gray-100 dark:divide-gray-700">
+                {shown.map(({ finding }) => <FindingItem key={`${finding.type}-${finding.subject}`} finding={finding} context={context}
+                  onDismiss={(identity, days) => save(dismissals.dismiss(identity, days))} />)}
+              </ul>
+            )}
+          {!loading && (extraCount > 0 || hidden.length > 0) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 p-3 text-xs">
+              {extraCount > 0 && (
+                <button type="button" aria-expanded={expanded} aria-controls={listId}
+                  className={`${linkClass} px-1`} onClick={() => setExpanded((value) => !value)}>
+                  {expanded ? t('pages.statistics.showFewer') : t('pages.statistics.showMore', { count: extraCount })}
+                </button>
+              )}
+              {hidden.length > 0 && (
+                <button type="button" aria-expanded={showDismissed} aria-controls={dismissedId}
+                  className={`${linkClass} ml-auto inline-flex items-center gap-1 px-1`} onClick={() => setShowDismissed((value) => !value)}>
+                  {t('pages.statistics.dismissedCount', { count: hidden.length })}
+                  <ChevronRight className={`h-3.5 w-3.5 transition-transform ${showDismissed ? 'rotate-90' : ''}`} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+          {showDismissed && hidden.length > 0 && (
+            <ul id={dismissedId} className="divide-y divide-gray-100 border-t border-gray-100 bg-gray-50 dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-900/30">
+              {hidden.map(({ finding, entries }) => <DismissedItem key={`${finding.type}-${finding.subject}`} finding={finding} entries={entries} context={context}
+                onRestore={(all) => save(dismissals.restore(all ? dismissalsOfType(finding.type, dismissals.dismissed ?? [], instance, now) : entries))} />)}
+            </ul>
+          )}
+        </div>
       </CardContent>
     </Card>
   );

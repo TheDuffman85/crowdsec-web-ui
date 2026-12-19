@@ -197,6 +197,7 @@ test('OIDC users are listed read-only and can be deleted', async () => {
   const oidcUser = database.upsertOidcUser({ username: 'sso-user', role: 'read-only', issuer: 'https://idp.example', subject: 'sub-1' });
   database.db.prepare(`INSERT INTO saved_search_filters (id, owner_id, name, query, created_at, updated_at)
     VALUES ('filter-1', ?, 'Mine', 'ip:1.2.3.4', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`).run(oidcUser.id);
+  database.db.prepare("INSERT INTO dismissed_findings VALUES (?, 'all', 'network', 'Example', 1, NULL)").run(oidcUser.id);
   const oidcCookie = createAuthSessionCookie(database, { userId: oidcUser.id, username: 'sso-user', role: 'read-only', authMethod: 'oidc' });
 
   const listed = (await listUsers(controller, adminCookie)).find((user) => user.username === 'sso-user');
@@ -212,6 +213,7 @@ test('OIDC users are listed read-only and can be deleted', async () => {
   expect(deleted.status).toBe(200);
   expect(database.getAuthUserById(oidcUser.id)).toBeNull();
   expect(database.db.prepare('SELECT COUNT(*) AS count FROM saved_search_filters WHERE owner_id = ?').get(oidcUser.id)).toEqual({ count: 0 });
+  expect(database.db.prepare('SELECT COUNT(*) AS count FROM dismissed_findings WHERE owner_id = ?').get(oidcUser.id)).toEqual({ count: 0 });
 
   const afterDelete = await controller.fetch(new Request('http://localhost/crowdsec/api/config', { headers: { cookie: oidcCookie } }));
   expect(afterDelete.status).toBe(401);

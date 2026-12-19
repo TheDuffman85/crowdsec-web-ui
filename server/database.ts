@@ -2634,13 +2634,14 @@ export class CrowdsecDatabase {
     })();
   }
 
-  /** Deletes an account together with its passkeys, preferences and saved search filters. */
+  /** Deletes an account together with its passkeys, preferences, saved search filters and dismissed findings. */
   deleteAuthUser(id: number): boolean {
     return this.db.transaction(() => {
       this.db.prepare('DELETE FROM webauthn_credentials WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM user_preferences WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM saved_search_filters WHERE owner_id = ?').run(id);
       this.db.prepare('DELETE FROM recent_search_filters WHERE owner_id = ?').run(id);
+      this.db.prepare('DELETE FROM dismissed_findings WHERE owner_id = ?').run(id);
       return this.db.prepare('DELETE FROM auth_users WHERE id = ?').run(id).changes > 0;
     })();
   }
@@ -2747,10 +2748,10 @@ export class CrowdsecDatabase {
 
   /**
    * Links an SSO identity to a local account. If the identity already has a separate SSO-only
-   * account, that account is merged: its saved search filters move over and it is removed. A link
-   * the owner verified ends the account's other sessions; one matched by username does not, because
-   * that sign-in must have no effect on local sessions. Merging must not bring back a disabled
-   * account, so one is left alone.
+   * account, that account is merged: its saved search filters and dismissed findings move over and
+   * it is removed. A link the owner verified ends the account's other sessions; one matched by
+   * username does not, because that sign-in must have no effect on local sessions. Merging must not
+   * bring back a disabled account, so one is left alone.
    * Returns false when the identity belongs to a disabled account or one with local credentials.
    */
   linkOidcIdentity(userId: number, identity: OidcUserUpsertParams, method: OidcLinkMethod): boolean {
@@ -2763,6 +2764,7 @@ export class CrowdsecDatabase {
         if (owner.password_hash || owner.disabled) return false;
         // A filter whose name the local account already uses stays behind and is removed with the account.
         this.db.prepare('UPDATE OR IGNORE saved_search_filters SET owner_id = ? WHERE owner_id = ?').run(target.id, owner.id);
+        this.db.prepare('UPDATE OR IGNORE dismissed_findings SET owner_id = ? WHERE owner_id = ?').run(target.id, owner.id);
         this.deleteAuthUser(owner.id);
       }
 
@@ -3806,6 +3808,16 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     );
     CREATE INDEX IF NOT EXISTS ${schema}.idx_recent_search_filters_owner_used
       ON recent_search_filters(owner_id, used_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS ${schema}.dismissed_findings (
+      owner_id INTEGER NOT NULL,
+      instance TEXT NOT NULL,
+      type TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      dismissed_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER,
+      PRIMARY KEY(owner_id, instance, type, subject)
+    );
 
     CREATE TABLE IF NOT EXISTS ${schema}.pending_alert_deletions (
       alert_id TEXT PRIMARY KEY,

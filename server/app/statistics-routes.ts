@@ -7,6 +7,14 @@ import {
   STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, addStatisticsDays, statisticsDay, type StatisticsDetailRequest, type StatisticsFilters,
 } from '../../shared/statistics';
 
+/** Whether `value` is a machine key, `[instance ID, machine ID]`, of a visible instance. */
+export function isMachineKey(value: unknown, visible: string[]): boolean {
+  try {
+    const key = typeof value === 'string' ? JSON.parse(value) : value;
+    return Array.isArray(key) && key.length === 2 && key.every((v) => typeof v === 'string') && visible.includes(key[0]);
+  } catch { return false; }
+}
+
 export function registerStatisticsRoutes(options: {
   app: Hono; config: RuntimeConfig; statistics: StatisticsService;
   ensureAuth: any; ensureCanManageSettings: (context: any) => Response | null | undefined;
@@ -44,12 +52,6 @@ export function registerStatisticsRoutes(options: {
       if (q[field] !== undefined && (!q[field].trim() || q[field].length > 256)) return `Invalid ${field}`;
     }
     return filters;
-  };
-  const isMachineKey = (value: unknown, visible: string[] = config.instances.map((i) => i.id)): boolean => {
-    try {
-      const key = typeof value === 'string' ? JSON.parse(value) : value;
-      return Array.isArray(key) && key.length === 2 && key.every((v) => typeof v === 'string') && visible.includes(key[0]);
-    } catch { return false; }
   };
   const unavailable = (context: any, error: unknown) => {
     console.warn('Statistics request failed:', error instanceof Error ? error.message : String(error));

@@ -24,6 +24,7 @@ import { useRemediationTypeLabel } from '../lib/remediationTypes';
 import { usePeriodChange } from '../lib/periodChange';
 import { BanAllButton, DecisionAddedBadge, DecisionIconButton, StatisticsFindings, type DecisionDraft, type Finding } from '../components/StatisticsFindings';
 import { fetchConfig, lookupManualDecisions } from '../lib/api';
+import { useDismissedFindings } from '../lib/dismissedFindings';
 import { pendingBanValues } from '../lib/pendingBans';
 import { sessionFetch } from '../lib/sessionFetch';
 import { apiUrl } from '../lib/basePath';
@@ -434,6 +435,10 @@ export function Statistics() {
 
   const configuration = config?.statistics ?? data?.configuration;
   const instances = config?.instances || [];
+  // With one visible instance, its own view and the combined one are the same: new dismissals apply to
+  // both, and ones made for that instance while others were visible still hide their findings.
+  const dismissals = useDismissedFindings(instances.length > 1 ? instance : 'all');
+  const dismissalInstance = instances.length === 1 ? instances[0].id : instance;
   // Bans start with the default from Settings; IPs that came back after a remediation and network ranges
   // get a longer one, but never shorter than the default.
   const defaultDuration = config?.manual_decision_default_duration || DEFAULT_MANUAL_DECISION_DURATION;
@@ -692,27 +697,27 @@ export function Statistics() {
     // Each instance has its own list, so findings use the alerts from instances that do not use the scenario that way.
     const attackScenarios = data.scenarios.map((row) => (row.detected ? { ...row, ...row.detected } : row)).filter((row) => row.count > 0);
     // A machine without alerts may have a stopped agent or broken acquisition.
-    data.quietMachines.forEach((row) => findings.push({ key: `quiet-${row.value}`, severity: 'warning',
+    data.quietMachines.forEach((row) => findings.push({ type: 'quiet-machine', subject: row.value, severity: 'warning',
       text: t('pages.statistics.findingQuietMachine', { machine: machineName(row.value, row.label), count: formatNumber(row.previous) }),
       detail: { kind: 'machines', machines: [row.value] } }));
     // Alerts that never lead to a remediation point at a profile gap.
     const unremediated = attackScenarios.filter((row) => row.remediations === 0);
     unremediated.filter((row) => !isRemediatedElsewhere(row.label) && row.count >= FINDINGS.unremediatedScenarioAlerts).forEach((row) => findings.push({
-      key: `unremediated-${row.label}`, severity: 'warning',
+      type: 'unremediated-scenario', subject: row.label, severity: 'warning',
       text: t('pages.statistics.findingUnremediatedScenario', { scenario: row.label, count: formatNumber(row.count), ips: formatNumber(row.uniqueIPs) }),
       help: { text: t('pages.statistics.findingUnremediatedScenarioHelp'), href: PROFILE_DOCS },
       action: { label: t('pages.statistics.showScenario'), onSelect: () => update({ scenario: row.label }) },
       detail: { kind: 'ips', scenario: row.label, detected: true, decision: scenarioDraft(row.label) },
     }));
     if (data.totals.returnedAfterRemediation > 0) {
-      findings.push({ key: 'returned', severity: 'warning',
+      findings.push({ type: 'returned-ips', subject: '', severity: 'warning',
         text: t('pages.statistics.findingReturnedAfterRemediation', { count: formatNumber(data.totals.returnedAfterRemediation) }),
         help: { text: t('pages.statistics.findingReturnedAfterRemediationHelp'), href: `${PROFILE_DOCS}#duration_expr` },
         detail: { kind: 'returned', history: compare, decision: { reason: t('pages.statistics.reasonReturned'), duration: returnedDuration } } });
     }
     if (compare) {
       data.increases.filter((row) => row.current >= FINDINGS.spikeAlerts && row.current >= row.previous * FINDINGS.spikeFactor).forEach((row) => findings.push({
-        key: `spike-${row.value}`, severity: 'warning',
+        type: 'machine-spike', subject: row.value, severity: 'warning',
         text: t('pages.statistics.findingMachineSpike', { machine: machineName(row.value, row.label), current: formatNumber(row.current), previous: formatNumber(row.previous) }),
         action: { label: t('pages.statistics.showMachine'), onSelect: () => update({ machine: row.value }) },
         detail: { kind: 'machines', machines: [row.value] },
@@ -722,7 +727,7 @@ export function Statistics() {
     // Rejected challenge submissions get their own finding from the bot-detection summary below.
     unremediated.filter((row) => isInBandScenario(row.label) && row.label !== REJECTED_CHALLENGE_SCENARIO && row.count >= FINDINGS.inBandAlerts
       && row.remediatedIPsAnyScenario < row.uniqueIPs).forEach((row) => findings.push({
-      key: `inband-${row.label}`, severity: 'info',
+      type: 'in-band-scenario', subject: row.label, severity: 'info',
       text: t(row.remediatedIPsAnyScenario > 0 ? 'pages.statistics.findingInBandScenario' : 'pages.statistics.findingInBandScenarioNone',
         { scenario: row.label, count: formatNumber(row.count), ips: formatNumber(row.uniqueIPs), remediated: formatNumber(row.remediatedIPsAnyScenario) }),
       help: { text: t('pages.statistics.findingInBandScenarioHelp') },
@@ -738,7 +743,7 @@ export function Statistics() {
       const { ip, machine, scenario, country, network, target } = data.filters;
       const noBans = !(ip || machine || scenario || country || network || target) && data.botDetection.bans.remediations === 0;
       findings.push({
-        key: 'bot-detection-rejected', severity: noBans ? 'warning' : 'info',
+        type: noBans ? 'bot-bans-missing' : 'bot-rejected', subject: '', severity: noBans ? 'warning' : 'info',
         text: t(noBans ? 'pages.statistics.findingBotBansMissing' : rejected.remediatedIPsAnyScenario > 0 ? 'pages.statistics.findingBotRejected' : 'pages.statistics.findingBotRejectedNone',
           { count: formatNumber(rejected.alerts), ips: formatNumber(rejected.uniqueIPs), remediated: formatNumber(rejected.remediatedIPsAnyScenario) }),
         help: { text: t('pages.statistics.findingRejectedChallengeHelp') },
@@ -748,7 +753,7 @@ export function Statistics() {
     }
     if (compare) {
       attackScenarios.filter((row) => row.previous === 0).forEach((row) => findings.push({
-        key: `new-${row.label}`, severity: 'info',
+        type: 'new-scenario', subject: row.label, severity: 'info',
         text: t('pages.statistics.findingNewScenario', { scenario: row.label, count: formatNumber(row.count), ips: formatNumber(row.uniqueIPs) }),
         action: { label: t('pages.statistics.showScenario'), onSelect: () => update({ scenario: row.label }) },
         detail: { kind: 'ips', scenario: row.label, detected: true, decision: scenarioDraft(row.label) },
@@ -756,13 +761,13 @@ export function Statistics() {
     }
     const network = data.networks[0];
     if (network && data.totals.alerts > 0 && network.count / data.totals.alerts >= FINDINGS.networkShare && network.uniqueIPs >= FINDINGS.networkIPs) {
-      findings.push({ key: 'network', severity: 'info', text: t('pages.statistics.findingNetwork', {
+      findings.push({ type: 'network', subject: network.label, severity: 'info', text: t('pages.statistics.findingNetwork', {
         network: network.label, percent: Math.round(network.count / data.totals.alerts * 100), ips: formatNumber(network.uniqueIPs) }),
       help: { text: t('pages.statistics.findingNetworkHelp') },
       detail: { kind: 'ips', network: network.label, decision: { reason: t('pages.statistics.reasonNetwork', { network: network.label }), duration: defaultDuration, rangeDuration } } });
     }
     const scanners = data.attackers.filter((row) => row.machines >= FINDINGS.wideScannerMachines);
-    if (scanners.length) findings.push({ key: 'scanners', severity: 'info',
+    if (scanners.length) findings.push({ type: 'wide-scanners', subject: '', severity: 'info',
       text: t('pages.statistics.findingWideScanners', { count: scanners.length, machines: FINDINGS.wideScannerMachines }),
       detail: { kind: 'scanners', rows: scanners, decision: { reason: t('pages.statistics.reasonScanner'), duration: defaultDuration } } });
   }
@@ -970,7 +975,7 @@ export function Statistics() {
             hint={t('pages.statistics.returnedAfterRemediationHelp')} />
         </SummaryGrid>
 
-        <StatisticsFindings findings={findings} context={{
+        <StatisticsFindings findings={findings} dismissals={dismissals} instance={dismissalInstance} now={now} context={{
           ...findingContext, archiveKey: `${data.revision}:${data.configuration.settings.retentionDays}`,
         }} />
 

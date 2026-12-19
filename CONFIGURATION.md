@@ -57,7 +57,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `server.port` | `3000` | HTTP listen port. | `CONFIG_SERVER_PORT` |
 | `server.basePath` | `""` | Optional URL prefix such as `/crowdsec`; no trailing slash. | `CONFIG_SERVER_BASE_PATH` |
 | `server.hostname` | Unset (`localhost`) | Hostname or IP address this installation identifies itself with to remote services. Email destinations announce it in SMTP `EHLO`; set a FQDN for mail servers that reject `localhost`. It is not a listen address. | `CONFIG_SERVER_HOSTNAME` |
-| `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
+| `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, dismissed findings, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
 | `storage.cacheDir` | `storage.dataDir` | Location of `cache.db`, the alert and decision cache. It is rebuilt from LAPI when lost, so it can live on fast local storage. | `CONFIG_STORAGE_CACHE_DIR` |
 | `storage.geonamesDir` | `/app/geonames` in Docker; `./geonames` locally | Local GeoNames snapshot used for location labels. | `CONFIG_STORAGE_GEONAMES_DIR` |
 | `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. Set to `""` to turn it off; the databases need about 150 MB of memory once loaded. | `CONFIG_STORAGE_IP_GEO_DIR` |
@@ -434,7 +434,7 @@ Operators and read-only users see only **Profile**. Administrators also see **Ge
 Administrators manage accounts under **Settings → Users**:
 
 - Create local users with a username, an initial password, and the `admin`, `operator`, or `read-only` role. Each role has the same permissions as OIDC users in the matching group:
-  - `read-only` users can view data and keep their own preferences and saved filters.
+  - `read-only` users can view data and keep their own preferences, saved filters, and dismissed findings.
   - `operator` users can also delete single decisions, for example to unblock an IP after a false positive. They cannot add decisions, delete alerts, run bulk deletions or per-IP cleanups, or change application-wide settings.
   - `admin` users have full access.
 - Change a local user's role, or disable and re-enable the account. Disabling ends the user's sessions.
@@ -691,6 +691,7 @@ The background job runs every `jobInterval` and works for at most `jobTimeBudget
 #### Reading the statistics
 
 - **Findings** highlight quiet machines, traffic spikes, recurring IPs, new scenarios, dominant networks, and gaps in remediation. Expand a finding to inspect individual IPs, ranges, or a machine's activity. **Ban all** and **Block all** skip allowlisted values unless you confirm a bypass.
+- Hide a finding you have already dealt with through its eye icon, for good or for 30 days. It stays hidden when its counts change. Quiet machines, returning IPs, and wide scanners can only be hidden for 30 days, so that new activity or a later outage is not missed. Findings about AppSec in-band blocks can also be dismissed all at once. **Dismissed** below the list shows hidden findings that currently apply and restores them. Dismissed findings are stored with your account, or shared when dashboard authentication is disabled. With several instances, a finding dismissed under **All instances** is hidden everywhere; one dismissed on a single instance is only hidden there, except for findings about a machine, which are hidden in both views.
 - Scenarios configured for manual decisions are excluded from findings about new scenarios and missing remediations on that instance. Other instances can still report them.
 - **Remediation coverage** measures the share of attacking IPs that received a ban, captcha, or another decision. Select a scenario to filter the page. Bot detection shows flagged and rejected challenges and the share of affected IPs that received a remediation.
 - Rankings show attacking IPs, attacked machines, targets, countries, and networks. Choose the top 10, 20, or 50. Links to individual alerts work while their details remain cached.
