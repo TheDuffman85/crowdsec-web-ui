@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "सूचनाएं लोड हो रही हैं...",
   "pages.notifications.loadingMore": "और सूचनाएं लोड हो रही हैं...",
   "pages.notifications.markRead": "पढ़ा हुआ चिह्नित करें",
+  "pages.notifications.markReadOnDelivery": "डिलीवर होने पर पढ़ा हुआ चिह्नित करें",
+  "pages.notifications.markReadOnDeliveryHelp": "इस नियम की सूचनाएं केवल तभी अपठित दिखेंगी जब कोई डिलीवरी विफल हो या कोई चुना गया गंतव्य सक्षम न हो.",
   "pages.notifications.markSelectedRead": "चयनित को पढ़ा हुआ चिह्नित करें",
   "pages.notifications.maximumCveAgeDays": "अधिकतम CVE आयु (दिन)",
   "pages.notifications.method": "विधि",

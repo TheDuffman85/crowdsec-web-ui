@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "Carregando notificações...",
   "pages.notifications.loadingMore": "Carregando mais notificações...",
   "pages.notifications.markRead": "Marcar como lida",
+  "pages.notifications.markReadOnDelivery": "Marcar como lida após a entrega",
+  "pages.notifications.markReadOnDeliveryHelp": "As notificações desta regra só aparecem como não lidas se uma entrega falhar ou se nenhum destino selecionado estiver ativado.",
   "pages.notifications.markSelectedRead": "Marcar selecionadas como lidas",
   "pages.notifications.maximumCveAgeDays": "Idade máxima da CVE (dias)",
   "pages.notifications.method": "Método",

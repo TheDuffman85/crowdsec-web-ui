@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "Chargement des notifications...",
   "pages.notifications.loadingMore": "Chargement de notifications supplémentaires...",
   "pages.notifications.markRead": "Marquer comme lue",
+  "pages.notifications.markReadOnDelivery": "Marquer comme lue après l’envoi",
+  "pages.notifications.markReadOnDeliveryHelp": "Les notifications de cette règle n’apparaissent comme non lues que si un envoi échoue ou si aucune destination sélectionnée n’est activée.",
   "pages.notifications.markSelectedRead": "Marquer la sélection comme lue",
   "pages.notifications.maximumCveAgeDays": "Âge maximal des CVE (jours)",
   "pages.notifications.method": "Méthode",

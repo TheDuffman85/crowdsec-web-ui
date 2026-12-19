@@ -198,7 +198,7 @@ describe('CrowdsecDatabase storage layout', () => {
 
     expect(db.listNotificationChannels()).toEqual([expect.objectContaining({ id: 'channel-1', name: 'Ops' })]);
     expect(db.listNotificationRules()).toEqual([
-      expect.objectContaining({ id: 'rule-legacy', name: 'Legacy threshold', severity: 'warning' }),
+      expect.objectContaining({ id: 'rule-legacy', name: 'Legacy threshold', severity: 'warning', mark_read_on_delivery: 0 }),
     ]);
     expect(db.listNotifications()).toEqual([expect.objectContaining({
       id: 'notif-legacy',
@@ -259,6 +259,36 @@ describe('CrowdsecDatabase storage layout', () => {
     expect(db.listNotificationIncidentsByRule('rule-legacy')).toHaveLength(1);
     db.close();
     expect(existsSync(path.join(dataDir, 'crowdsec.db'))).toBe(true);
+  });
+
+  test('adds the mark-read option to the rules of an existing state.db', () => {
+    const dataDir = createDataDir();
+    const state = createLegacyDatabase(path.join(dataDir, 'state.db'));
+    state.exec(`
+      CREATE TABLE notification_rules (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        severity TEXT NOT NULL,
+        channel_ids_json TEXT NOT NULL,
+        config_json TEXT NOT NULL
+      );
+      INSERT INTO notification_rules VALUES
+        ('rule-1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'Bans', 'ip-ban', 1, 'warning', '["channel-1"]', '{}');
+    `);
+    state.close();
+
+    // The second start finds the column already there.
+    for (let start = 0; start < 2; start += 1) {
+      const db = new CrowdsecDatabase({ dataDir });
+      expect(db.listNotificationRules()).toEqual([
+        expect.objectContaining({ id: 'rule-1', channel_ids_json: '["channel-1"]', mark_read_on_delivery: 0 }),
+      ]);
+      db.close();
+    }
   });
 
   test('adds the user management columns to an existing state.db', () => {

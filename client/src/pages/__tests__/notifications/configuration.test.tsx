@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Notifications } from '../../Notifications';
-import { createNotificationChannel, createNotificationRule, fetchConfig, fetchNotificationSettings, fetchNotificationsPaginated, markNotificationRead } from '../../../lib/api';
+import { createNotificationChannel, createNotificationRule, fetchConfig, fetchNotificationSettings, fetchNotificationsPaginated, markNotificationRead, updateNotificationRule } from '../../../lib/api';
 
 describe('Notifications page configuration', () => {
   test('hides notification management controls when read-only but keeps mark-read available', async () => {
@@ -33,7 +33,7 @@ describe('Notifications page configuration', () => {
           type: 'alert-threshold',
           enabled: true,
           severity: 'warning',
-          channel_ids: ['channel-1'],
+          channel_ids: ['channel-1'], mark_read_on_delivery: false,
           config: {
             window_minutes: 60,
             alert_threshold: 5,
@@ -300,6 +300,53 @@ describe('Notifications page configuration', () => {
     expect(within(modal).getByText('mqtt')).toBeInTheDocument();
   });
 
+  test('offers marking as read on delivery only while a destination is selected', async () => {
+    const user = userEvent.setup();
+    render(<Notifications />);
+
+    await user.click(await screen.findByRole('button', { name: 'Add Rule' }));
+    const modal = screen.getByRole('dialog', { name: 'New Rule' });
+    const toggle = within(modal).getByRole('switch', { name: 'Mark as read when delivered' });
+    const destination = within(modal).getByRole('checkbox', { name: /Ops MQTT/ });
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+
+    await user.click(destination);
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
+
+    await user.click(destination);
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+
+    await user.type(within(modal).getByLabelText('Name'), 'Quiet rule');
+    await user.click(within(modal).getByRole('button', { name: /save rule/i }));
+    await waitFor(() => expect(createNotificationRule).toHaveBeenLastCalledWith(expect.objectContaining({
+      channel_ids: [],
+      mark_read_on_delivery: false,
+    })));
+  });
+
+  test('loads and saves marking as read on delivery for an existing rule', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNotificationSettings).mockResolvedValue(buildSettings({
+      rules: [{
+        id: 'rule-1', name: 'Quiet rule', type: 'application-update', enabled: true, severity: 'info',
+        channel_ids: ['channel-1'], mark_read_on_delivery: true, config: {},
+        created_at: '2026-03-28T12:00:00.000Z', updated_at: '2026-03-28T12:00:00.000Z',
+      }],
+    }));
+    render(<Notifications />);
+
+    await user.click(await screen.findByRole('button', { name: 'Edit rule' }));
+    expect(screen.getByRole('switch', { name: 'Mark as read when delivered' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: /save rule/i }));
+    await waitFor(() => expect(updateNotificationRule).toHaveBeenCalledWith('rule-1', expect.objectContaining({
+      channel_ids: ['channel-1'],
+      mark_read_on_delivery: true,
+    })));
+  });
+
   test('keeps recent notifications newest-first while restoring destination and rule order after remounting', async () => {
     window.localStorage.setItem('crowdsec-web-ui:notifications:notification-order', JSON.stringify(['notif-1', 'notif-2']));
     window.localStorage.setItem('crowdsec-web-ui:notifications:destination-order', JSON.stringify(['channel-2', 'channel-1']));
@@ -345,7 +392,7 @@ describe('Notifications page configuration', () => {
           type: 'alert-threshold',
           enabled: true,
           severity: 'warning',
-          channel_ids: ['channel-1'],
+          channel_ids: ['channel-1'], mark_read_on_delivery: false,
           config: {
             window_minutes: 60,
             alert_threshold: 10,
@@ -360,7 +407,7 @@ describe('Notifications page configuration', () => {
           type: 'new-cve',
           enabled: true,
           severity: 'critical',
-          channel_ids: ['channel-2'],
+          channel_ids: ['channel-2'], mark_read_on_delivery: false,
           config: {
             max_cve_age_days: 14,
             filters: {
@@ -467,7 +514,7 @@ describe('Notifications page configuration', () => {
     await user.type(screen.getByLabelText('Name'), 'LAPI health');
     await user.clear(screen.getByLabelText('Outage Threshold (seconds)'));
     await user.type(screen.getByLabelText('Outage Threshold (seconds)'), '90');
-    await user.click(screen.getAllByRole('switch')[1]);
+    await user.click(screen.getByRole('switch', { name: /send recovery notification/i }));
     await user.click(screen.getByRole('button', { name: /save rule/i }));
 
     expect(createNotificationRule).toHaveBeenCalledWith(expect.objectContaining({
@@ -499,8 +546,8 @@ describe('Notifications page configuration', () => {
     await user.type(screen.getByLabelText('Country Filter (ISO Codes)'), 'us, DE');
     await user.type(screen.getByLabelText('Scenario Contains'), 'ssh');
     await user.type(screen.getByLabelText('Target Contains'), 'sshd');
-    await user.click(screen.getAllByRole('switch')[1]);
-    await user.click(screen.getAllByRole('switch')[2]);
+    await user.click(screen.getByRole('switch', { name: /include simulated decisions/i }));
+    await user.click(screen.getByRole('switch', { name: /exclude selected countries/i }));
     await user.click(screen.getByRole('button', { name: /save rule/i }));
 
     expect(createNotificationRule).toHaveBeenCalledWith(expect.objectContaining({
@@ -643,7 +690,7 @@ describe('Notifications page configuration', () => {
           type: 'new-cve',
           enabled: true,
           severity: 'warning',
-          channel_ids: [],
+          channel_ids: [], mark_read_on_delivery: false,
           config: {
             max_cve_age_days: 14,
             filters: {

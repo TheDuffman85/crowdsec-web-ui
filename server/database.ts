@@ -994,20 +994,20 @@ export class CrowdsecDatabase {
     `);
     this.deleteNotificationChannelStatement = this.stateQuery('DELETE FROM notification_channels WHERE id = $id');
     this.listNotificationRulesStatement = this.stateQuery(`
-      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, config_json
+      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, mark_read_on_delivery, config_json
       FROM notification_rules
       ORDER BY created_at DESC
     `);
     this.getNotificationRuleByIdStatement = this.stateQuery(`
-      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, config_json
+      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, mark_read_on_delivery, config_json
       FROM notification_rules
       WHERE id = $id
     `);
     this.upsertNotificationRuleStatement = this.stateQuery(`
       INSERT OR REPLACE INTO notification_rules (
-        id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, config_json
+        id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, mark_read_on_delivery, config_json
       )
-      VALUES ($id, $created_at, $updated_at, $name, $type, $enabled, $severity, $channel_ids_json, $config_json)
+      VALUES ($id, $created_at, $updated_at, $name, $type, $enabled, $severity, $channel_ids_json, $mark_read_on_delivery, $config_json)
     `);
     this.deleteNotificationRuleStatement = this.stateQuery('DELETE FROM notification_rules WHERE id = $id');
     this.listNotificationsPageStatement = this.stateQuery(`
@@ -2998,6 +2998,7 @@ export class CrowdsecDatabase {
     $enabled: number;
     $severity: string;
     $channel_ids_json: string;
+    $mark_read_on_delivery: number;
     $config_json: string;
   }): void {
     this.upsertNotificationRuleStatement.run({
@@ -3751,6 +3752,7 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
       enabled INTEGER NOT NULL DEFAULT 1,
       severity TEXT NOT NULL,
       channel_ids_json TEXT NOT NULL,
+      mark_read_on_delivery INTEGER NOT NULL DEFAULT 0,
       config_json TEXT NOT NULL
     );
 
@@ -3844,6 +3846,12 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     if (!authUserColumns.includes(column)) {
       db.exec(`ALTER TABLE ${schema}.auth_users ADD COLUMN ${column} TEXT`);
     }
+  }
+  // Column added after notification_rules was introduced.
+  const notificationRuleColumns = (db.prepare(`PRAGMA ${schema}.table_info(notification_rules)`).all() as Array<{ name: string }>)
+    .map((column) => column.name);
+  if (!notificationRuleColumns.includes('mark_read_on_delivery')) {
+    db.exec(`ALTER TABLE ${schema}.notification_rules ADD COLUMN mark_read_on_delivery INTEGER NOT NULL DEFAULT 0`);
   }
   // Only new installations enable authentication by default; migrated ones keep their previous state.
   db.prepare(`INSERT OR IGNORE INTO ${schema}.settings (key, value) VALUES ('auth_existing_install_default_disabled', ?)`)

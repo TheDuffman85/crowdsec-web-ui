@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "Benachrichtigungen werden geladen...",
   "pages.notifications.loadingMore": "Weitere Benachrichtigungen werden geladen...",
   "pages.notifications.markRead": "Als gelesen markieren",
+  "pages.notifications.markReadOnDelivery": "Nach Zustellung als gelesen markieren",
+  "pages.notifications.markReadOnDeliveryHelp": "Benachrichtigungen dieser Regel erscheinen nur dann als ungelesen, wenn eine Zustellung fehlschlägt oder kein ausgewähltes Ziel aktiviert ist.",
   "pages.notifications.markSelectedRead": "Ausgewählte als gelesen markieren",
   "pages.notifications.maximumCveAgeDays": "Maximales CVE-Alter (Tage)",
   "pages.notifications.method": "Methode",

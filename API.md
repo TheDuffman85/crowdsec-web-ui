@@ -479,9 +479,12 @@ Rule create/update body:
   "enabled": true,
   "severity": "warning",
   "channel_ids": ["channel-id"],
+  "mark_read_on_delivery": false,
   "config": {}
 }
 ```
+
+`mark_read_on_delivery` is optional. When `true`, notifications are saved as read if every enabled destination accepted them; they stay unread when a delivery fails or no destination is enabled. If omitted, new rules use `false` and updates keep the saved value.
 
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 

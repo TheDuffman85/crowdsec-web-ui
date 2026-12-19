@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "Загрузка уведомлений...",
   "pages.notifications.loadingMore": "Загрузка дополнительных уведомлений...",
   "pages.notifications.markRead": "Отметить прочитанным",
+  "pages.notifications.markReadOnDelivery": "Отмечать прочитанным после доставки",
+  "pages.notifications.markReadOnDeliveryHelp": "Уведомления этого правила отображаются как непрочитанные, только если доставка не удалась или ни одно выбранное назначение не включено.",
   "pages.notifications.markSelectedRead": "Отметить выбранные прочитанными",
   "pages.notifications.maximumCveAgeDays": "Максимальный возраст CVE (дни)",
   "pages.notifications.method": "Метод",

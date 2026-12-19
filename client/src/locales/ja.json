@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "通知を読み込み中...",
   "pages.notifications.loadingMore": "さらに通知を読み込み中...",
   "pages.notifications.markRead": "既読にする",
+  "pages.notifications.markReadOnDelivery": "送信できたら既読にする",
+  "pages.notifications.markReadOnDeliveryHelp": "このルールの通知は、送信に失敗した場合、または選択した送信先がすべて無効な場合にのみ未読として表示されます。",
   "pages.notifications.markSelectedRead": "選択項目を既読にする",
   "pages.notifications.maximumCveAgeDays": "CVE の最大経過日数（日）",
   "pages.notifications.method": "メソッド",

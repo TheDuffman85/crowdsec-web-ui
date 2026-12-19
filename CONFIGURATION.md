@@ -715,6 +715,8 @@ Rules run against locally cached CrowdSec data, create in-app notifications, rec
 
 Every rule has a name, severity (`info`, `warning`, `critical`), incident deduplication, and destination channels. Alert rules filter scenario, target, and simulation state; the scenario filter can include or exclude matching names. `IP Ban` and `New Alert/Decision` also accept exact IP/CIDR filters, and `IP Ban` can include or exclude country codes. `Window Minutes` sets the rolling lookback for each rule evaluation; `Alert Spike` also compares it with the preceding period of equal length. It does not set how often rules are evaluated.
 
+With **Mark as read when delivered**, a rule's notifications are saved as already read once every enabled destination of the rule accepted them, so they do not raise the unread badge. They stay in the notification list. A notification remains unread when any delivery fails or the rule has no enabled destination. Read state is shared, so this applies to all users. The option is off by default and does not change existing notifications.
+
 | Rule type | Behavior |
 | --- | --- |
 | `Alert Spike` | Compares the current window with the previous window and triggers when percentage increase and minimum alert count are exceeded. |

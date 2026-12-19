@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "加载通知中...",
   "pages.notifications.loadingMore": "正在加载更多通知...",
   "pages.notifications.markRead": "标记已读",
+  "pages.notifications.markReadOnDelivery": "送达后标记为已读",
+  "pages.notifications.markReadOnDeliveryHelp": "仅当发送失败或所选渠道均未启用时，本规则的通知才会显示为未读。",
   "pages.notifications.markSelectedRead": "标记已读",
   "pages.notifications.maximumCveAgeDays": "CVE 最大天数",
   "pages.notifications.method": "方法",

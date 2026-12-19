@@ -1160,6 +1160,8 @@
   "pages.notifications.loading": "알림을 불러오는 중...",
   "pages.notifications.loadingMore": "알림을 더 불러오는 중...",
   "pages.notifications.markRead": "읽음으로 표시",
+  "pages.notifications.markReadOnDelivery": "전송되면 읽음으로 표시",
+  "pages.notifications.markReadOnDeliveryHelp": "이 규칙의 알림은 전송에 실패했거나 선택한 수신처가 모두 비활성화된 경우에만 읽지 않음으로 표시됩니다.",
   "pages.notifications.markSelectedRead": "선택 항목 읽음으로 표시",
   "pages.notifications.maximumCveAgeDays": "최대 CVE 경과 일수",
   "pages.notifications.method": "메서드",

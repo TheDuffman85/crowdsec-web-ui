@@ -1160,6 +1160,8 @@
   "pages.notifications.loading": "Loading notifications...",
   "pages.notifications.loadingMore": "Loading more notifications...",
   "pages.notifications.markRead": "Mark read",
+  "pages.notifications.markReadOnDelivery": "Mark as read when delivered",
+  "pages.notifications.markReadOnDeliveryHelp": "Notifications from this rule show up as unread only if a delivery fails or no selected destination is enabled.",
   "pages.notifications.markSelectedRead": "Mark Selected Read",
   "pages.notifications.maximumCveAgeDays": "Maximum CVE Age (days)",
   "pages.notifications.method": "Method",

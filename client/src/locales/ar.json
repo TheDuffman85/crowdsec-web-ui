@@ -1158,6 +1158,8 @@
   "pages.notifications.loading": "جار تحميل الإشعارات...",
   "pages.notifications.loadingMore": "جار تحميل المزيد من الإشعارات...",
   "pages.notifications.markRead": "تعليم كمقروء",
+  "pages.notifications.markReadOnDelivery": "تعليم كمقروء عند التسليم",
+  "pages.notifications.markReadOnDeliveryHelp": "تظهر إشعارات هذه القاعدة كغير مقروءة فقط إذا فشل التسليم أو لم تكن أي وجهة محددة مفعّلة.",
   "pages.notifications.markSelectedRead": "تعليم المحدد كمقروء",
   "pages.notifications.maximumCveAgeDays": "أقصى عمر CVE (أيام)",
   "pages.notifications.method": "الطريقة",
