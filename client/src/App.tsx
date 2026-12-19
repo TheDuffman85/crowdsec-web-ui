@@ -12,7 +12,6 @@ import { readAuthReturnTo } from '../../shared/authReturnTo';
 import { getBasePath } from "./lib/basePath";
 import { normalizeLanguagePreference, useI18n } from "./lib/i18n";
 import { isSignedOutPath, normalizeThemeMode, ThemeContext, useTheme } from "./lib/theme";
-import { normalizeFontPreference, useFont } from "./lib/font";
 
 const Statistics = lazy(async () => ({ default: (await import('./pages/Statistics')).Statistics }));
 const Dashboard = lazy(async () => ({ default: (await import('./pages/Dashboard')).Dashboard }));
@@ -46,10 +45,8 @@ function RouteFallback() {
 function useUserPreferenceSync() {
   const { authenticated, preferences, user } = useAuth();
   const { setLanguagePreference } = useI18n();
-  const { setFontPreference } = useFont();
   const userId = user?.userId;
   const language = preferences?.language;
-  const font = preferences?.font;
   const theme = preferences?.theme;
   const [, setTheme] = useContext(ThemeContext);
 
@@ -60,8 +57,7 @@ function useUserPreferenceSync() {
   useEffect(() => {
     if (!authenticated || userId === undefined) return;
     if (language) setLanguagePreference(normalizeLanguagePreference(language), { sync: false });
-    if (font) setFontPreference(normalizeFontPreference(font), { sync: false });
-  }, [authenticated, font, language, setFontPreference, setLanguagePreference, userId]);
+  }, [authenticated, language, setLanguagePreference, userId]);
 }
 
 function ProtectedProviders({ children }: { children: ReactNode }) {

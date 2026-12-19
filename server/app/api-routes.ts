@@ -832,7 +832,6 @@ const resolveSidebarVisibility = (context: HonoContext) => {
       : state.statisticsSidebarVisible,
   };
 };
-const FONT_PREFERENCE_PATTERN = /^[a-z0-9-]{1,64}$/;
 
 const managedByConfigResponse = (context: HonoContext, setting: string) => context.json({
   error: `${setting} is managed by the application configuration`,
@@ -1336,18 +1335,6 @@ app.put(`${config.basePath}/api/config/language`, ensureAuth, async (context) =>
     console.error('Error updating language preference:', error.message);
     return context.json({ error: 'Failed to update language preference' }, 500);
   }
-});
-
-app.put(`${config.basePath}/api/config/font`, ensureAuth, async (context) => {
-  const body = await context.req.json<{ font?: unknown }>().catch(() => null);
-  const font = body?.font;
-  if (typeof font !== 'string' || !FONT_PREFERENCE_PATTERN.test(font)) {
-    return context.json({ error: 'Invalid font preference' }, 400);
-  }
-  // Without users the browser keeps the font on its own.
-  const userId = preferenceUserId(context);
-  if (userId) await syncWorker.runExclusive(() => database.setUserPreference(userId, 'font', font));
-  return context.json({ success: true, font });
 });
 
 app.put(`${config.basePath}/api/config/theme`, ensureAuth, async (context) => {

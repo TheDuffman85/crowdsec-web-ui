@@ -423,7 +423,7 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 ### Personal settings
 
-Use **Settings → Profile** to choose your language, font, theme, and which of the Statistics, Metrics, and Allowlists links appear in the sidebar. Display preferences follow your account across browsers. With dashboard authentication disabled, the browser stores the font and theme locally. **Profile** remains editable in read-only mode.
+Use **Settings → Profile** to choose your language, theme, and which of the Statistics, Metrics, and Allowlists links appear in the sidebar. Display preferences follow your account across browsers. With dashboard authentication disabled, the browser stores the theme locally. **Profile** remains editable in read-only mode.
 
 Local accounts can also manage their password, TOTP, passkeys, and, when OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in).
 
@@ -499,7 +499,7 @@ https://<crowdsec-web-ui-host>/api/auth/oidc/callback
 - Include `openid` in the requested scopes. Add provider-specific scopes such as `groups` only when required.
 - Admin-group matches have full access; operator-group matches can also delete single decisions; read-only-group matches can view data and keep permitted preferences; unmatched users follow `auth.oidc.unmatchedRole` (`deny` by default). A user in several groups gets the role with the most access.
 - Set an unmatched fallback role only when every user who can sign in should receive it.
-- `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
+- `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
 - Identities use stable issuer and subject claims. Username collisions with local accounts remain separate.
 - Sessions have a 24-hour absolute lifetime. OIDC-only users cannot add local passkeys; password-backed local accounts retain passkey support.
 - Signing in on another device keeps existing SSO sessions. They follow the role from the latest SSO sign-in, also while a page is open. A denied sign-in ends them.
@@ -592,13 +592,14 @@ AppSec, bot-detection and latency sections appear only when CrowdSec emits those
 
 ### Branding
 
-Administrators can replace the application name, logo, and colors from **Settings > Branding**. The name is used in the sidebar, browser tab title, web app manifest, sign-in and setup pages, TOTP issuer, passkey relying-party name, test and application update notifications, and the `{{event.app_name}}` webhook template variable. The logo replaces the sidebar, sign-in, and setup logos as well as the browser favicon and home screen icon.
+Administrators can replace the application name, logo, font, and colors from **Settings > Branding**. The name is used in the sidebar, browser tab title, web app manifest, sign-in and setup pages, TOTP issuer, passkey relying-party name, test and application update notifications, and the `{{event.app_name}}` webhook template variable. The logo replaces the sidebar, sign-in, and setup logos as well as the browser favicon and home screen icon.
 
 - Names are limited to 60 characters; leave the field empty to restore `CrowdSec Web UI`.
 - Logos may be PNG, JPEG, GIF, WebP, or SVG images up to 512 KB. The image type is detected from the file content, and SVG logos are served with a sandboxed Content Security Policy.
 - An optional dark mode logo replaces the sidebar, sign-in, and setup logos while the dark theme is active. Without one, the main logo is used in both themes. The favicon and home screen icon always use the main logo.
 - Colors can be set separately for light and dark mode: an accent color, from which the full accent palette is generated, and a neutral tone (gray, slate, zinc, neutral, or stone) for backgrounds, borders, and text. Dark mode uses the light mode colors unless it has its own. Status colors such as red for bans stay unchanged. The settings page previews both modes and warns when the accent has low contrast.
 - The sidebar is dark in both modes by default. For each mode, it can be switched to a light sidebar or given its own background color; its text and icons adapt automatically. Dark mode does not inherit the light mode sidebar.
+- The font applies to everyone, including the sign-in and setup pages. Choose **System default**, **Match language** (a font matching each user's interface language), or a preset: Inter, IBM Plex Sans (also KR, JP, Arabic, and Devanagari), or Noto Sans SC. All preset fonts are served by the application itself and load only when used; nothing is requested from external font services. Characters a preset does not cover, such as Chinese or Arabic text with Inter, use the system font.
 - The server injects the branded title, icons, and colors into the page shell, so the page is branded before JavaScript loads.
 - Branding is stored in the application database and requires admin mode to change.
 

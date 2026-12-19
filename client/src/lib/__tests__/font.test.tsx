@@ -1,14 +1,13 @@
-import { act, render } from '@testing-library/react';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { FontProvider } from '../FontProvider';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { BrandingProvider } from '../../contexts/BrandingContext';
+import { useBranding } from '../../contexts/useBranding';
+import { FONT_PRESET_IDS, normalizeFontSetting, type FontSetting } from '../../../../shared/fonts';
 import {
   FONT_PRESETS,
   getFontStack,
   loadFontPreset,
-  normalizeFontPreference,
   resolveFontPreset,
-  useFont,
-  type FontContextValue,
   type FontPreset,
 } from '../font';
 import { I18nContext, type I18nContextValue, type SupportedLanguage } from '../i18n';
@@ -28,11 +27,15 @@ function rootFont() {
 }
 
 describe('font presets', () => {
-  test('normalizes stored preferences', () => {
-    expect(normalizeFontPreference('ibm-plex-sans-jp')).toBe('ibm-plex-sans-jp');
-    expect(normalizeFontPreference('auto')).toBe('auto');
-    expect(normalizeFontPreference('Comic Sans')).toBe('system');
-    expect(normalizeFontPreference(null)).toBe('system');
+  test('normalizes stored settings', () => {
+    expect(normalizeFontSetting('ibm-plex-sans-jp')).toBe('ibm-plex-sans-jp');
+    expect(normalizeFontSetting('auto')).toBe('auto');
+    expect(normalizeFontSetting('Comic Sans')).toBe('system');
+    expect(normalizeFontSetting(null)).toBe('system');
+  });
+
+  test('provides font files for every setting the server accepts', () => {
+    expect(FONT_PRESETS.map((preset) => preset.id)).toEqual([...FONT_PRESET_IDS]);
   });
 
   test('matches each language to its preset when set to auto', () => {
@@ -47,7 +50,7 @@ describe('font presets', () => {
   });
 
   test('keeps the system stack behind the selected family', () => {
-    const stack = getFontStack(FONT_PRESETS[0]);
+    const stack = getFontStack(resolveFontPreset('ibm-plex-sans', 'en'));
     expect(stack.startsWith("'IBM Plex Sans', ")).toBe(true);
     expect(stack.endsWith(getFontStack(null))).toBe(true);
   });
@@ -66,46 +69,51 @@ describe('font presets', () => {
   });
 });
 
-describe('FontProvider', () => {
+describe('branding font', () => {
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.style.removeProperty('--font-sans');
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)));
   });
 
-  test('leaves the Tailwind font untouched by default', () => {
-    render(
-      <I18nContext.Provider value={i18nValue('ko')}>
-        <FontProvider><span /></FontProvider>
-      </I18nContext.Provider>,
-    );
+  afterEach(() => {
+    delete window.__BRANDING__;
+    vi.unstubAllGlobals();
+  });
 
+  function renderWithFont(font: FontSetting | undefined, language: SupportedLanguage) {
+    window.__BRANDING__ = { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, font };
+    const ui = (currentLanguage: SupportedLanguage) => (
+      <I18nContext.Provider value={i18nValue(currentLanguage)}>
+        <BrandingProvider><SetFontButton /></BrandingProvider>
+      </I18nContext.Provider>
+    );
+    const { rerender } = render(ui(language));
+    return (nextLanguage: SupportedLanguage) => rerender(ui(nextLanguage));
+  }
+
+  function SetFontButton() {
+    const { setBranding, ...branding } = useBranding();
+    return <button onClick={() => setBranding({ ...branding, font: 'system' })}>system</button>;
+  }
+
+  test('leaves the Tailwind font untouched by default and ignores fonts saved by older versions', () => {
+    localStorage.setItem('font', 'ibm-plex-sans');
+    renderWithFont(undefined, 'ko');
     expect(rootFont()).toBe('');
   });
 
-  test('follows the interface language in auto mode and persists changes', () => {
-    localStorage.setItem('font', 'auto');
-    const font: { current: FontContextValue | null } = { current: null };
-    function Probe() {
-      font.current = useFont();
-      return null;
-    }
+  test('applies the font the server injected and restores the system font', () => {
+    renderWithFont('inter', 'en');
+    expect(rootFont()).toContain('Inter Variable');
+    fireEvent.click(screen.getByRole('button', { name: 'system' }));
+    expect(rootFont()).toBe('');
+  });
 
-    const { rerender } = render(
-      <I18nContext.Provider value={i18nValue('ko')}>
-        <FontProvider><Probe /></FontProvider>
-      </I18nContext.Provider>,
-    );
+  test('follows the interface language in auto mode', () => {
+    const changeLanguage = renderWithFont('auto', 'ko');
     expect(rootFont()).toContain('IBM Plex Sans KR');
-
-    rerender(
-      <I18nContext.Provider value={i18nValue('ja')}>
-        <FontProvider><Probe /></FontProvider>
-      </I18nContext.Provider>,
-    );
+    changeLanguage('ja');
     expect(rootFont()).toContain('IBM Plex Sans JP');
-
-    act(() => font.current?.setFontPreference('system'));
-    expect(rootFont()).toBe('');
-    expect(localStorage.getItem('font')).toBe('system');
   });
 });

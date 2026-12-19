@@ -37,6 +37,7 @@ function renderSettings(branding: Partial<BrandingContextValue> = {}) {
     logoUrl: null,
     logoDarkUrl: null,
     theme: DEFAULT_BRANDING_THEME,
+    font: 'system',
     setBranding,
     refreshBranding: vi.fn(),
     ...branding,
@@ -57,7 +58,7 @@ function jsonResponse(body: unknown, status = 200) {
 
 describe('Settings branding', () => {
   test('hides branding from read-only users', async () => {
-    renderSettings({ appName: 'Acme SOC', logoUrl: '/api/branding/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    renderSettings({ appName: 'Acme SOC', logoUrl: '/api/branding/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     expect(await screen.findByRole('tab', { name: 'pages.settings.account' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('tab', { name: 'pages.settings.branding' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('pages.settings.appName')).not.toBeInTheDocument();
@@ -66,7 +67,7 @@ describe('Settings branding', () => {
   test('saves the application name', async () => {
     const user = userEvent.setup();
     mockAdminConfig();
-    const saved = { appName: 'Acme SOC', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME };
+    const saved = { appName: 'Acme SOC', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(saved));
     vi.stubGlobal('fetch', fetchMock);
     const { setBranding, addToast } = renderSettings();
@@ -88,10 +89,42 @@ describe('Settings branding', () => {
     expect(addToast).toHaveBeenCalledWith('Settings saved.', 'success');
   });
 
+  test('saves the font only when asked and surfaces server errors', async () => {
+    const user = userEvent.setup();
+    mockAdminConfig();
+    const saved = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'inter' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: 'Database is busy' }, 500))
+      .mockResolvedValueOnce(jsonResponse(saved));
+    vi.stubGlobal('fetch', fetchMock);
+    const { setBranding, addToast } = renderSettings();
+    const fontSelect = await screen.findByLabelText('Font');
+    await waitFor(() => expect(fontSelect).toBeEnabled());
+    expect(fontSelect).toHaveValue('system');
+    expect(screen.getByRole('option', { name: 'Match language (IBM Plex Sans)' })).toBeInTheDocument();
+
+    await user.selectOptions(fontSelect, 'Inter');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(addToast).toHaveBeenLastCalledWith('Database is busy', 'danger'));
+    expect(setBranding).not.toHaveBeenCalled();
+    expect(fontSelect).toHaveValue('inter');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(setBranding).toHaveBeenCalledWith(saved));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/branding/font', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ font: 'inter' }),
+    }));
+    expect(addToast).toHaveBeenLastCalledWith('Settings saved.', 'success');
+  });
+
   test('uploads a logo and rejects unsupported or oversized files before uploading', async () => {
     const user = userEvent.setup({ applyAccept: false });
     mockAdminConfig();
-    const uploaded = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: '/api/branding/logo?v=abc', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME };
+    const uploaded = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: '/api/branding/logo?v=abc', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(uploaded));
     vi.stubGlobal('fetch', fetchMock);
     const { setBranding, addToast } = renderSettings();
@@ -119,9 +152,9 @@ describe('Settings branding', () => {
     mockAdminConfig();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ error: 'Database is busy' }, 500))
-      .mockResolvedValueOnce(jsonResponse({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME }));
+      .mockResolvedValueOnce(jsonResponse({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' }));
     vi.stubGlobal('fetch', fetchMock);
-    const { setBranding, addToast } = renderSettings({ appName: 'Acme', logoUrl: '/api/branding/logo?v=abc', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    const { setBranding, addToast } = renderSettings({ appName: 'Acme', logoUrl: '/api/branding/logo?v=abc', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     await waitFor(() => expect(screen.getByRole('button', { name: 'pages.settings.resetLogo' })).toBeEnabled());
 
     await user.click(screen.getByRole('button', { name: 'pages.settings.resetLogo' }));
@@ -129,7 +162,7 @@ describe('Settings branding', () => {
     expect(setBranding).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole('button', { name: 'pages.settings.resetLogo' }));
-    await waitFor(() => expect(setBranding).toHaveBeenCalledWith({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME }));
+    await waitFor(() => expect(setBranding).toHaveBeenCalledWith({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' }));
     expect(fetchMock).toHaveBeenLastCalledWith('/api/branding/logo', { method: 'DELETE' });
     expect(addToast).toHaveBeenLastCalledWith('pages.settings.logoReset', 'success');
   });
@@ -143,6 +176,7 @@ describe('Settings branding', () => {
       logoUrl: null,
       logoDarkUrl: '/api/branding/logo/dark?v=abc',
       theme: DEFAULT_BRANDING_THEME,
+      font: 'system',
     };
     const removed = { ...uploaded, logoDarkUrl: null };
     const fetchMock = vi.fn()
@@ -164,7 +198,7 @@ describe('Settings branding', () => {
   test('removes an existing dark mode logo', async () => {
     const user = userEvent.setup();
     mockAdminConfig();
-    const removed = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME };
+    const removed = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(removed));
     vi.stubGlobal('fetch', fetchMock);
     const { setBranding, addToast } = renderSettings({ logoDarkUrl: '/api/branding/logo/dark?v=abc' });
@@ -182,7 +216,7 @@ describe('Settings branding', () => {
     const user = userEvent.setup();
     mockAdminConfig();
     const savedTheme = { light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } };
-    const saved = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: savedTheme };
+    const saved = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: savedTheme, font: 'system' };
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(saved));
     vi.stubGlobal('fetch', fetchMock);
     const { setBranding, addToast } = renderSettings();

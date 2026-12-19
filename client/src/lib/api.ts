@@ -534,17 +534,6 @@ export async function updateLanguagePreference(language: string): Promise<{
     }, 'Failed to update language preference');
 }
 
-export async function updateFontPreference(font: string): Promise<{
-    success: boolean;
-    font: string;
-}> {
-    return sendJson('/api/config/font', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ font }),
-    }, 'Failed to update font preference');
-}
-
 export async function updateThemePreference(theme: ThemeMode): Promise<{
     success: boolean;
     theme: ThemeMode;

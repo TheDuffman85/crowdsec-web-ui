@@ -1362,9 +1362,9 @@ export function createDashboardAuth(options: {
   }
 
   // Display preferences each user saves for themselves; the browser applies them after sign-in.
-  function getPersonalPreferences(userId: number): { language?: string; font?: string; theme?: string } {
-    const { language, font, theme } = database.getUserPreferences(userId);
-    return { ...(language ? { language } : {}), ...(font ? { font } : {}), ...(theme ? { theme } : {}) };
+  function getPersonalPreferences(userId: number): { language?: string; theme?: string } {
+    const { language, theme } = database.getUserPreferences(userId);
+    return { ...(language ? { language } : {}), ...(theme ? { theme } : {}) };
   }
 
   function passwordChangeRequiredResponse(context: HonoContext): Response {

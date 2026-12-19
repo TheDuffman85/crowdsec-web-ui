@@ -116,7 +116,7 @@ These routes are mounted below `/api/auth`. Auth setup/login routes are availabl
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/auth/status` | Auth state, setup status, current user/session state, OIDC availability, passkey availability, and password-login state. `oidcAutoLogin` is `true` when the login page should redirect straight to the identity provider. `preferences` holds the `language` and `font` the signed-in user saved. |
+| GET | `/api/auth/status` | Auth state, setup status, current user/session state, OIDC availability, passkey availability, and password-login state. `oidcAutoLogin` is `true` when the login page should redirect straight to the identity provider. `preferences` holds the `language` and `theme` the signed-in user saved. |
 | POST | `/api/auth/setup` | Create the first admin user and start a session. Requires `username` and `password`; only works before any auth user exists. |
 | POST | `/api/auth/login` | Password login with `username` and `password`. Accounts with TOTP enabled also require `totpCode`; missing or invalid codes return `requiresTotp: true`. |
 | POST | `/api/auth/logout` | Clear the session cookie. SSO sessions may return a provider `redirectUrl` for RP-initiated logout. |
@@ -165,13 +165,12 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 | PUT | `/api/config/manual-decision-scenarios` | Replace the scenarios added in Settings. Body: `{ "scenarios": ["custom/scanner"] }`. Entries must look like `author/name`; `manual/web-ui` and configured scenarios are ignored; at most 100. They are offered for every instance on top of the configured list. Blocked in read-only mode. |
 | PUT | `/api/config/manual-decision-default-duration` | Set the duration the Add Decision form starts with and that `POST /api/decisions` uses when the body has none. Body: `{ "duration": "24h" }`: a whole number above 0 followed by `s`, `m`, `h`, or `d`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when `crowdsec.manualDecisions.defaultDuration` is set. |
 | PUT | `/api/config/language` | Save language preference. Body: `{ "language": "browser" }` or a supported locale code. With dashboard authentication it is saved for the signed-in user; administrators (and deployments without authentication) also set the instance language used for notification texts. |
-| PUT | `/api/config/font` | Save the signed-in user's font preference. Body: `{ "font": "system" }`, `"auto"`, or a font preset ID. Without dashboard authentication the browser keeps the font and nothing is stored. |
 
 ## Branding
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/branding` | Unauthenticated branding: `{ "appName", "defaultAppName", "logoUrl", "logoDarkUrl", "theme" }`. `logoUrl` is `null` when the default logo is used; `logoDarkUrl` is `null` when no dark mode logo is set. |
+| GET | `/api/branding` | Unauthenticated branding: `{ "appName", "defaultAppName", "logoUrl", "logoDarkUrl", "theme", "font" }`. `logoUrl` is `null` when the default logo is used; `logoDarkUrl` is `null` when no dark mode logo is set. |
 | GET | `/api/branding/logo` | Unauthenticated custom logo image; `404` when none is configured. Versioned URLs (`?v=`) are cached as immutable. |
 | GET | `/api/branding/logo/dark` | Unauthenticated dark mode logo image; `404` when none is configured. Versioned URLs (`?v=`) are cached as immutable. |
 | PUT | `/api/branding` | Set the application name. Body: `{ "appName": "Acme SOC" }`. An empty name restores the default. Blocked in read-only mode. |
@@ -180,10 +179,13 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 | PUT | `/api/branding/logo/dark` | Upload a logo used while the dark theme is active. Body: `{ "dataUrl": "data:image/png;base64,..." }`. Blocked in read-only mode. |
 | DELETE | `/api/branding/logo/dark` | Remove the dark mode logo so the main logo is used in both themes. Blocked in read-only mode. |
 | PUT | `/api/branding/theme` | Set the colors. Body: `{ "theme": { "light": { "accent": "#e11d48", "neutral": "slate", "sidebar": "light" }, "dark": { "accent": null, "neutral": null, "sidebar": null } } }`. Blocked in read-only mode. |
+| PUT | `/api/branding/font` | Set the interface font for everyone. Body: `{ "font": "inter" }`. Blocked in read-only mode. |
 
 Names are limited to 60 characters. Logos may be PNG, JPEG, GIF, WebP, or SVG images up to 512 KB; the image type is detected from the file content, and SVG logos are served with a sandboxed Content Security Policy.
 
 Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. `sidebar` is `light` or a `#rrggbb` (or `#rgb`) background color; `null` keeps the default dark sidebar in either mode. Sending all values as `null` restores the default colors.
+
+Fonts: `system` (default), `auto` (matches each user's interface language), `inter`, `ibm-plex-sans`, `ibm-plex-sans-kr`, `ibm-plex-sans-jp`, `ibm-plex-sans-arabic`, `ibm-plex-sans-devanagari`, or `noto-sans-sc`.
 
 ## External Links
 

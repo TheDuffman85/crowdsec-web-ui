@@ -92,6 +92,7 @@ describe('branding helpers', () => {
       logoUrl: '/api/branding/logo?v=abc',
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: 'system',
     });
 
     expect(branded).toContain('<title>Acme &lt;SOC&gt; $&amp;</title>');
@@ -100,9 +101,9 @@ describe('branding helpers', () => {
     expect(branded).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/api/branding/logo?v=abc"');
     expect(branded).toContain('<link rel="manifest" href="./site.webmanifest" />');
 
-    expect(applyBrandingToIndexHtml(html, { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME }))
+    expect(applyBrandingToIndexHtml(html, { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' }))
       .toContain('<link rel="icon" type="image/png" sizes="96x96" href="./favicon-96x96.png" />');
-    expect(serializeBrandingForScript({ appName: '</script><script>', defaultAppName: 'x', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME }))
+    expect(serializeBrandingForScript({ appName: '</script><script>', defaultAppName: 'x', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' }))
       .not.toContain('</script>');
   });
 });
@@ -210,7 +211,7 @@ describe('branding theme', () => {
 
   test('injects the theme stylesheet into the SPA shell only when colors are customized', () => {
     const html = '<head><title>CrowdSec Web UI</title></head>';
-    const base = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null };
+    const base = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, font: 'system' as const };
     expect(applyBrandingToIndexHtml(html, { ...base, theme: DEFAULT_BRANDING_THEME })).not.toContain('<style');
     const themed = applyBrandingToIndexHtml(html, {
       ...base,
@@ -232,6 +233,7 @@ describe('branding routes', () => {
       logoUrl: null,
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: 'system',
     });
     expect((await request(controller, '/logo')).status).toBe(404);
   });
@@ -251,7 +253,7 @@ describe('branding routes', () => {
 
     const renamed = await request(controller, '', { method: 'PUT', cookie: admin, body: { appName: '  Acme   SOC ' } });
     expect(renamed.status).toBe(200);
-    expect(await renamed.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    expect(await renamed.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
 
     const invalidLogo = await request(controller, '/logo', {
       method: 'PUT',
@@ -278,7 +280,7 @@ describe('branding routes', () => {
 
     const reset = await request(controller, '/logo', { method: 'DELETE', cookie: admin });
     expect(reset.status).toBe(200);
-    expect(await reset.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    expect(await reset.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     expect((await request(controller, '/logo')).status).toBe(404);
 
     const restored = await request(controller, '', { method: 'PUT', cookie: admin, body: { appName: '' } });
@@ -341,6 +343,26 @@ describe('branding routes', () => {
 
     const restored = await request(controller, '/theme', { method: 'PUT', cookie: admin, body: { theme: DEFAULT_BRANDING_THEME } });
     expect(await restored.json()).toMatchObject({ theme: DEFAULT_BRANDING_THEME });
+  });
+
+  test('lets admins set the font for everyone', async () => {
+    const { controller, admin, viewer } = createAuthenticatedController();
+
+    expect((await request(controller, '/font', { method: 'PUT', body: { font: 'inter' } })).status).toBe(401);
+    expect((await request(controller, '/font', { method: 'PUT', cookie: viewer, body: { font: 'inter' } })).status).toBe(403);
+    expect((await request(controller, '/font', { method: 'PUT', cookie: admin, body: [] })).status).toBe(400);
+    const invalid = await request(controller, '/font', { method: 'PUT', cookie: admin, body: { font: 'https://fonts.example.com/font.css' } });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: expect.stringContaining('Font must be one of: system, auto, inter') });
+
+    const saved = await request(controller, '/font', { method: 'PUT', cookie: admin, body: { font: 'inter' } });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ font: 'inter' });
+    // Public, so the sign-in page uses it too.
+    expect(await (await request(controller)).json()).toMatchObject({ font: 'inter' });
+
+    controller.database.setMeta('branding_font', 'removed-preset');
+    expect(await (await request(controller)).json()).toMatchObject({ font: 'system' });
   });
 
   test('serves SVG logos with a sandboxed policy', async () => {

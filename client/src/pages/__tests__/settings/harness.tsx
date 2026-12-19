@@ -149,7 +149,6 @@ vi.mock('../../../lib/api', () => ({
   updateStatisticsSidebarPreference: vi.fn(),
   updateLanguagePreference: vi.fn(async (language: string) => ({ success: true, language })),
   updateThemePreference: vi.fn(async (theme: string) => ({ success: true, theme })),
-  updateFontPreference: vi.fn(async (font: string) => ({ success: true, font })),
 }));
 
 vi.mock('qrcode', () => ({
