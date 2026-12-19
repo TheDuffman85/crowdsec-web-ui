@@ -116,7 +116,7 @@ These routes are mounted below `/api/auth`. Auth setup/login routes are availabl
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/auth/status` | Auth state, setup status, current user/session state, OIDC availability, passkey availability, and password-login state. `oidcAutoLogin` is `true` when the login page should redirect straight to the identity provider. `preferences` holds the `language` and `font` the signed-in user saved. |
+| GET | `/api/auth/status` | Auth state, setup status, current user/session state, OIDC availability, passkey availability, and password-login state. `oidcAutoLogin` is `true` when the login page should redirect straight to the identity provider. `preferences` holds the `language` and `theme` the signed-in user saved. |
 | POST | `/api/auth/setup` | Create the first admin user and start a session. Requires `username` and `password`; only works before any auth user exists. |
 | POST | `/api/auth/login` | Password login with `username` and `password`. Accounts with TOTP enabled also require `totpCode`; missing or invalid codes return `requiresTotp: true`. |
 | POST | `/api/auth/logout` | Clear the session cookie. SSO sessions may return a provider `redirectUrl` for RP-initiated logout. |
@@ -165,13 +165,12 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 | PUT | `/api/config/manual-decision-scenarios` | Replace the scenarios added in Settings. Body: `{ "scenarios": ["custom/scanner"] }`. Entries must look like `author/name`; `manual/web-ui` and configured scenarios are ignored; at most 100. They are offered for every instance on top of the configured list. Blocked in read-only mode. |
 | PUT | `/api/config/manual-decision-default-duration` | Set the duration the Add Decision form starts with and that `POST /api/decisions` uses when the body has none. Body: `{ "duration": "24h" }`: a whole number above 0 followed by `s`, `m`, `h`, or `d`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when `crowdsec.manualDecisions.defaultDuration` is set. |
 | PUT | `/api/config/language` | Save language preference. Body: `{ "language": "browser" }` or a supported locale code. With dashboard authentication it is saved for the signed-in user; administrators (and deployments without authentication) also set the instance language used for notification texts. |
-| PUT | `/api/config/font` | Save the signed-in user's font preference. Body: `{ "font": "system" }`, `"auto"`, or a font preset ID. Without dashboard authentication the browser keeps the font and nothing is stored. |
 
 ## Branding
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/branding` | Unauthenticated branding: `{ "appName", "defaultAppName", "logoUrl", "logoDarkUrl", "theme" }`. `logoUrl` is `null` when the default logo is used; `logoDarkUrl` is `null` when no dark mode logo is set. |
+| GET | `/api/branding` | Unauthenticated branding: `{ "appName", "defaultAppName", "logoUrl", "logoDarkUrl", "theme", "font" }`. `logoUrl` is `null` when the default logo is used; `logoDarkUrl` is `null` when no dark mode logo is set. |
 | GET | `/api/branding/logo` | Unauthenticated custom logo image; `404` when none is configured. Versioned URLs (`?v=`) are cached as immutable. |
 | GET | `/api/branding/logo/dark` | Unauthenticated dark mode logo image; `404` when none is configured. Versioned URLs (`?v=`) are cached as immutable. |
 | PUT | `/api/branding` | Set the application name. Body: `{ "appName": "Acme SOC" }`. An empty name restores the default. Blocked in read-only mode. |
@@ -179,11 +178,14 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 | DELETE | `/api/branding/logo` | Restore the default logo. Blocked in read-only mode. |
 | PUT | `/api/branding/logo/dark` | Upload a logo used while the dark theme is active. Body: `{ "dataUrl": "data:image/png;base64,..." }`. Blocked in read-only mode. |
 | DELETE | `/api/branding/logo/dark` | Remove the dark mode logo so the main logo is used in both themes. Blocked in read-only mode. |
-| PUT | `/api/branding/theme` | Set the colors. Body: `{ "theme": { "light": { "accent": "#e11d48", "neutral": "slate" }, "dark": { "accent": null, "neutral": null } } }`. Blocked in read-only mode. |
+| PUT | `/api/branding/theme` | Set the colors. Body: `{ "theme": { "light": { "accent": "#e11d48", "neutral": "slate", "sidebar": "light" }, "dark": { "accent": null, "neutral": null, "sidebar": null } } }`. Blocked in read-only mode. |
+| PUT | `/api/branding/font` | Set the interface font for everyone. Body: `{ "font": "inter" }`. Blocked in read-only mode. |
 
 Names are limited to 60 characters. Logos may be PNG, JPEG, GIF, WebP, or SVG images up to 512 KB; the image type is detected from the file content, and SVG logos are served with a sandboxed Content Security Policy.
 
-Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. Sending all values as `null` restores the default colors.
+Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. `sidebar` is `light` or a `#rrggbb` (or `#rgb`) background color; `null` keeps the default dark sidebar in either mode. Sending all values as `null` restores the default colors.
+
+Fonts: `system` (default), `auto` (matches each user's interface language), `inter`, `ibm-plex-sans`, `ibm-plex-sans-kr`, `ibm-plex-sans-jp`, `ibm-plex-sans-arabic`, `ibm-plex-sans-devanagari`, or `noto-sans-sc`.
 
 ## External Links
 
@@ -389,6 +391,9 @@ Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario
 | --- | --- | --- |
 | GET | `/api/statistics` | Return archived totals, period comparisons, activity series, rankings, and coverage for the selected scope. `botDetection` summarizes AppSec bot detection (rejected and flagged challenge submissions and the bans of the `appsec-bot-challenge-too-many-*` scenarios) independently of `limit`; it is `null` without bot-detection activity in the range or the preceding period. |
 | GET | `/api/statistics/details` | Return the IPs, ranges, or machines behind a finding. Accepts the same filters as `/api/statistics`. |
+| GET | `/api/statistics/dismissed-findings` | Return `{ "dismissed": [{ "instance", "type", "subject", "dismissedAt", "expiresAt" }] }`, the findings the current user hid. `expiresAt` is `null` for findings dismissed for good; expired entries are left out. |
+| PUT | `/api/statistics/dismissed-findings` | Hide a finding for the current user with `{ "instance": string, "type": string, "subject": string, "days": number \| null }`; returns the entry and replaces an existing one. |
+| DELETE | `/api/statistics/dismissed-findings` | Show a finding again. Takes `instance`, `type`, and `subject` as query parameters and succeeds even when the finding is not dismissed. |
 | DELETE | `/api/statistics` | Permanently delete all archived statistics. Enabled collection starts over with the alerts and decisions still in the cache. Returns `{ "success": true, "statistics": { ... } }`. Blocked in read-only mode. |
 | PUT | `/api/config/statistics` | Update any of `enabled`, `retentionDays`, `jobInterval`, and `jobTimeBudget`. Returns `{ "success": true, "statistics": { ... } }`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when a changed field is set by the application configuration. |
 
@@ -396,7 +401,9 @@ Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario
 - `instance` defaults to `all` and accepts a configured instance ID. `simulation` accepts `live` (default), `simulated`, or `all`. When simulations are disabled, the API uses `live`. `limit` accepts `10` (default), `20`, or `50`.
 - Optional filters include `ip` (an IP address or range), `machine` (a JSON array containing the instance ID and machine ID), `scenario`, `country` (two-letter code), `network` (AS name), and `target`.
 - Finding details require `kind=ips`, `kind=returned`, or `kind=machines`. Use `network` to scope IP results to an AS, `history=1` to include remediations (alert decisions of any type) before the selected range for returned IPs, or `machines` with a JSON array of 1–25 machine keys. IP and range lists accept a `size` of 1–500 and default to 25.
-- Both read endpoints return `400` for invalid filters and `503` with `retryAfterMs` when the archive is unavailable. `GET /api/config` includes the statistics settings, managed fields, collection status, and time zone in its `statistics` object.
+- Dismissed findings belong to the signed-in user, or are shared while dashboard authentication is disabled, and can be changed in read-only mode. They do not change the statistics responses; the Statistics page leaves them out. `instance` is `all` (default) or an instance ID. `type` is one of `quiet-machine`, `unremediated-scenario`, `returned-ips`, `machine-spike`, `in-band-scenario`, `bot-rejected`, `bot-bans-missing`, `new-scenario`, `network`, or `wide-scanners`.
+- `subject` is the scenario, the network, or a machine key (a JSON array containing the instance ID and machine ID); it is empty for `returned-ips`, `bot-rejected`, `bot-bans-missing`, and `wide-scanners`. `*` covers every scenario of `in-band-scenario`. `days` accepts 1–365, or `null` (default) to dismiss for good, which `quiet-machine`, `returned-ips`, and `wide-scanners` do not allow. Invalid input returns `400`, and more than 500 entries per user return `409`.
+- The statistics and details endpoints return `400` for invalid filters and `503` with `retryAfterMs` when the archive is unavailable. `GET /api/config` includes the statistics settings, managed fields, collection status, and time zone in its `statistics` object.
 
 ## CrowdSec Metrics
 
@@ -477,9 +484,12 @@ Rule create/update body:
   "enabled": true,
   "severity": "warning",
   "channel_ids": ["channel-id"],
+  "mark_read_on_delivery": false,
   "config": {}
 }
 ```
+
+`mark_read_on_delivery` is optional. When `true`, notifications are saved as read if every enabled destination accepted them; they stay unread when a delivery fails or no destination is enabled. If omitted, new rules use `false` and updates keep the saved value.
 
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 

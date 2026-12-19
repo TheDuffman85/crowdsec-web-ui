@@ -994,20 +994,20 @@ export class CrowdsecDatabase {
     `);
     this.deleteNotificationChannelStatement = this.stateQuery('DELETE FROM notification_channels WHERE id = $id');
     this.listNotificationRulesStatement = this.stateQuery(`
-      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, config_json
+      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, mark_read_on_delivery, config_json
       FROM notification_rules
       ORDER BY created_at DESC
     `);
     this.getNotificationRuleByIdStatement = this.stateQuery(`
-      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, config_json
+      SELECT id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, mark_read_on_delivery, config_json
       FROM notification_rules
       WHERE id = $id
     `);
     this.upsertNotificationRuleStatement = this.stateQuery(`
       INSERT OR REPLACE INTO notification_rules (
-        id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, config_json
+        id, created_at, updated_at, name, type, enabled, severity, channel_ids_json, mark_read_on_delivery, config_json
       )
-      VALUES ($id, $created_at, $updated_at, $name, $type, $enabled, $severity, $channel_ids_json, $config_json)
+      VALUES ($id, $created_at, $updated_at, $name, $type, $enabled, $severity, $channel_ids_json, $mark_read_on_delivery, $config_json)
     `);
     this.deleteNotificationRuleStatement = this.stateQuery('DELETE FROM notification_rules WHERE id = $id');
     this.listNotificationsPageStatement = this.stateQuery(`
@@ -2634,13 +2634,14 @@ export class CrowdsecDatabase {
     })();
   }
 
-  /** Deletes an account together with its passkeys, preferences and saved search filters. */
+  /** Deletes an account together with its passkeys, preferences, saved search filters and dismissed findings. */
   deleteAuthUser(id: number): boolean {
     return this.db.transaction(() => {
       this.db.prepare('DELETE FROM webauthn_credentials WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM user_preferences WHERE user_id = ?').run(id);
       this.db.prepare('DELETE FROM saved_search_filters WHERE owner_id = ?').run(id);
       this.db.prepare('DELETE FROM recent_search_filters WHERE owner_id = ?').run(id);
+      this.db.prepare('DELETE FROM dismissed_findings WHERE owner_id = ?').run(id);
       return this.db.prepare('DELETE FROM auth_users WHERE id = ?').run(id).changes > 0;
     })();
   }
@@ -2747,10 +2748,10 @@ export class CrowdsecDatabase {
 
   /**
    * Links an SSO identity to a local account. If the identity already has a separate SSO-only
-   * account, that account is merged: its saved search filters move over and it is removed. A link
-   * the owner verified ends the account's other sessions; one matched by username does not, because
-   * that sign-in must have no effect on local sessions. Merging must not bring back a disabled
-   * account, so one is left alone.
+   * account, that account is merged: its saved search filters and dismissed findings move over and
+   * it is removed. A link the owner verified ends the account's other sessions; one matched by
+   * username does not, because that sign-in must have no effect on local sessions. Merging must not
+   * bring back a disabled account, so one is left alone.
    * Returns false when the identity belongs to a disabled account or one with local credentials.
    */
   linkOidcIdentity(userId: number, identity: OidcUserUpsertParams, method: OidcLinkMethod): boolean {
@@ -2763,6 +2764,7 @@ export class CrowdsecDatabase {
         if (owner.password_hash || owner.disabled) return false;
         // A filter whose name the local account already uses stays behind and is removed with the account.
         this.db.prepare('UPDATE OR IGNORE saved_search_filters SET owner_id = ? WHERE owner_id = ?').run(target.id, owner.id);
+        this.db.prepare('UPDATE OR IGNORE dismissed_findings SET owner_id = ? WHERE owner_id = ?').run(target.id, owner.id);
         this.deleteAuthUser(owner.id);
       }
 
@@ -2998,6 +3000,7 @@ export class CrowdsecDatabase {
     $enabled: number;
     $severity: string;
     $channel_ids_json: string;
+    $mark_read_on_delivery: number;
     $config_json: string;
   }): void {
     this.upsertNotificationRuleStatement.run({
@@ -3751,6 +3754,7 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
       enabled INTEGER NOT NULL DEFAULT 1,
       severity TEXT NOT NULL,
       channel_ids_json TEXT NOT NULL,
+      mark_read_on_delivery INTEGER NOT NULL DEFAULT 0,
       config_json TEXT NOT NULL
     );
 
@@ -3805,6 +3809,16 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     CREATE INDEX IF NOT EXISTS ${schema}.idx_recent_search_filters_owner_used
       ON recent_search_filters(owner_id, used_at_ms DESC);
 
+    CREATE TABLE IF NOT EXISTS ${schema}.dismissed_findings (
+      owner_id INTEGER NOT NULL,
+      instance TEXT NOT NULL,
+      type TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      dismissed_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER,
+      PRIMARY KEY(owner_id, instance, type, subject)
+    );
+
     CREATE TABLE IF NOT EXISTS ${schema}.pending_alert_deletions (
       alert_id TEXT PRIMARY KEY,
       decision_ids_json TEXT NOT NULL,
@@ -3844,6 +3858,12 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     if (!authUserColumns.includes(column)) {
       db.exec(`ALTER TABLE ${schema}.auth_users ADD COLUMN ${column} TEXT`);
     }
+  }
+  // Column added after notification_rules was introduced.
+  const notificationRuleColumns = (db.prepare(`PRAGMA ${schema}.table_info(notification_rules)`).all() as Array<{ name: string }>)
+    .map((column) => column.name);
+  if (!notificationRuleColumns.includes('mark_read_on_delivery')) {
+    db.exec(`ALTER TABLE ${schema}.notification_rules ADD COLUMN mark_read_on_delivery INTEGER NOT NULL DEFAULT 0`);
   }
   // Only new installations enable authentication by default; migrated ones keep their previous state.
   db.prepare(`INSERT OR IGNORE INTO ${schema}.settings (key, value) VALUES ('auth_existing_install_default_disabled', ?)`)

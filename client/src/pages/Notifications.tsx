@@ -80,6 +80,7 @@ type RuleFormState = {
   enabled: boolean;
   severity: NotificationSeverity;
   channel_ids: string[];
+  mark_read_on_delivery: boolean;
   filters: {
     scenario: string;
     exclude_scenario: boolean;
@@ -156,6 +157,7 @@ const defaultRuleForm = (type: NotificationRuleType = 'alert-spike'): RuleFormSt
   enabled: true,
   severity: 'warning',
   channel_ids: [],
+  mark_read_on_delivery: false,
   filters: {
     scenario: '',
     exclude_scenario: false,
@@ -494,6 +496,7 @@ function buildRulePayload(ruleForm: RuleFormState): UpsertNotificationRuleReques
     enabled: ruleForm.enabled,
     severity: ruleForm.severity,
     channel_ids: ruleForm.channel_ids,
+    mark_read_on_delivery: ruleForm.mark_read_on_delivery && ruleForm.channel_ids.length > 0,
   } as const;
   const filters = {
     scenario: ruleForm.filters.scenario.trim(),
@@ -876,6 +879,7 @@ export function Notifications() {
       enabled: rule.enabled,
       severity: rule.severity,
       channel_ids: [...rule.channel_ids],
+      mark_read_on_delivery: rule.mark_read_on_delivery === true,
       filters: {
         scenario: filters?.scenario || '',
         exclude_scenario: filters?.exclude_scenario === true,
@@ -1818,6 +1822,18 @@ function RuleModal({
                       <Badge variant="outline" className="shrink-0">{channel.type}</Badge>
                     </label>
                   ))}
+                </div>
+                <div className="flex items-start gap-3">
+                  <Switch
+                    id="rule-mark-read-on-delivery"
+                    checked={form.mark_read_on_delivery && form.channel_ids.length > 0}
+                    onCheckedChange={(checked) => onSetForm((current) => ({ ...current, mark_read_on_delivery: checked }))}
+                    disabled={form.channel_ids.length === 0}
+                  />
+                  <div className="space-y-1">
+                    <label htmlFor="rule-mark-read-on-delivery" className="text-sm font-medium">{t('pages.notifications.markReadOnDelivery')}</label>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{t('pages.notifications.markReadOnDeliveryHelp')}</p>
+                  </div>
                 </div>
               </>
             )}

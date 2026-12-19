@@ -67,7 +67,7 @@ test('security middleware applies CSP, private API caching, origin checks, and b
   expect(nonce).toBeTruthy();
   expect(csp).toContain("default-src 'self'");
   expect(csp).toContain("frame-ancestors 'none'");
-  expect(pageHtml).toContain(`<script nonce="${nonce}">window.__BASE_PATH__="/crowdsec";window.__BRANDING__={"appName":"CrowdSec Web UI","defaultAppName":"CrowdSec Web UI","logoUrl":null,"logoDarkUrl":null,"theme":{"light":{"accent":null,"neutral":null},"dark":{"accent":null,"neutral":null}}};</script>`);
+  expect(pageHtml).toContain(`<script nonce="${nonce}">window.__BASE_PATH__="/crowdsec";window.__BRANDING__={"appName":"CrowdSec Web UI","defaultAppName":"CrowdSec Web UI","logoUrl":null,"logoDarkUrl":null,"theme":{"light":{"accent":null,"neutral":null,"sidebar":null},"dark":{"accent":null,"neutral":null,"sidebar":null}},"font":"system"};</script>`);
   // The theme is applied in <head>, under the same nonce, before the body paints.
   const themeScript = `<script nonce="${nonce}">${THEME_BOOTSTRAP_SCRIPT}</script>`;
   expect(pageHtml).toContain(themeScript);

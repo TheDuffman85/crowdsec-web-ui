@@ -248,6 +248,35 @@ export function statisticsCutoff(retentionDays: number, now = Date.now(), timeZo
   return addStatisticsDays(statisticsDay(now, timeZone), -(retentionDays - 1));
 }
 
+/** What a finding reports. Together with its subject it identifies the finding, whatever its counts are. */
+export const STATISTICS_FINDING_TYPES = [
+  'quiet-machine', 'unremediated-scenario', 'returned-ips', 'machine-spike', 'in-band-scenario',
+  'bot-rejected', 'bot-bans-missing', 'new-scenario', 'network', 'wide-scanners',
+] as const;
+export type StatisticsFindingType = typeof STATISTICS_FINDING_TYPES[number];
+
+/** Findings about one machine; their subject is its machine key, which names the instance. */
+export const MACHINE_FINDING_TYPES: readonly StatisticsFindingType[] = ['quiet-machine', 'machine-spike'];
+/** Findings about the page as a whole; their subject is empty. */
+export const GENERAL_FINDING_TYPES: readonly StatisticsFindingType[] = ['returned-ips', 'bot-rejected', 'bot-bans-missing', 'wide-scanners'];
+/** Findings that can only be hidden for a while: they would otherwise stay silent about new IPs or a later outage. */
+export const SNOOZE_ONLY_FINDING_TYPES: readonly StatisticsFindingType[] = ['quiet-machine', 'returned-ips', 'wide-scanners'];
+/** Dismisses every in-band finding at once, as each AppSec rule raises its own. */
+export const DISMISS_ALL_SUBJECT = '*';
+export const FINDING_SNOOZE_DAYS = 30;
+export const FINDING_SNOOZE_DAYS_MAX = 365;
+
+/** A finding the user hid: a scenario, machine key or network, or every subject of its type. */
+export interface DismissedFinding {
+  /** Applies to this instance only, or to every view with `all`. */
+  instance: string;
+  type: StatisticsFindingType;
+  subject: string;
+  dismissedAt: string;
+  /** Null when dismissed for good. */
+  expiresAt: string | null;
+}
+
 /** Drill-down data for one finding, loaded only when the finding is expanded. */
 /** Rows a finding's detail lists first, and how far "Show more" can extend them. */
 export const STATISTICS_DETAIL_PAGE = 25;

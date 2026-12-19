@@ -1,14 +1,24 @@
-import { createContext, useContext } from 'react';
+import { AUTO_FONT_SETTING, SYSTEM_FONT_SETTING, type FontPresetId, type FontSetting } from '../../../shared/fonts';
 import type { SupportedLanguage } from './i18n';
 
-export const FONT_SETTING_KEY = 'font';
-export const SYSTEM_FONT_SETTING = 'system';
-export const AUTO_FONT_SETTING = 'auto';
+export interface FontPreset {
+  id: FontPresetId;
+  label: string;
+  family: string;
+  load: () => Promise<unknown>;
+}
 
 // Tailwind's default sans stack. It stays behind the selected font so missing glyphs still render.
 const SYSTEM_FONT_STACK = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji'";
 
-export const FONT_PRESETS = [
+// Every preset is bundled from an npm package and served by the app; never link to an external font host.
+export const FONT_PRESETS: readonly FontPreset[] = [
+  {
+    id: 'inter',
+    label: 'Inter',
+    family: 'Inter Variable',
+    load: () => import('@fontsource-variable/inter'),
+  },
   {
     id: 'ibm-plex-sans',
     label: 'IBM Plex Sans',
@@ -70,11 +80,7 @@ export const FONT_PRESETS = [
     family: 'Noto Sans SC Variable',
     load: () => import('@fontsource-variable/noto-sans-sc'),
   },
-] as const;
-
-export type FontPreset = (typeof FONT_PRESETS)[number];
-export type FontPresetId = FontPreset['id'];
-export type FontPreference = FontPresetId | typeof SYSTEM_FONT_SETTING | typeof AUTO_FONT_SETTING;
+];
 
 const LANGUAGE_FONTS: Record<SupportedLanguage, FontPresetId> = {
   ar: 'ibm-plex-sans-arabic',
@@ -90,20 +96,15 @@ const LANGUAGE_FONTS: Record<SupportedLanguage, FontPresetId> = {
   zh: 'noto-sans-sc',
 };
 
-const presetsById = new Map<string, FontPreset>(FONT_PRESETS.map((preset) => [preset.id, preset]));
+const presetsById = new Map<FontPresetId, FontPreset>(FONT_PRESETS.map((preset) => [preset.id, preset]));
 const loadPromises = new Map<FontPresetId, Promise<void>>();
 
-export function normalizeFontPreference(value: string | null | undefined): FontPreference {
-  if (value === AUTO_FONT_SETTING) return AUTO_FONT_SETTING;
-  return value && presetsById.has(value) ? value as FontPresetId : SYSTEM_FONT_SETTING;
-}
-
 export function resolveFontPreset(
-  preference: FontPreference,
+  setting: FontSetting,
   language: SupportedLanguage,
 ): FontPreset | null {
-  if (preference === SYSTEM_FONT_SETTING) return null;
-  const id = preference === AUTO_FONT_SETTING ? LANGUAGE_FONTS[language] : preference;
+  if (setting === SYSTEM_FONT_SETTING) return null;
+  const id = setting === AUTO_FONT_SETTING ? LANGUAGE_FONTS[language] : setting;
   return presetsById.get(id) ?? null;
 }
 
@@ -128,24 +129,4 @@ export function applyFontPreset(preset: FontPreset | null): void {
   } else {
     root.style.removeProperty('--font-sans');
   }
-}
-
-export function getStoredFontPreference(): FontPreference {
-  if (typeof window === 'undefined') return SYSTEM_FONT_SETTING;
-  return normalizeFontPreference(localStorage.getItem(FONT_SETTING_KEY));
-}
-
-export type FontContextValue = {
-  preference: FontPreference;
-  /** Saves the preference for the signed-in user too, unless `sync` is false. */
-  setFontPreference: (preference: FontPreference, options?: { sync?: boolean }) => void;
-};
-
-export const FontContext = createContext<FontContextValue>({
-  preference: SYSTEM_FONT_SETTING,
-  setFontPreference: () => undefined,
-});
-
-export function useFont() {
-  return useContext(FontContext);
 }

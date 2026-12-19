@@ -5,6 +5,7 @@ import {
   normalizeBrandingTheme,
   type BrandingTheme,
 } from '../../../shared/branding-theme';
+import { normalizeFontSetting, SYSTEM_FONT_SETTING, type FontSetting } from '../../../shared/fonts';
 import { apiUrl, assetUrl } from './basePath';
 import { sessionFetch } from './sessionFetch';
 
@@ -28,6 +29,7 @@ export interface PublicBranding {
   logoUrl: string | null;
   logoDarkUrl: string | null;
   theme: BrandingTheme;
+  font: FontSetting;
 }
 
 export const DEFAULT_BRANDING: PublicBranding = {
@@ -36,6 +38,7 @@ export const DEFAULT_BRANDING: PublicBranding = {
   logoUrl: null,
   logoDarkUrl: null,
   theme: DEFAULT_BRANDING_THEME,
+  font: SYSTEM_FONT_SETTING,
 };
 
 export function normalizeBranding(value: unknown): PublicBranding {
@@ -49,6 +52,7 @@ export function normalizeBranding(value: unknown): PublicBranding {
     logoUrl: typeof candidate.logoUrl === 'string' && candidate.logoUrl ? candidate.logoUrl : null,
     logoDarkUrl: typeof candidate.logoDarkUrl === 'string' && candidate.logoDarkUrl ? candidate.logoDarkUrl : null,
     theme: normalizeBrandingTheme(candidate.theme),
+    font: normalizeFontSetting(candidate.font),
   };
 }
 
@@ -159,4 +163,13 @@ export async function updateAppTheme(theme: BrandingTheme): Promise<PublicBrandi
     body: JSON.stringify({ theme }),
   });
   return readBrandingResponse(response, 'Failed to save the colors');
+}
+
+export async function updateAppFont(font: FontSetting): Promise<PublicBranding> {
+  const response = await sessionFetch(apiUrl('/api/branding/font'), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ font }),
+  });
+  return readBrandingResponse(response, 'Failed to save the font');
 }

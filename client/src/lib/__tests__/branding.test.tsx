@@ -35,10 +35,10 @@ afterEach(() => {
 
 describe('branding', () => {
   test('normalizes partial or invalid payloads to the default branding', () => {
-    expect(normalizeBranding(null)).toEqual({ appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
-    expect(normalizeBranding({ appName: '  ', logoUrl: '', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME })).toEqual({ appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
-    window.__BRANDING__ = { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: '/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME };
-    expect(getInitialBranding()).toEqual({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: '/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    expect(normalizeBranding(null)).toEqual({ appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
+    expect(normalizeBranding({ appName: '  ', logoUrl: '', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' })).toEqual({ appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
+    window.__BRANDING__ = { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: '/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' };
+    expect(getInitialBranding()).toEqual({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: '/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
   });
 
   test('switches the document title and icons to the custom logo and back', () => {
@@ -46,14 +46,14 @@ describe('branding', () => {
     const apple = addIconLink('apple-touch-icon', './apple-touch-icon.png');
     const manifest = addIconLink('manifest', './site.webmanifest');
 
-    applyDocumentBranding({ appName: 'Acme SOC', defaultAppName: 'CrowdSec Web UI', logoUrl: '/api/branding/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    applyDocumentBranding({ appName: 'Acme SOC', defaultAppName: 'CrowdSec Web UI', logoUrl: '/api/branding/logo?v=1', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     expect(document.title).toBe('Acme SOC');
     expect(icon.getAttribute('href')).toBe('/api/branding/logo?v=1');
     expect(icon.hasAttribute('type')).toBe(false);
     expect(apple.getAttribute('href')).toBe('/api/branding/logo?v=1');
     expect(manifest.getAttribute('href')).toBe('./site.webmanifest');
 
-    applyDocumentBranding({ appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    applyDocumentBranding({ appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     expect(document.title).toBe('CrowdSec Web UI');
     expect(icon.getAttribute('href')).toBe('./logo-sidebar.png');
     expect(icon.getAttribute('type')).toBe('image/png');
@@ -65,13 +65,13 @@ describe('branding', () => {
     icon.dataset.defaultHref = '/crowdsec/logo-sidebar.png';
     icon.dataset.defaultType = 'image/png';
 
-    applyDocumentBranding({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    applyDocumentBranding({ appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     expect(icon.getAttribute('href')).toBe('/crowdsec/logo-sidebar.png');
     expect(icon.getAttribute('type')).toBe('image/png');
   });
 
   test('provider starts from injected branding and refreshes from the API', async () => {
-    window.__BRANDING__ = { appName: 'Injected', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME };
+    window.__BRANDING__ = { appName: 'Injected', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' };
     let resolveFetch: (response: Response) => void = () => undefined;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { resolveFetch = resolve; })));
 
@@ -79,7 +79,7 @@ describe('branding', () => {
     expect(screen.getByText('Injected')).toBeInTheDocument();
     expect(screen.getByAltText('logo')).toHaveAttribute('src', '/logo-sidebar.png');
 
-    resolveFetch(new Response(JSON.stringify({ appName: 'Acme SOC', defaultAppName: 'CrowdSec Web UI', logoUrl: '/api/branding/logo?v=2', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME })));
+    resolveFetch(new Response(JSON.stringify({ appName: 'Acme SOC', defaultAppName: 'CrowdSec Web UI', logoUrl: '/api/branding/logo?v=2', logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' })));
     await waitFor(() => expect(screen.getByText('Acme SOC')).toBeInTheDocument());
     expect(screen.getByAltText('logo')).toHaveAttribute('src', '/api/branding/logo?v=2');
     // document.title is applied in a passive effect, which can flush after the re-render is visible.
@@ -90,13 +90,14 @@ describe('branding', () => {
     expect(normalizeBranding({
       appName: 'Acme',
       logoDarkUrl: '/api/branding/logo/dark?v=1',
-      theme: { light: { accent: '#E11D48', neutral: 'bogus' }, dark: { neutral: 'zinc' } },
+      theme: { light: { accent: '#E11D48', neutral: 'bogus', sidebar: null }, dark: { neutral: 'zinc' } },
     })).toEqual({
       appName: 'Acme',
       defaultAppName: 'CrowdSec Web UI',
       logoUrl: null,
       logoDarkUrl: '/api/branding/logo/dark?v=1',
-      theme: { light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'zinc' } },
+      theme: { light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } },
+      font: 'system',
     });
   });
 
@@ -106,7 +107,7 @@ describe('branding', () => {
     injected.textContent = ':root{--color-primary-600:#000000;}';
     document.head.appendChild(injected);
 
-    applyThemeBranding({ light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'slate' } });
+    applyThemeBranding({ light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'slate', sidebar: null } });
     const style = document.getElementById('branding-theme');
     expect(style).toBe(injected);
     expect(style?.textContent).toContain('--color-primary-600:#e11d48;');
@@ -115,7 +116,7 @@ describe('branding', () => {
     applyThemeBranding(DEFAULT_BRANDING_THEME);
     expect(document.getElementById('branding-theme')).toBeNull();
 
-    applyThemeBranding({ light: { accent: null, neutral: 'stone' }, dark: { accent: null, neutral: null } });
+    applyThemeBranding({ light: { accent: null, neutral: 'stone', sidebar: null }, dark: { accent: null, neutral: null, sidebar: null } });
     expect(document.getElementById('branding-theme')?.textContent).toMatch(/^:root\{--color-gray-50:/);
   });
 

@@ -92,6 +92,7 @@ describe('branding helpers', () => {
       logoUrl: '/api/branding/logo?v=abc',
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: 'system',
     });
 
     expect(branded).toContain('<title>Acme &lt;SOC&gt; $&amp;</title>');
@@ -100,31 +101,31 @@ describe('branding helpers', () => {
     expect(branded).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/api/branding/logo?v=abc"');
     expect(branded).toContain('<link rel="manifest" href="./site.webmanifest" />');
 
-    expect(applyBrandingToIndexHtml(html, { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME }))
+    expect(applyBrandingToIndexHtml(html, { appName: 'Acme', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' }))
       .toContain('<link rel="icon" type="image/png" sizes="96x96" href="./favicon-96x96.png" />');
-    expect(serializeBrandingForScript({ appName: '</script><script>', defaultAppName: 'x', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME }))
+    expect(serializeBrandingForScript({ appName: '</script><script>', defaultAppName: 'x', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' }))
       .not.toContain('</script>');
   });
 });
 
 describe('branding theme', () => {
   test('validates theme input strictly and normalizes stored themes leniently', () => {
-    expect(parseBrandingThemeInput({ light: { accent: '#E11D48', neutral: 'slate' } })).toEqual({
-      light: { accent: '#e11d48', neutral: 'slate' },
-      dark: { accent: null, neutral: null },
+    expect(parseBrandingThemeInput({ light: { accent: '#E11D48', neutral: 'slate', sidebar: null } })).toEqual({
+      light: { accent: '#e11d48', neutral: 'slate', sidebar: null },
+      dark: { accent: null, neutral: null, sidebar: null },
     });
-    expect(parseBrandingThemeInput({ light: { accent: 'abc', neutral: '' }, dark: { accent: '', neutral: null } })).toEqual({
-      light: { accent: '#aabbcc', neutral: null },
-      dark: { accent: null, neutral: null },
+    expect(parseBrandingThemeInput({ light: { accent: 'abc', neutral: '', sidebar: null }, dark: { accent: '', neutral: null, sidebar: null } })).toEqual({
+      light: { accent: '#aabbcc', neutral: null, sidebar: null },
+      dark: { accent: null, neutral: null, sidebar: null },
     });
     expect(() => parseBrandingThemeInput(null)).toThrow('Theme must be an object');
     expect(() => parseBrandingThemeInput({ dark: [] })).toThrow('dark colors must be an object');
     expect(() => parseBrandingThemeInput({ light: { accent: 'red;}body{display:none' } })).toThrow('hex color');
     expect(() => parseBrandingThemeInput({ dark: { neutral: 'purple' } })).toThrow('neutral tone must be one of');
 
-    expect(normalizeBrandingTheme({ light: { accent: 'red', neutral: 'zinc' }, dark: 'x' })).toEqual({
-      light: { accent: null, neutral: 'zinc' },
-      dark: { accent: null, neutral: null },
+    expect(normalizeBrandingTheme({ light: { accent: 'red', neutral: 'zinc', sidebar: null }, dark: 'x' })).toEqual({
+      light: { accent: null, neutral: 'zinc', sidebar: null },
+      dark: { accent: null, neutral: null, sidebar: null },
     });
     expect(normalizeBrandingTheme(undefined)).toEqual(DEFAULT_BRANDING_THEME);
   });
@@ -146,17 +147,17 @@ describe('branding theme', () => {
   test('builds CSS where dark mode inherits light mode unless it has its own colors', () => {
     expect(buildBrandingThemeCss(DEFAULT_BRANDING_THEME)).toBe('');
 
-    const lightOnly = buildBrandingThemeCss({ light: { accent: '#e11d48', neutral: 'stone' }, dark: { accent: null, neutral: null } });
+    const lightOnly = buildBrandingThemeCss({ light: { accent: '#e11d48', neutral: 'stone', sidebar: null }, dark: { accent: null, neutral: null, sidebar: null } });
     expect(lightOnly).toMatch(/^:root\{--color-primary-50:#[0-9a-f]{6};/);
     expect(lightOnly).toContain('--color-primary-600:#e11d48;');
     expect(lightOnly).toContain('--color-gray-950:oklch(14.7% 0.004 49.25);');
     expect(lightOnly).not.toContain(':root.dark');
 
-    const darkOnly = buildBrandingThemeCss({ light: { accent: null, neutral: null }, dark: { accent: null, neutral: 'zinc' } });
+    const darkOnly = buildBrandingThemeCss({ light: { accent: null, neutral: null, sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } });
     expect(darkOnly).toMatch(/^:root\.dark\{--color-gray-50:/);
     expect(darkOnly).not.toContain('--color-primary');
 
-    const theme = { light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'gray' as const } };
+    const theme = { light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'gray' as const, sidebar: null } };
     expect(resolveThemeMode(theme, 'dark')).toEqual({ accent: '#e11d48', neutral: 'gray' });
     expect(resolveThemeMode(theme, 'light')).toEqual({ accent: '#e11d48', neutral: 'slate' });
     expect(getResolvedThemeModeVariables(DEFAULT_BRANDING_THEME, 'light')).toMatchObject({
@@ -166,7 +167,7 @@ describe('branding theme', () => {
   });
 
   test('keeps generated button shades readable and reports low contrast of exact colors', () => {
-    const theme = (accent: string) => ({ light: { accent, neutral: null }, dark: { accent: null, neutral: null } });
+    const theme = (accent: string) => ({ light: { accent, neutral: null, sidebar: null }, dark: { accent: null, neutral: null, sidebar: null } });
     expect(getAccentContrast(DEFAULT_BRANDING_THEME, 'light')).toBeNull();
 
     // Bright colors are anchored at a light shade; the generated shade 600 is darkened to meet WCAG AA.
@@ -182,13 +183,39 @@ describe('branding theme', () => {
     expect(getAccentContrast(theme('#16a34a'), 'dark')!.accentText).toBeGreaterThan(4.5);
   });
 
+  test('validates sidebar colors and keeps them separate per mode', () => {
+    expect(parseBrandingThemeInput({ light: { sidebar: 'light' }, dark: { sidebar: '#ABC' } })).toEqual({
+      light: { accent: null, neutral: null, sidebar: 'light' },
+      dark: { accent: null, neutral: null, sidebar: '#aabbcc' },
+    });
+    expect(parseBrandingThemeInput({ light: { sidebar: '' } })).toEqual(DEFAULT_BRANDING_THEME);
+    expect(() => parseBrandingThemeInput({ light: { sidebar: 'red;}' } })).toThrow('light sidebar must be');
+    expect(normalizeBrandingTheme({ light: { sidebar: 'red;}' } })).toEqual(DEFAULT_BRANDING_THEME);
+
+    const none = { accent: null, neutral: null, sidebar: null };
+    expect(buildBrandingThemeCss({ light: { ...none, sidebar: 'light' }, dark: none }))
+      .toMatch(/^:root:not\(\.dark\)\{--color-sidebar:#ffffff;[^}]*\}$/);
+    expect(buildBrandingThemeCss({ light: none, dark: { ...none, sidebar: '#0f766e' } }))
+      .toMatch(/^:root\.dark\{--color-sidebar:#0f766e;[^}]*\}$/);
+  });
+
+  test('keeps sidebar text readable on any custom color', () => {
+    const none = { accent: null, neutral: null, sidebar: null };
+    for (const sidebar of ['#000000', '#1e293b', '#e11d48', '#777777', '#2b7fff', '#facc15', '#ffffff']) {
+      const variables = getResolvedThemeModeVariables({ light: { ...none, sidebar }, dark: none }, 'light');
+      for (const name of ['foreground', 'muted', 'subtle', 'accent']) {
+        expect(getContrastRatio(variables[`--color-sidebar-${name}`], sidebar), `${name} on ${sidebar}`).toBeGreaterThanOrEqual(4.45);
+      }
+    }
+  });
+
   test('injects the theme stylesheet into the SPA shell only when colors are customized', () => {
     const html = '<head><title>CrowdSec Web UI</title></head>';
-    const base = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null };
+    const base = { appName: 'CrowdSec Web UI', defaultAppName: 'CrowdSec Web UI', logoUrl: null, logoDarkUrl: null, font: 'system' as const };
     expect(applyBrandingToIndexHtml(html, { ...base, theme: DEFAULT_BRANDING_THEME })).not.toContain('<style');
     const themed = applyBrandingToIndexHtml(html, {
       ...base,
-      theme: { light: { accent: '#e11d48', neutral: null }, dark: { accent: null, neutral: 'zinc' } },
+      theme: { light: { accent: '#e11d48', neutral: null, sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } },
     });
     expect(themed).toMatch(/<style id="branding-theme">:root\{[^<]*\}:root\.dark\{[^<]*\}<\/style>\n<\/head>/);
   });
@@ -206,6 +233,7 @@ describe('branding routes', () => {
       logoUrl: null,
       logoDarkUrl: null,
       theme: DEFAULT_BRANDING_THEME,
+      font: 'system',
     });
     expect((await request(controller, '/logo')).status).toBe(404);
   });
@@ -225,7 +253,7 @@ describe('branding routes', () => {
 
     const renamed = await request(controller, '', { method: 'PUT', cookie: admin, body: { appName: '  Acme   SOC ' } });
     expect(renamed.status).toBe(200);
-    expect(await renamed.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    expect(await renamed.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
 
     const invalidLogo = await request(controller, '/logo', {
       method: 'PUT',
@@ -252,7 +280,7 @@ describe('branding routes', () => {
 
     const reset = await request(controller, '/logo', { method: 'DELETE', cookie: admin });
     expect(reset.status).toBe(200);
-    expect(await reset.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME });
+    expect(await reset.json()).toMatchObject({ appName: 'Acme SOC', logoUrl: null, logoDarkUrl: null, theme: DEFAULT_BRANDING_THEME, font: 'system' });
     expect((await request(controller, '/logo')).status).toBe(404);
 
     const restored = await request(controller, '', { method: 'PUT', cookie: admin, body: { appName: '' } });
@@ -294,7 +322,7 @@ describe('branding routes', () => {
 
   test('lets admins save colors and restore the defaults', async () => {
     const { controller, admin, viewer } = createAuthenticatedController();
-    const theme = { light: { accent: '#E11D48', neutral: 'slate' }, dark: { accent: null, neutral: 'zinc' } };
+    const theme = { light: { accent: '#E11D48', neutral: 'slate', sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } };
 
     expect((await request(controller, '/theme', { method: 'PUT', body: { theme } })).status).toBe(401);
     expect((await request(controller, '/theme', { method: 'PUT', cookie: viewer, body: { theme } })).status).toBe(403);
@@ -309,12 +337,32 @@ describe('branding routes', () => {
 
     const saved = await request(controller, '/theme', { method: 'PUT', cookie: admin, body: { theme } });
     expect(saved.status).toBe(200);
-    const expected = { light: { accent: '#e11d48', neutral: 'slate' }, dark: { accent: null, neutral: 'zinc' } };
+    const expected = { light: { accent: '#e11d48', neutral: 'slate', sidebar: null }, dark: { accent: null, neutral: 'zinc', sidebar: null } };
     expect(await saved.json()).toMatchObject({ theme: expected });
     expect(await (await request(controller)).json()).toMatchObject({ theme: expected });
 
     const restored = await request(controller, '/theme', { method: 'PUT', cookie: admin, body: { theme: DEFAULT_BRANDING_THEME } });
     expect(await restored.json()).toMatchObject({ theme: DEFAULT_BRANDING_THEME });
+  });
+
+  test('lets admins set the font for everyone', async () => {
+    const { controller, admin, viewer } = createAuthenticatedController();
+
+    expect((await request(controller, '/font', { method: 'PUT', body: { font: 'inter' } })).status).toBe(401);
+    expect((await request(controller, '/font', { method: 'PUT', cookie: viewer, body: { font: 'inter' } })).status).toBe(403);
+    expect((await request(controller, '/font', { method: 'PUT', cookie: admin, body: [] })).status).toBe(400);
+    const invalid = await request(controller, '/font', { method: 'PUT', cookie: admin, body: { font: 'https://fonts.example.com/font.css' } });
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: expect.stringContaining('Font must be one of: system, auto, inter') });
+
+    const saved = await request(controller, '/font', { method: 'PUT', cookie: admin, body: { font: 'inter' } });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ font: 'inter' });
+    // Public, so the sign-in page uses it too.
+    expect(await (await request(controller)).json()).toMatchObject({ font: 'inter' });
+
+    controller.database.setMeta('branding_font', 'removed-preset');
+    expect(await (await request(controller)).json()).toMatchObject({ font: 'system' });
   });
 
   test('serves SVG logos with a sandboxed policy', async () => {
@@ -348,7 +396,7 @@ describe('branding routes', () => {
     await request(controller, '/theme', { method: 'PUT', cookie: admin, body: { theme: { light: { accent: '#e11d48' } } } });
     const themedHtml = await (await controller.fetch(new Request('http://localhost/crowdsec/'))).text();
     expect(themedHtml).toContain('<style id="branding-theme">:root{--color-primary-50:');
-    expect(themedHtml).toContain('"theme":{"light":{"accent":"#e11d48","neutral":null}');
+    expect(themedHtml).toContain('"theme":{"light":{"accent":"#e11d48","neutral":null,"sidebar":null}');
 
     const manifest = await controller.fetch(new Request('http://localhost/crowdsec/site.webmanifest'));
     expect(await manifest.json()).toMatchObject({

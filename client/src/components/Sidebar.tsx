@@ -259,7 +259,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 aria-label={t('components.sidebar.unreadNotifications', { count: unreadCount })}
                 className={compact
                     ? "absolute right-1.5 top-1.5 min-h-5 min-w-5 justify-center rounded-full bg-primary-500 px-1.5 text-white dark:bg-primary-500 dark:text-white"
-                    : "ml-auto min-w-5 justify-center rounded bg-primary-400/20 px-1.5 text-primary-200 dark:bg-primary-400/20 dark:text-primary-200"
+                    : "ml-auto min-w-5 justify-center rounded bg-sidebar-highlight/20 px-1.5 text-sidebar-accent-strong dark:bg-sidebar-highlight/20 dark:text-sidebar-accent-strong"
                 }
             >
                 {unreadCount}
@@ -286,16 +286,16 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 className={`
                     fixed top-0 left-0 z-[9999]
                     w-60 max-w-full h-[100dvh] overflow-y-auto
-                    bg-gray-900 dark:bg-gray-950 text-white flex flex-col
+                    border-r border-sidebar-edge bg-sidebar text-sidebar-foreground flex flex-col
                     transition-transform duration-300 ease-in-out
                     ${isOpen ? "translate-x-0" : "-translate-x-full"}
                 `}
             >
-            <div className="flex min-h-[67px] shrink-0 items-center justify-between gap-1 border-b border-white/10 px-4 py-3">
+            <div className="flex min-h-[67px] shrink-0 items-center justify-between gap-1 border-b border-sidebar-border px-4 py-3">
                 <div className="flex min-w-0 items-center gap-2">
                     {isOpen ? logo : null}
                     <h1
-                        className={`min-w-0 break-words [overflow-wrap:anywhere] ${appNameSize} font-semibold tracking-tight text-white leading-tight`}
+                        className={`min-w-0 break-words [overflow-wrap:anywhere] ${appNameSize} font-semibold tracking-tight text-sidebar-foreground leading-tight`}
                         title={appName}
                     >
                         {appName}
@@ -304,7 +304,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 {/* Close button on mobile */}
                 <button
                     onClick={onClose}
-                    className="lg:hidden -mr-2 p-2 rounded-md text-gray-400 hover:bg-gray-800 hover:text-white flex-shrink-0"
+                    className="lg:hidden -mr-2 p-2 rounded-md text-sidebar-subtle hover:bg-sidebar-surface hover:text-sidebar-foreground flex-shrink-0"
                     aria-label={t('components.sidebar.aria.closeMenu')}
                 >
                     <X size={20} />
@@ -325,7 +325,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                             {
                                 value: 'all',
                                 label: t('components.sidebar.allInstances'),
-                                icon: <Boxes className="h-4 w-4 shrink-0 text-gray-400" aria-hidden="true" />,
+                                icon: <Boxes className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />,
                             },
                             ...instances.map((instance, index) => ({
                                 value: instance.id,
@@ -352,8 +352,8 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                         }}
                         className={({ isActive }) =>
                             `flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-colors ${isActive
-                                ? "bg-primary-400/15 text-white [&_svg]:text-primary-300"
-                                : "text-gray-300 hover:bg-gray-800 hover:text-white"
+                                ? "bg-sidebar-highlight/15 text-sidebar-foreground [&_svg]:text-sidebar-accent"
+                                : "text-sidebar-muted hover:bg-sidebar-surface hover:text-sidebar-foreground"
                             }`
                         }
                     >
@@ -368,26 +368,26 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
             <div className="flex flex-col gap-4 p-4">
                 {/* Update Notification */}
                 {updateStatus?.update_available && (
-                    <div className="flex items-center gap-2 text-xs text-primary-200">
+                    <div className="flex items-center gap-2 text-xs text-sidebar-accent-strong">
                         <ArrowUpCircle className="size-4 shrink-0" />
                         <div className="flex flex-wrap gap-x-2 min-w-0">
                             <p className="font-medium">
                                 {t('components.sidebar.updateAvailable')}
                             </p>
-                            <p className="text-primary-300">
+                            <p className="text-sidebar-accent">
                                 {updateStatus.release_url ? (
                                     <a
                                         href={updateStatus.release_url}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="underline hover:text-white"
+                                        className="underline hover:text-sidebar-foreground"
                                     >
                                         v{updateStatus.remote_version}
                                     </a>
                                 ) : updateStatus.remote_version ? (
-                                    <>{t('components.sidebar.newVersion')}: <span className="font-mono bg-gray-800 px-1 rounded">dev-{updateStatus.remote_version}</span></>
+                                    <>{t('components.sidebar.newVersion')}: <span className="font-mono bg-sidebar-surface px-1 rounded">dev-{updateStatus.remote_version}</span></>
                                 ) : (
-                                    <>{t('components.sidebar.newVersionAvailableForTag')} <span className="font-mono bg-gray-800 px-1 rounded">{updateStatus.tag}</span></>
+                                    <>{t('components.sidebar.newVersionAvailableForTag')} <span className="font-mono bg-sidebar-surface px-1 rounded">{updateStatus.tag}</span></>
                                 )}
                             </p>
                         </div>
@@ -395,20 +395,20 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 )}
 
                 {authEnabled && user && (
-                    <div className="flex items-center gap-2.5 border-t border-white/10 pt-4">
-                        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-gray-700 text-sm font-medium uppercase">
+                    <div className="flex items-center gap-2.5 border-t border-sidebar-border pt-4">
+                        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-sidebar-surface-strong text-sm font-medium uppercase">
                             {user.username.slice(0, 1)}
                         </span>
                         <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold text-white">{user.username}</p>
-                            <p className={`text-xs ${user.role === 'read-only' ? 'text-amber-400' : 'text-gray-400'}`}>
+                            <p className="truncate text-sm font-semibold text-sidebar-foreground">{user.username}</p>
+                            <p className={`text-xs ${user.role === 'read-only' ? 'text-sidebar-warning' : 'text-sidebar-subtle'}`}>
                                 {t(userRoleLabelKey(user.role))}
                             </p>
                         </div>
                         <button
                             type="button"
                             onClick={() => void logout()}
-                            className="shrink-0 rounded-md p-1.5 text-gray-400 transition-colors hover:bg-gray-800 hover:text-white"
+                            className="shrink-0 rounded-md p-1.5 text-sidebar-subtle transition-colors hover:bg-sidebar-surface hover:text-sidebar-foreground"
                             aria-label={t('pages.passwordChange.signOut')}
                             title={t('pages.passwordChange.signOut')}
                         >
@@ -417,13 +417,13 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                     </div>
                 )}
 
-                <p className={`text-[11px] text-gray-400 flex flex-wrap items-center gap-1 ${!loadTestProfile && import.meta.env.VITE_VERSION ? 'justify-center' : 'justify-between'}`}>
+                <p className={`text-[11px] text-sidebar-subtle flex flex-wrap items-center gap-1 ${!loadTestProfile && import.meta.env.VITE_VERSION ? 'justify-center' : 'justify-between'}`}>
                     {loadTestProfile ? (
                         <span>
                             {t('components.sidebar.loadTest')}: <span className="font-mono">{loadTestProfile}</span>
                         </span>
                     ) : import.meta.env.VITE_VERSION ? (
-                        <AppVersion />
+                        <AppVersion className="hover:text-sidebar-accent" />
                     ) : (
                         <>
                             <span>{t('components.sidebar.development')}</span>
@@ -432,7 +432,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                                     href={`${import.meta.env.VITE_REPO_URL}/commit/${import.meta.env.VITE_COMMIT_HASH}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="hover:text-primary-300 transition-colors font-mono"
+                                    className="hover:text-sidebar-accent transition-colors font-mono"
                                 >
                                     ({import.meta.env.VITE_COMMIT_HASH})
                                 </a>
@@ -449,12 +449,12 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                 hidden lg:flex
                 fixed top-0 left-0 z-[9998]
                 w-16 h-[100dvh]
-                bg-gray-900 dark:bg-gray-950 overflow-y-auto flex-col
+                border-r border-sidebar-edge bg-sidebar overflow-y-auto flex-col
                 transition-transform duration-300 ease-in-out
                 ${isOpen ? "-translate-x-full" : "translate-x-0"}
             `}
         >
-            <div className="mb-4 flex min-h-[67px] shrink-0 items-center justify-center border-b border-white/10">
+            <div className="mb-4 flex min-h-[67px] shrink-0 items-center justify-center border-b border-sidebar-border">
                 {!isOpen ? logo : null}
             </div>
             {/* Nav icons */}
@@ -465,8 +465,8 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
                         to={scopedLink(link.to)}
                         className={({ isActive }) =>
                             `relative flex items-center justify-center p-3 rounded-lg transition-all duration-200 group ${isActive
-                                ? "bg-primary-400/15 text-white [&_svg]:text-primary-300"
-                                : "text-gray-300 hover:bg-gray-800 hover:text-white"
+                                ? "bg-sidebar-highlight/15 text-sidebar-foreground [&_svg]:text-sidebar-accent"
+                                : "text-sidebar-muted hover:bg-sidebar-surface hover:text-sidebar-foreground"
                             }`
                         }
                         title={t(link.label)}

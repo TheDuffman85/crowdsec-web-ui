@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { BrandingThemeValidationError, parseBrandingThemeInput, type BrandingTheme } from '../../shared/branding-theme';
+import type { FontSetting } from '../../shared/fonts';
 import type { DashboardAuth } from '../app-auth';
 import {
   BrandingValidationError,
@@ -7,7 +8,9 @@ import {
   getAppLogo,
   getPublicBranding,
   normalizeAppName,
+  parseAppFontInput,
   parseAppLogoUpload,
+  saveAppFont,
   saveAppLogo,
   saveAppName,
   saveAppTheme,
@@ -96,6 +99,24 @@ export function registerBrandingRoutes(options: {
     }
 
     await writeDatabase(() => saveAppTheme(database, theme));
+    return brandingResponse(context);
+  });
+
+  app.put(`${root}/font`, auth.ensureAuth, async (context) => {
+    const readOnlyResponse = ensureCanManageSettings(context);
+    if (readOnlyResponse) return readOnlyResponse;
+
+    const body = await readBody(context);
+    if (!body) return context.json({ error: 'Invalid request body' }, 400);
+    let font: FontSetting;
+    try {
+      font = parseAppFontInput(body.font);
+    } catch (error) {
+      if (error instanceof BrandingValidationError) return context.json({ error: error.message }, 400);
+      throw error;
+    }
+
+    await writeDatabase(() => saveAppFont(database, font));
     return brandingResponse(context);
   });
 

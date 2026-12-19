@@ -57,7 +57,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `server.port` | `3000` | HTTP listen port. | `CONFIG_SERVER_PORT` |
 | `server.basePath` | `""` | Optional URL prefix such as `/crowdsec`; no trailing slash. | `CONFIG_SERVER_BASE_PATH` |
 | `server.hostname` | Unset (`localhost`) | Hostname or IP address this installation identifies itself with to remote services. Email destinations announce it in SMTP `EHLO`; set a FQDN for mail servers that reject `localhost`. It is not a listen address. | `CONFIG_SERVER_HOSTNAME` |
-| `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
+| `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, dismissed findings, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
 | `storage.cacheDir` | `storage.dataDir` | Location of `cache.db`, the alert and decision cache. It is rebuilt from LAPI when lost, so it can live on fast local storage. | `CONFIG_STORAGE_CACHE_DIR` |
 | `storage.geonamesDir` | `/app/geonames` in Docker; `./geonames` locally | Local GeoNames snapshot used for location labels. | `CONFIG_STORAGE_GEONAMES_DIR` |
 | `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. Set to `""` to turn it off; the databases need about 150 MB of memory once loaded. | `CONFIG_STORAGE_IP_GEO_DIR` |
@@ -423,7 +423,7 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 ### Personal settings
 
-Use **Settings → Profile** to choose your language, font, theme, and which of the Statistics, Metrics, and Allowlists links appear in the sidebar. Display preferences follow your account across browsers. With dashboard authentication disabled, the browser stores the font and theme locally. **Profile** remains editable in read-only mode.
+Use **Settings → Profile** to choose your language, theme, and which of the Statistics, Metrics, and Allowlists links appear in the sidebar. Display preferences follow your account across browsers. With dashboard authentication disabled, the browser stores the theme locally. **Profile** remains editable in read-only mode.
 
 Local accounts can also manage their password, TOTP, passkeys, and, when OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in).
 
@@ -434,7 +434,7 @@ Operators and read-only users see only **Profile**. Administrators also see **Ge
 Administrators manage accounts under **Settings → Users**:
 
 - Create local users with a username, an initial password, and the `admin`, `operator`, or `read-only` role. Each role has the same permissions as OIDC users in the matching group:
-  - `read-only` users can view data and keep their own preferences and saved filters.
+  - `read-only` users can view data and keep their own preferences, saved filters, and dismissed findings.
   - `operator` users can also delete single decisions, for example to unblock an IP after a false positive. They cannot add decisions, delete alerts, run bulk deletions or per-IP cleanups, or change application-wide settings.
   - `admin` users have full access.
 - Change a local user's role, or disable and re-enable the account. Disabling ends the user's sessions.
@@ -499,7 +499,7 @@ https://<crowdsec-web-ui-host>/api/auth/oidc/callback
 - Include `openid` in the requested scopes. Add provider-specific scopes such as `groups` only when required.
 - Admin-group matches have full access; operator-group matches can also delete single decisions; read-only-group matches can view data and keep permitted preferences; unmatched users follow `auth.oidc.unmatchedRole` (`deny` by default). A user in several groups gets the role with the most access.
 - Set an unmatched fallback role only when every user who can sign in should receive it.
-- `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, font, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
+- `ui.readOnly: true` overrides all roles for the deployment. It blocks CrowdSec writes, refresh changes, notification destination/rule management, test sends, and notification deletion. Personal preferences under **Profile** (language, theme, and Statistics, Metrics and Allowlists sidebar visibility) and marking notifications read remain available. This is not per-user RBAC.
 - Identities use stable issuer and subject claims. Username collisions with local accounts remain separate.
 - Sessions have a 24-hour absolute lifetime. OIDC-only users cannot add local passkeys; password-backed local accounts retain passkey support.
 - Signing in on another device keeps existing SSO sessions. They follow the role from the latest SSO sign-in, also while a page is open. A denied sign-in ends them.
@@ -592,12 +592,14 @@ AppSec, bot-detection and latency sections appear only when CrowdSec emits those
 
 ### Branding
 
-Administrators can replace the application name, logo, and colors from **Settings > Branding**. The name is used in the sidebar, browser tab title, web app manifest, sign-in and setup pages, TOTP issuer, passkey relying-party name, test and application update notifications, and the `{{event.app_name}}` webhook template variable. The logo replaces the sidebar, sign-in, and setup logos as well as the browser favicon and home screen icon.
+Administrators can replace the application name, logo, font, and colors from **Settings > Branding**. The name is used in the sidebar, browser tab title, web app manifest, sign-in and setup pages, TOTP issuer, passkey relying-party name, test and application update notifications, and the `{{event.app_name}}` webhook template variable. The logo replaces the sidebar, sign-in, and setup logos as well as the browser favicon and home screen icon.
 
 - Names are limited to 60 characters; leave the field empty to restore `CrowdSec Web UI`.
 - Logos may be PNG, JPEG, GIF, WebP, or SVG images up to 512 KB. The image type is detected from the file content, and SVG logos are served with a sandboxed Content Security Policy.
 - An optional dark mode logo replaces the sidebar, sign-in, and setup logos while the dark theme is active. Without one, the main logo is used in both themes. The favicon and home screen icon always use the main logo.
 - Colors can be set separately for light and dark mode: an accent color, from which the full accent palette is generated, and a neutral tone (gray, slate, zinc, neutral, or stone) for backgrounds, borders, and text. Dark mode uses the light mode colors unless it has its own. Status colors such as red for bans stay unchanged. The settings page previews both modes and warns when the accent has low contrast.
+- The sidebar is dark in both modes by default. For each mode, it can be switched to a light sidebar or given its own background color; its text and icons adapt automatically. Dark mode does not inherit the light mode sidebar.
+- The font applies to everyone, including the sign-in and setup pages. Choose **System default**, **Match language** (a font matching each user's interface language), or a preset: Inter, IBM Plex Sans (also KR, JP, Arabic, and Devanagari), or Noto Sans SC. All preset fonts are served by the application itself and load only when used; nothing is requested from external font services. Characters a preset does not cover, such as Chinese or Arabic text with Inter, use the system font.
 - The server injects the branded title, icons, and colors into the page shell, so the page is branded before JavaScript loads.
 - Branding is stored in the application database and requires admin mode to change.
 
@@ -689,6 +691,7 @@ The background job runs every `jobInterval` and works for at most `jobTimeBudget
 #### Reading the statistics
 
 - **Findings** highlight quiet machines, traffic spikes, recurring IPs, new scenarios, dominant networks, and gaps in remediation. Expand a finding to inspect individual IPs, ranges, or a machine's activity. **Ban all** and **Block all** skip allowlisted values unless you confirm a bypass.
+- Hide a finding you have already dealt with through its eye icon, for good or for 30 days. It stays hidden when its counts change. Quiet machines, returning IPs, and wide scanners can only be hidden for 30 days, so that new activity or a later outage is not missed. Findings about AppSec in-band blocks can also be dismissed all at once. **Dismissed** below the list shows hidden findings that currently apply and restores them. Dismissed findings are stored with your account, or shared when dashboard authentication is disabled. With several instances, a finding dismissed under **All instances** is hidden everywhere; one dismissed on a single instance is only hidden there, except for findings about a machine, which are hidden in both views.
 - Scenarios configured for manual decisions are excluded from findings about new scenarios and missing remediations on that instance. Other instances can still report them.
 - **Remediation coverage** measures the share of attacking IPs that received a ban, captcha, or another decision. Select a scenario to filter the page. Bot detection shows flagged and rejected challenges and the share of affected IPs that received a remediation.
 - Rankings show attacking IPs, attacked machines, targets, countries, and networks. Choose the top 10, 20, or 50. Links to individual alerts work while their details remain cached.
@@ -712,6 +715,8 @@ Rules run against locally cached CrowdSec data, create in-app notifications, rec
 ### Rules
 
 Every rule has a name, severity (`info`, `warning`, `critical`), incident deduplication, and destination channels. Alert rules filter scenario, target, and simulation state; the scenario filter can include or exclude matching names. `IP Ban` and `New Alert/Decision` also accept exact IP/CIDR filters, and `IP Ban` can include or exclude country codes. `Window Minutes` sets the rolling lookback for each rule evaluation; `Alert Spike` also compares it with the preceding period of equal length. It does not set how often rules are evaluated.
+
+With **Mark as read when delivered**, a rule's notifications are saved as already read once every enabled destination of the rule accepted them, so they do not raise the unread badge. They stay in the notification list. A notification remains unread when any delivery fails or the rule has no enabled destination. Read state is shared, so this applies to all users. The option is off by default and does not change existing notifications.
 
 | Rule type | Behavior |
 | --- | --- |

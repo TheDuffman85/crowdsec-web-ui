@@ -7,6 +7,7 @@ import {
   normalizeBrandingTheme,
   type BrandingTheme,
 } from '../shared/branding-theme';
+import { FONT_SETTINGS, isFontSetting, normalizeFontSetting, SYSTEM_FONT_SETTING, type FontSetting } from '../shared/fonts';
 import type { CrowdsecDatabase } from './database';
 
 export const DEFAULT_APP_NAME = 'CrowdSec Web UI';
@@ -14,6 +15,7 @@ export const APP_NAME_META_KEY = 'branding_app_name';
 export const APP_LOGO_META_KEY = 'branding_logo';
 export const APP_LOGO_DARK_META_KEY = 'branding_logo_dark';
 export const APP_THEME_META_KEY = 'branding_theme';
+export const APP_FONT_META_KEY = 'branding_font';
 export const MAX_APP_NAME_LENGTH = 60;
 export const MAX_APP_LOGO_BYTES = 512 * 1024;
 export const APP_LOGO_PATH = '/api/branding/logo';
@@ -41,6 +43,7 @@ export interface PublicBranding {
   logoUrl: string | null;
   logoDarkUrl: string | null;
   theme: BrandingTheme;
+  font: FontSetting;
 }
 
 export class BrandingValidationError extends Error {}
@@ -186,6 +189,26 @@ export function saveAppTheme(database: CrowdsecDatabase, theme: BrandingTheme): 
   database.setMeta(APP_THEME_META_KEY, isDefaultBrandingTheme(theme) ? '' : JSON.stringify(theme));
 }
 
+/** Strict validation for admin input: only the built-in font settings are accepted. */
+export function parseAppFontInput(value: unknown): FontSetting {
+  if (!isFontSetting(value)) {
+    throw new BrandingValidationError(`Font must be one of: ${FONT_SETTINGS.join(', ')}`);
+  }
+  return value;
+}
+
+export function getAppFont(database: CrowdsecDatabase): FontSetting {
+  try {
+    return normalizeFontSetting(database.getMeta(APP_FONT_META_KEY)?.value);
+  } catch {
+    return SYSTEM_FONT_SETTING;
+  }
+}
+
+export function saveAppFont(database: CrowdsecDatabase, font: FontSetting): void {
+  database.setMeta(APP_FONT_META_KEY, font);
+}
+
 export function getPublicBranding(database: CrowdsecDatabase, basePath: string): PublicBranding {
   const logo = getAppLogo(database);
   const logoDark = getAppLogo(database, 'dark');
@@ -195,6 +218,7 @@ export function getPublicBranding(database: CrowdsecDatabase, basePath: string):
     logoUrl: logo ? getAppLogoUrl(logo, basePath) : null,
     logoDarkUrl: logoDark ? getAppLogoUrl(logoDark, basePath, 'dark') : null,
     theme: getAppTheme(database),
+    font: getAppFont(database),
   };
 }
 

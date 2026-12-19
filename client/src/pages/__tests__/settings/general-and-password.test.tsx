@@ -4,10 +4,9 @@ import { describe, expect, test, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Settings } from '../../Settings';
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateFontPreference, updateLanguagePreference, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateLanguagePreference, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
 import { DateTimeContext, createDateTimeContextValue } from '../../../lib/dateTime';
 import { ThemeContext } from '../../../lib/theme';
-import { FontContext } from '../../../lib/font';
 
 async function mockAdminConfig() {
   const config = await fetchConfig();
@@ -182,27 +181,6 @@ describe('Settings general and password', () => {
     await waitFor(() => expect(setTheme).toHaveBeenCalledWith('dark'));
     if (authEnabled) expect(updateThemePreference).toHaveBeenCalledWith('dark');
     else expect(updateThemePreference).not.toHaveBeenCalled();
-  });
-
-  test('only applies font changes when saved', async () => {
-    const user = userEvent.setup();
-    const setFontPreference = vi.fn();
-    render(
-      <FontContext.Provider value={{ preference: 'system', setFontPreference }}>
-        <SettingsRouter><Settings /></SettingsRouter>
-      </FontContext.Provider>,
-    );
-
-    const fontSelect = await screen.findByLabelText('Font');
-    expect(fontSelect).toBeEnabled();
-    expect(screen.getByRole('option', { name: 'Match language (IBM Plex Sans)' })).toBeInTheDocument();
-
-    await user.selectOptions(fontSelect, 'ibm-plex-sans-kr');
-    expect(setFontPreference).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(setFontPreference).toHaveBeenCalledWith('ibm-plex-sans-kr', { sync: false }));
-    expect(updateFontPreference).toHaveBeenCalledWith('ibm-plex-sans-kr');
   });
 
   test('saves metrics sidebar visibility from the general settings form', async () => {

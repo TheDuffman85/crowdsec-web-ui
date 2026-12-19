@@ -483,6 +483,10 @@ export function createNotificationService(options: NotificationServiceOptions): 
           deliveries.push(await sendToChannel(channel, candidate, candidateSeverity, rule));
         }
 
+        // Later evaluations do not resend, so a failed or missing delivery has to stay unread in the app.
+        const markRead = rule.mark_read_on_delivery
+          && deliveries.length > 0
+          && deliveries.every((delivery) => delivery.status === 'delivered');
         const incidentStartedAt = candidate.incidentStartedAt || timestamp;
         writes.push(() => {
           database.insertNotification({
@@ -495,7 +499,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
             $severity: candidateSeverity,
             $title: candidate.title,
             $message: candidate.message,
-            $read_at: null,
+            $read_at: markRead ? timestamp : null,
             $metadata_json: JSON.stringify(candidate.metadata),
             $deliveries_json: JSON.stringify(deliveries),
             $dedupe_key: candidate.dedupeKey,
@@ -615,6 +619,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     enabled?: number;
     severity?: string;
     channel_ids_json?: string;
+    mark_read_on_delivery?: number;
     config_json?: string;
   }): NotificationRule {
     const type = normalizeRuleType(row.type);
@@ -625,6 +630,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       enabled: row.enabled === 1,
       severity: normalizeSeverity(row.severity),
       channel_ids: parseJsonArray<string>(row.channel_ids_json).filter((value): value is string => typeof value === 'string'),
+      mark_read_on_delivery: row.mark_read_on_delivery === 1,
       config: normalizeRuleConfig(type, parseJsonRecord(row.config_json)),
       created_at: String(row.created_at),
       updated_at: String(row.updated_at),
@@ -654,6 +660,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       $enabled: rule.enabled ? 1 : 0,
       $severity: rule.severity,
       $channel_ids_json: JSON.stringify(rule.channel_ids),
+      $mark_read_on_delivery: rule.mark_read_on_delivery ? 1 : 0,
       $config_json: JSON.stringify(rule.config),
     });
   }
@@ -724,6 +731,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
       enabled: input.enabled !== false,
       severity: normalizeSeverity(input.severity),
       channel_ids: channelIds,
+      mark_read_on_delivery: typeof input.mark_read_on_delivery === 'boolean'
+        ? input.mark_read_on_delivery
+        : existing?.mark_read_on_delivery === true,
       config: normalizeRuleConfig(type, input.config),
       created_at: createdAt,
       updated_at: new Date().toISOString(),

@@ -739,13 +739,17 @@ describe('linking local and SSO sign-in', () => {
       expect(database.listAuthUsers().map((user) => user.username)).toEqual(['admin']);
     });
 
-    test('its saved filters move over and its sessions end', async () => {
+    test('its saved filters and dismissed findings move over and its sessions end', async () => {
       const ssoId = addSsoAccount();
       const now = new Date().toISOString();
       const insert = database.db.prepare('INSERT INTO saved_search_filters (id, owner_id, name, query, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
       insert.run('moved', ssoId, 'Moved', 'ip:1.2.3.4', now, now);
       insert.run('kept', adminId, 'Taken', 'ip:5.6.7.8', now, now);
       insert.run('dropped', ssoId, 'Taken', 'ip:9.9.9.9', now, now);
+      const dismiss = database.db.prepare("INSERT INTO dismissed_findings VALUES (?, 'all', 'network', ?, ?, NULL)");
+      dismiss.run(ssoId, 'Moved', 1);
+      dismiss.run(adminId, 'Both', 2);
+      dismiss.run(ssoId, 'Both', 3);
       database.setUserPreference(ssoId, 'language', 'de');
       const sso = browser();
       await ssoSignIn(sso);
@@ -758,6 +762,10 @@ describe('linking local and SSO sign-in', () => {
       expect(filters).toEqual([
         { id: 'kept', owner_id: adminId },
         { id: 'moved', owner_id: adminId },
+      ]);
+      expect(database.db.prepare('SELECT owner_id, subject, dismissed_at_ms FROM dismissed_findings ORDER BY subject').all()).toEqual([
+        { owner_id: adminId, subject: 'Both', dismissed_at_ms: 2 },
+        { owner_id: adminId, subject: 'Moved', dismissed_at_ms: 1 },
       ]);
       expect(database.getUserPreferences(adminId)).toEqual({});
     });

@@ -197,6 +197,7 @@ test('OIDC users are listed read-only and can be deleted', async () => {
   const oidcUser = database.upsertOidcUser({ username: 'sso-user', role: 'read-only', issuer: 'https://idp.example', subject: 'sub-1' });
   database.db.prepare(`INSERT INTO saved_search_filters (id, owner_id, name, query, created_at, updated_at)
     VALUES ('filter-1', ?, 'Mine', 'ip:1.2.3.4', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`).run(oidcUser.id);
+  database.db.prepare("INSERT INTO dismissed_findings VALUES (?, 'all', 'network', 'Example', 1, NULL)").run(oidcUser.id);
   const oidcCookie = createAuthSessionCookie(database, { userId: oidcUser.id, username: 'sso-user', role: 'read-only', authMethod: 'oidc' });
 
   const listed = (await listUsers(controller, adminCookie)).find((user) => user.username === 'sso-user');
@@ -212,6 +213,7 @@ test('OIDC users are listed read-only and can be deleted', async () => {
   expect(deleted.status).toBe(200);
   expect(database.getAuthUserById(oidcUser.id)).toBeNull();
   expect(database.db.prepare('SELECT COUNT(*) AS count FROM saved_search_filters WHERE owner_id = ?').get(oidcUser.id)).toEqual({ count: 0 });
+  expect(database.db.prepare('SELECT COUNT(*) AS count FROM dismissed_findings WHERE owner_id = ?').get(oidcUser.id)).toEqual({ count: 0 });
 
   const afterDelete = await controller.fetch(new Request('http://localhost/crowdsec/api/config', { headers: { cookie: oidcCookie } }));
   expect(afterDelete.status).toBe(401);
@@ -259,14 +261,12 @@ test('display preferences are saved per user', async () => {
   expect((await put('metrics-sidebar', { visible: false }, viewerCookie)).status).toBe(200);
   expect((await put('statistics-sidebar', { visible: false }, viewerCookie)).status).toBe(200);
   expect((await put('language', { language: 'de' }, viewerCookie)).status).toBe(200);
-  expect((await put('font', { font: 'inter' }, viewerCookie)).status).toBe(200);
   expect((await put('theme', { theme: 'dark' }, viewerCookie)).status).toBe(200);
   expect((await put('theme', { theme: 'invalid' }, viewerCookie)).status).toBe(400);
-  expect((await put('font', { font: '../evil' }, viewerCookie)).status).toBe(400);
 
   expect(await readConfig(viewerCookie)).toMatchObject({ allowlists_sidebar_visible: false, metrics_sidebar_visible: false, statistics_sidebar_visible: false });
   expect(await readConfig(adminCookie)).toMatchObject({ allowlists_sidebar_visible: true, metrics_sidebar_visible: true, statistics_sidebar_visible: true });
-  expect(await readStatus(viewerCookie)).toMatchObject({ preferences: { language: 'de', font: 'inter', theme: 'dark' } });
+  expect(await readStatus(viewerCookie)).toMatchObject({ preferences: { language: 'de', theme: 'dark' } });
   expect(await readStatus(adminCookie)).toMatchObject({ preferences: {} });
   // A read-only user's language does not change the instance-wide notification language.
   expect(database.getMeta('language')?.value).not.toBe('de');

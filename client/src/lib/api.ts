@@ -44,6 +44,7 @@ import type {
   UpsertNotificationChannelRequest,
   UpsertNotificationRuleRequest,
 } from '../types';
+import type { DismissedFinding } from '../../../shared/statistics';
 import { apiUrl } from './basePath';
 import { sessionFetch } from './sessionFetch';
 
@@ -408,6 +409,26 @@ export async function lookupManualDecisions(values: string[], signal?: AbortSign
     return await res.json() as ManualDecisionLookupResponse;
 }
 
+const DISMISSED_FINDINGS_PATH = '/api/statistics/dismissed-findings';
+
+/** The Statistics findings the signed-in user hid. */
+export async function fetchDismissedFindings(): Promise<DismissedFinding[]> {
+    return (await fetchJson<{ dismissed: DismissedFinding[] }>(DISMISSED_FINDINGS_PATH, undefined, 'Failed to fetch dismissed findings')).dismissed;
+}
+
+/** Hides a finding for `days`, or for good with null. */
+export async function dismissFinding(finding: Pick<DismissedFinding, 'instance' | 'type' | 'subject'> & { days: number | null }): Promise<DismissedFinding> {
+    return sendJson<DismissedFinding>(DISMISSED_FINDINGS_PATH, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(finding),
+    }, 'Failed to dismiss the finding');
+}
+
+export async function restoreFinding({ instance, type, subject }: Pick<DismissedFinding, 'instance' | 'type' | 'subject'>): Promise<void> {
+    await sendJson(`${DISMISSED_FINDINGS_PATH}?${new URLSearchParams({ instance, type, subject })}`, { method: 'DELETE' }, 'Failed to restore the finding');
+}
+
 export async function fetchAllowlists(instanceScope: string, query = ''): Promise<AllowlistsResponse> {
     const params = new URLSearchParams({ instance: instanceScope });
     if (query) params.set('q', query);
@@ -532,17 +553,6 @@ export async function updateLanguagePreference(language: string): Promise<{
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ language }),
     }, 'Failed to update language preference');
-}
-
-export async function updateFontPreference(font: string): Promise<{
-    success: boolean;
-    font: string;
-}> {
-    return sendJson('/api/config/font', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ font }),
-    }, 'Failed to update font preference');
 }
 
 export async function updateThemePreference(theme: ThemeMode): Promise<{

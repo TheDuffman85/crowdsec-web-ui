@@ -5,15 +5,15 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Statistics } from '../Statistics';
 import { StatisticsSettings } from '../../components/StatisticsSettings';
 import { I18nContext, type I18nContextValue } from '../../lib/i18n';
-import { addDecision, addDecisions, checkAllowlist, fetchConfig, lookupManualDecisions } from '../../lib/api';
+import { addDecision, addDecisions, checkAllowlist, dismissFinding, fetchConfig, fetchDismissedFindings, lookupManualDecisions, restoreFinding } from '../../lib/api';
 import { sessionFetch } from '../../lib/sessionFetch';
 import en from '../../locales/en.json';
 import { createDateTimeContextValue, DateTimeContext, DEFAULT_DATE_TIME_SETTINGS } from '../../lib/dateTime';
 import { loadStoredQuickFilters, saveStoredQuickFilters } from '../../lib/quickFilters';
 import type { ConfigResponse } from '../../types';
-import { DEFAULT_STATISTICS_SETTINGS, type StatisticsConfiguration, type StatisticsResponse, type StatisticsScenario } from '../../../../shared/statistics';
+import { DEFAULT_STATISTICS_SETTINGS, type DismissedFinding, type StatisticsConfiguration, type StatisticsResponse, type StatisticsScenario } from '../../../../shared/statistics';
 
-vi.mock('../../lib/api', () => ({ fetchConfig: vi.fn(), addDecision: vi.fn(), addDecisions: vi.fn(), checkAllowlist: vi.fn(), lookupManualDecisions: vi.fn() }));
+vi.mock('../../lib/api', () => ({ fetchConfig: vi.fn(), addDecision: vi.fn(), addDecisions: vi.fn(), checkAllowlist: vi.fn(), lookupManualDecisions: vi.fn(), fetchDismissedFindings: vi.fn(), dismissFinding: vi.fn(), restoreFinding: vi.fn() }));
 vi.mock('../../lib/sessionFetch', () => ({ sessionFetch: vi.fn() }));
 vi.mock('recharts', () => ({
   ResponsiveContainer: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -34,6 +34,9 @@ function payload(): StatisticsResponse {
     series: [{ date: '2026-10-09', alerts: null, decisions: null }], granularity: 'day', scenarios: [{ label: 'ssh', count: 12, uniqueIPs: 1, machines: 1, remediations: 2, remediatedIPs: 1, remediatedIPsAnyScenario: 1, remediationTypes: [{ label: 'ban', count: 2 }], activeDays: 3, firstActivity: '2026-11-05T08:00:00Z', lastActivity: '2026-11-07T09:30:00Z', previous: null }], countries: [], networks: [], remediationTypes: [{ label: 'ban', count: 2 }, { label: 'captcha', count: 1 }, { label: 'throttle', count: 1 }], decisionTypes: [], decisionOrigins: [], increases: [], decreases: [], quietMachines: [], botDetection: null,
   };
 }
+function dismissed(entry: Partial<DismissedFinding> & Pick<DismissedFinding, 'type'>): DismissedFinding {
+  return { instance: 'all', subject: '', dismissedAt: '2026-11-07T00:00:00Z', expiresAt: null, ...entry };
+}
 function Location() { const location = useLocation(); return <output data-testid="location">{location.pathname}{location.search}</output>; }
 function mount(content = <Statistics />, url = '/statistics?from=2026-10-09&to=2026-11-07') {
   return render(<I18nContext.Provider value={i18n}><MemoryRouter initialEntries={[url]}>{content}<Location /></MemoryRouter></I18nContext.Provider>);
@@ -42,6 +45,9 @@ beforeEach(() => {
   vi.mocked(fetchConfig).mockResolvedValue({ statistics: configuration, lookback_days: 7, instances: [{ id: 'default', name: 'Production' }] } as ConfigResponse);
   vi.mocked(sessionFetch).mockImplementation(async () => Response.json(payload()));
   vi.mocked(lookupManualDecisions).mockResolvedValue({ decisions: [] });
+  vi.mocked(fetchDismissedFindings).mockResolvedValue([]);
+  vi.mocked(dismissFinding).mockImplementation(async ({ instance, type, subject, days }) => dismissed({ instance, type, subject, expiresAt: days === null ? null : new Date(Date.now() + days * 86_400_000).toISOString() }));
+  vi.mocked(restoreFinding).mockResolvedValue();
 });
 afterEach(() => { vi.clearAllMocks(); localStorage.clear(); });
 
@@ -898,5 +904,151 @@ describe('Statistics settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(showToast).toHaveBeenCalledWith('Settings saved.', 'success'));
     expect(sessionFetch).toHaveBeenCalledWith('/api/config/statistics', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ enabled: true, jobInterval: '30m', jobTimeBudget: '30s' }) }));
+  });
+});
+
+describe('dismissing findings', () => {
+  const web = '["default","m-2"]';
+  const scenarioRow = (label: string, count = 80): StatisticsScenario => ({ label, count, uniqueIPs: 60, machines: 2, remediations: 0, remediatedIPs: 0, remediatedIPsAnyScenario: 0, remediationTypes: [], activeDays: 1, firstActivity: null, lastActivity: null, previous: 10 });
+  /** In order: a quiet machine, an unremediated scenario, returning IPs, and two in-band scenarios. */
+  const respond = (probing = 80) => {
+    const data = payload();
+    vi.mocked(sessionFetch).mockImplementation(async () => Response.json({
+      ...data, totals: { ...data.totals, returnedAfterRemediation: 4 },
+      scenarios: [scenarioRow('crowdsecurity/http-technology-probing', probing), scenarioRow('crowdsecurity/vpatch-a'), scenarioRow('crowdsecurity/vpatch-b')],
+      quietMachines: [{ value: web, label: 'Web', previous: 80 }],
+    } satisfies StatisticsResponse));
+  };
+  const card = async () => (await screen.findByRole('heading', { name: 'Findings' })).closest('.rounded-xl') as HTMLElement;
+  const item = async (text: RegExp) => (await within(await card()).findByText(text)).closest('li')!;
+  const openMenu = async (text: RegExp) => {
+    fireEvent.click(within(await item(text)).getByRole('button', { name: 'Dismiss finding' }));
+    return within(screen.getByRole('menu')).getAllByRole('menuitem').map((entry) => entry.textContent);
+  };
+  const choose = (name: string) => fireEvent.click(screen.getByRole('menuitem', { name }));
+  const findingCount = async () => within(await card()).getAllByRole('button', { name: 'Dismiss finding' }).length;
+
+  test('hides a finding for good, whatever its counts are, and restores it', async () => {
+    respond();
+    const { unmount } = mount();
+    expect(await openMenu(/http-technology-probing raised 80 alerts/)).toEqual(['Dismiss', 'Hide for 30 days']);
+    choose('Dismiss');
+    await waitFor(() => expect(screen.queryByText(/http-technology-probing raised/)).not.toBeInTheDocument());
+    expect(dismissFinding).toHaveBeenCalledExactlyOnceWith({ instance: 'all', type: 'unremediated-scenario', subject: 'crowdsecurity/http-technology-probing', days: null });
+    expect((await card()).contains(document.activeElement)).toBe(true);
+    unmount();
+
+    respond(95);
+    vi.mocked(fetchDismissedFindings).mockResolvedValue([dismissed({ type: 'unremediated-scenario', subject: 'crowdsecurity/http-technology-probing' })]);
+    mount();
+    await item(/Web raised no alerts/);
+    expect(screen.queryByText(/http-technology-probing raised/)).not.toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: '1 dismissed' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    const hidden = await item(/http-technology-probing raised 95 alerts/);
+    expect(within(hidden).queryByText(/Hidden until/)).not.toBeInTheDocument();
+    fireEvent.click(within(hidden).getByRole('button', { name: 'Restore' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /dismissed$/ })).not.toBeInTheDocument());
+    expect(restoreFinding).toHaveBeenCalledTimes(1);
+    expect(await findingCount()).toBe(5);
+  });
+
+  test('only offers to snooze findings that could mask something new, and shows until when', async () => {
+    respond();
+    mount();
+    expect(await openMenu(/4 IPs attacked again/)).toEqual(['Hide for 30 days']);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(await openMenu(/Web raised no alerts/)).toEqual(['Hide for 30 days']);
+    choose('Hide for 30 days');
+    fireEvent.click(await screen.findByRole('button', { name: '1 dismissed' }));
+    expect(within(await item(/Web raised no alerts/)).getByText(/^Hidden until /)).toBeInTheDocument();
+    expect(dismissFinding).toHaveBeenCalledExactlyOnceWith({ instance: 'all', type: 'quiet-machine', subject: web, days: 30 });
+  });
+
+  test('dismisses and restores all in-band findings at once', async () => {
+    respond();
+    mount();
+    expect(await openMenu(/vpatch-a/)).toEqual(['Dismiss', 'Hide for 30 days', 'Dismiss all in-band findings']);
+    choose('Dismiss all in-band findings');
+    fireEvent.click(await screen.findByRole('button', { name: '2 dismissed' }));
+    expect(dismissFinding).toHaveBeenCalledExactlyOnceWith({ instance: 'all', type: 'in-band-scenario', subject: '*', days: null });
+    fireEvent.click(within(await item(/vpatch-b/)).getByRole('button', { name: 'Restore all in-band findings' }));
+    await waitFor(async () => expect(await findingCount()).toBe(5));
+    expect(restoreFinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ instance: 'all', type: 'in-band-scenario', subject: '*' }));
+  });
+
+  test('restoring all in-band findings includes ones dismissed individually', async () => {
+    respond();
+    vi.mocked(fetchDismissedFindings).mockResolvedValue([
+      dismissed({ type: 'in-band-scenario', subject: 'crowdsecurity/vpatch-a' }),
+      dismissed({ type: 'unremediated-scenario', subject: 'crowdsecurity/http-technology-probing' }),
+    ]);
+    mount();
+    await openMenu(/vpatch-b/);
+    choose('Dismiss all in-band findings');
+    fireEvent.click(await screen.findByRole('button', { name: '3 dismissed' }));
+    fireEvent.click(within(await item(/vpatch-b/)).getByRole('button', { name: 'Restore all in-band findings' }));
+    // Other types stay dismissed.
+    expect(await screen.findByRole('button', { name: '1 dismissed' })).toBeInTheDocument();
+    expect(await findingCount()).toBe(4);
+    expect(vi.mocked(restoreFinding).mock.calls.map(([entry]) => entry.subject).sort()).toEqual(['*', 'crowdsecurity/vpatch-a']);
+  });
+
+  test.each(['', '&instance=default'])('keeps dismissals of the only instance that is still visible (%s)', async (selection) => {
+    respond();
+    vi.mocked(fetchDismissedFindings).mockResolvedValue([dismissed({ instance: 'default', type: 'in-band-scenario', subject: 'crowdsecurity/vpatch-a' })]);
+    mount(<Statistics />, `/statistics?from=2026-10-09&to=2026-11-07${selection}`);
+    fireEvent.click(await screen.findByRole('button', { name: '1 dismissed' }));
+    expect(within(await item(/vpatch-a/)).getByRole('button', { name: 'Restore' })).toBeInTheDocument();
+    // New ones apply everywhere, as there is no other instance to tell apart.
+    await openMenu(/vpatch-b/);
+    choose('Dismiss');
+    await screen.findByRole('button', { name: '2 dismissed' });
+    expect(dismissFinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ instance: 'all' }));
+  });
+
+  test('applies a dismissal to the instance it was made on, but machines to every view', async () => {
+    vi.mocked(fetchConfig).mockResolvedValue({ statistics: configuration, lookback_days: 7, instances: [{ id: 'default', name: 'Production' }, { id: 'lab', name: 'Lab' }] } as ConfigResponse);
+    respond();
+    vi.mocked(fetchDismissedFindings).mockResolvedValue([
+      dismissed({ instance: 'lab', type: 'in-band-scenario', subject: 'crowdsecurity/vpatch-a' }),
+      dismissed({ type: 'in-band-scenario', subject: 'crowdsecurity/vpatch-b' }),
+      dismissed({ type: 'returned-ips', expiresAt: '2026-01-01T00:00:00Z' }),
+    ]);
+    const { unmount } = mount();
+    await item(/vpatch-a/);
+    // The expired entry no longer hides anything.
+    await item(/4 IPs attacked again/);
+    expect(screen.getByRole('button', { name: '1 dismissed' })).toBeInTheDocument();
+    unmount();
+
+    mount(<Statistics />, '/statistics?from=2026-10-09&to=2026-11-07&instance=lab');
+    expect(await screen.findByRole('button', { name: '2 dismissed' })).toBeInTheDocument();
+    await openMenu(/http-technology-probing/);
+    choose('Dismiss');
+    await screen.findByRole('button', { name: '3 dismissed' });
+    expect(dismissFinding).toHaveBeenLastCalledWith(expect.objectContaining({ instance: 'lab', type: 'unremediated-scenario' }));
+    await openMenu(/Web raised no alerts/);
+    choose('Hide for 30 days');
+    await screen.findByRole('button', { name: '4 dismissed' });
+    expect(dismissFinding).toHaveBeenLastCalledWith(expect.objectContaining({ instance: 'all', type: 'quiet-machine' }));
+  });
+
+  test('waits for the dismissed findings, shows all when they cannot load, and keeps a finding that cannot be saved', async () => {
+    respond();
+    let fail = (_error: Error) => {};
+    vi.mocked(fetchDismissedFindings).mockReturnValue(new Promise((_resolve, reject) => { fail = reject; }));
+    vi.mocked(dismissFinding).mockRejectedValue(new Error('offline'));
+    mount();
+    expect(within(await card()).getByRole('status')).toHaveTextContent('Loading...');
+    expect(screen.queryByText(/Web raised no alerts/)).not.toBeInTheDocument();
+    fail(new Error('offline'));
+    await item(/Web raised no alerts/);
+    expect(await findingCount()).toBe(5);
+    await openMenu(/vpatch-a/);
+    choose('Dismiss');
+    expect(await within(await card()).findByRole('alert')).toHaveTextContent('Could not save the change. Try again.');
+    expect(await findingCount()).toBe(5);
   });
 });

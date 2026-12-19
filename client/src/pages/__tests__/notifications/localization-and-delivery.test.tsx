@@ -17,7 +17,7 @@ describe('Notifications page localization and delivery', () => {
           type: 'ip-ban',
           enabled: true,
           severity: 'warning',
-          channel_ids: ['channel-1'],
+          channel_ids: ['channel-1'], mark_read_on_delivery: false,
           config: {
             window_minutes: 60,
             filters: {},
@@ -80,7 +80,7 @@ describe('Notifications page localization and delivery', () => {
         type: 'crowdsec-update',
         enabled: true,
         severity: 'info',
-        channel_ids: [],
+        channel_ids: [], mark_read_on_delivery: false,
         config: {},
         created_at: '2026-09-24T10:00:00.000Z',
         updated_at: '2026-09-24T10:00:00.000Z',
@@ -232,7 +232,7 @@ describe('Notifications page localization and delivery', () => {
     vi.mocked(fetchNotificationSettings).mockResolvedValueOnce(buildSettings({
       rules: [{
         id: 'rule-1', name: 'EU probes', type: 'ip-ban', enabled: false, severity: 'warning',
-        channel_ids: ['channel-1'], config: { window_minutes: 60, filters: {} },
+        channel_ids: ['channel-1'], mark_read_on_delivery: false, config: { window_minutes: 60, filters: {} },
         created_at: '2026-03-28T12:00:00.000Z', updated_at: '2026-03-28T12:00:00.000Z',
       }],
     }));
@@ -264,7 +264,7 @@ describe('Notifications page localization and delivery', () => {
           type: 'alert-threshold',
           enabled: true,
           severity: 'warning',
-          channel_ids: ['channel-1'],
+          channel_ids: ['channel-1'], mark_read_on_delivery: false,
           config: {
             window_minutes: 60,
             alert_threshold: 10,

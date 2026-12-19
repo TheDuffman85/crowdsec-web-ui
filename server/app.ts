@@ -80,6 +80,7 @@ import { fetchCrowdsecMetrics, fetchCrowdsecMetricsSamples, summarizeCrowdsecMet
 import { DatabaseQueryWorker, QueryWorkerTimeoutError } from './query-worker-client';
 import { manualDecisionScenariosOf, registerApiRoutes } from './app/api-routes';
 import { registerSavedFilterRoutes } from './app/saved-filters';
+import { registerDismissedFindingRoutes } from './app/dismissed-findings';
 import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
 import { registerExportRoutes } from './app/export-routes';
@@ -1557,6 +1558,14 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensurePublishedRevisionRead,
     ensureCanManageSettings,
     acquirePublishedRevisionRead,
+  });
+  registerDismissedFindingRoutes({
+    app,
+    basePath: config.basePath,
+    database,
+    auth: dashboardAuth,
+    instanceAccess,
+    writeDatabase: (operation) => syncWorker.runExclusive(operation),
   });
   registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });

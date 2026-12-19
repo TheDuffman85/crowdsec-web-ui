@@ -229,6 +229,24 @@ describe('instance scope', () => {
     });
   });
 
+  test('hides dismissed findings about instances the user may not see', async () => {
+    const { controller, database, users, cookies } = start();
+    const path = '/statistics/dismissed-findings';
+    const dismiss = (body: unknown) => controller.fetch(request(path, cookies.operator, 'PUT', body));
+    const inBand = { type: 'in-band-scenario', subject: '*' };
+    expect((await dismiss({ ...inBand, instance: 'alpha' })).status).toBe(200);
+    const hidden = await dismiss({ ...inBand, instance: 'beta' });
+    expect(hidden.status).toBe(400);
+    expect(await hidden.json()).toEqual(await (await dismiss({ ...inBand, instance: 'gamma' })).json());
+    expect((await dismiss({ type: 'machine-spike', subject: '["beta","m-1"]' })).status).toBe(400);
+
+    // Left over from when the account could still see it.
+    const insert = database.db.prepare('INSERT INTO dismissed_findings VALUES (?, ?, ?, ?, 1, NULL)');
+    insert.run(users.operator, 'beta', 'network', 'Example');
+    insert.run(users.operator, 'all', 'machine-spike', '["beta","m-1"]');
+    expect((await (await controller.fetch(request(path, cookies.operator))).json()).dismissed).toMatchObject([{ instance: 'alpha', ...inBand }]);
+  });
+
   test('answers a hidden instance exactly like an unknown one', async () => {
     const { controller, clients, cookies } = start();
     const fetchAs = (urlPath: string, role: Role) => controller.fetch(request(urlPath, cookies[role]));

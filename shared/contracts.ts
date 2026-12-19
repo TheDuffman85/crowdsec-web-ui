@@ -650,6 +650,8 @@ export interface NotificationRule {
   enabled: boolean;
   severity: NotificationSeverity;
   channel_ids: string[];
+  /** Saves notifications as already read when every attempted delivery succeeded. */
+  mark_read_on_delivery: boolean;
   config: NotificationRuleConfig;
   created_at: string;
   updated_at: string;
@@ -714,6 +716,8 @@ export interface UpsertNotificationRuleRequest {
   enabled: boolean;
   severity: NotificationSeverity;
   channel_ids: string[];
+  /** Omitted: an update keeps the saved value, a new rule starts with false. */
+  mark_read_on_delivery?: boolean;
   config: NotificationRuleConfig;
 }
 

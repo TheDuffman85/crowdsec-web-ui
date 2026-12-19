@@ -8,6 +8,7 @@ interface Window {
     logoUrl: string | null;
     logoDarkUrl?: string | null;
     theme?: unknown;
+    font?: unknown;
   };
 }
 
