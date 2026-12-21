@@ -186,11 +186,9 @@ import {
   freeTextSearchCondition,
   getAlertCountIndexHint,
   getDecisionPageIndexHint,
-  getDateFilterBoundary,
   jsonStringArraySql,
   likeParam,
   normalizedMachineIdSql,
-  parseSqlSearchDateValue,
   targetFieldCondition,
 } from './app/search-sql';
 
@@ -1183,7 +1181,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     getDecisionListFiltersFromValues,
     getDecisionPageIndexHint,
     getEffectiveRequestTimeZoneValue,
-    getDateFilterBoundary,
     getSearchFacetSelection,
     getTimeZoneOffsetMs,
     jsonStringArraySql,
@@ -1205,7 +1202,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     normalizeDecisionSimulated,
     normalizeOrigin,
     parseRecordExtras,
-    parseSqlSearchDateValue,
     primaryInstance,
     publishCacheUpdate,
     queryWorker,

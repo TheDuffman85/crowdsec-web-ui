@@ -1,13 +1,7 @@
 import { isIP } from 'node:net';
-import type { SearchNode } from '../../shared/search';
+import { parseSearchDateValue, type SearchNode } from '../../shared/search';
 import { unspecifiedSourceSql } from '../../shared/source';
 import type { AlertListFilters, DecisionListFilters } from './types';
-import {
-  addDashboardBucketInterval,
-  formatDashboardClientBucketKey,
-  parseDashboardBucketKey,
-  parseDashboardWallKey,
-} from './dashboard-stats';
 
 export interface SqlCondition {
   sql: string;
@@ -798,7 +792,7 @@ export function dateComparisonCondition(
   value: string,
   dateOptions: { timezoneOffsetMinutes: number; timeZone: string | null },
 ): SqlCondition {
-  const range = parseSqlSearchDateValue(value, dateOptions);
+  const range = parseSearchDateValue(value, dateOptions);
   if (!range) return { sql: '0 = 1', params: [] };
   const start = new Date(range.start).toISOString();
   const end = new Date(range.end).toISOString();
@@ -820,43 +814,6 @@ export function dateComparisonCondition(
   if (operator === '>=') return { sql: `${column} >= ?`, params: [start] };
 
   return { sql: '0 = 1', params: [] };
-}
-
-export function parseSqlSearchDateValue(
-  value: string,
-  dateOptions: { timezoneOffsetMinutes: number; timeZone: string | null },
-): { start: number; end: number; precision: 'day' | 'hour' | 'instant' } | null {
-  const trimmed = value.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    const start = parseDashboardBucketKey(trimmed, dateOptions.timezoneOffsetMinutes, dateOptions.timeZone);
-    const endKey = formatDashboardClientBucketKey(addDashboardBucketInterval(parseDashboardWallKey(trimmed), 'day'), 'day');
-    const end = parseDashboardBucketKey(endKey, dateOptions.timezoneOffsetMinutes, dateOptions.timeZone);
-    return { start: start.getTime(), end: end.getTime(), precision: 'day' };
-  }
-
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(trimmed)) {
-    const start = parseDashboardBucketKey(trimmed, dateOptions.timezoneOffsetMinutes, dateOptions.timeZone);
-    const endKey = formatDashboardClientBucketKey(addDashboardBucketInterval(parseDashboardWallKey(trimmed), 'hour'), 'hour');
-    const end = parseDashboardBucketKey(endKey, dateOptions.timezoneOffsetMinutes, dateOptions.timeZone);
-    return { start: start.getTime(), end: end.getTime(), precision: 'hour' };
-  }
-
-  const timestamp = Date.parse(trimmed);
-  if (!Number.isFinite(timestamp)) return null;
-  return { start: timestamp, end: timestamp, precision: 'instant' };
-}
-
-export function getDateFilterBoundary(
-  value: string,
-  timezoneOffsetMinutes: number,
-  timeZone: string | null,
-  includeHour: boolean,
-): Date {
-  if ((includeHour && /^\d{4}-\d{2}-\d{2}T\d{2}$/.test(value)) || (!includeHour && /^\d{4}-\d{2}-\d{2}$/.test(value))) {
-    return parseDashboardBucketKey(value, timezoneOffsetMinutes, timeZone);
-  }
-  const timestamp = Date.parse(value);
-  return new Date(Number.isFinite(timestamp) ? timestamp : 0);
 }
 
 export function likeParam(value: string): string {

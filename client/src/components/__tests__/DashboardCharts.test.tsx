@@ -424,6 +424,26 @@ describe('ActivityBarChart', () => {
     ).toEqual({ startIndex: 0, endIndex: 1 });
   });
 
+  test('highlights a single daily bucket for a custom range with hours and minutes', () => {
+    render(
+      <ActivityBarChart
+        alertsData={series.slice(1, 2)}
+        decisionsData={series.slice(1, 2)}
+        unfilteredAlertsData={series}
+        unfilteredDecisionsData={series}
+        granularity="day"
+        setGranularity={vi.fn()}
+        onDateRangeSelect={vi.fn()}
+        selectedDateRange={{ start: '2025-01-02T00:00', end: '2025-01-02T22:00' }}
+        isSticky={false}
+      />,
+    );
+
+    const selection = screen.getByTestId('activity-range-selection');
+    expect(selection).toHaveAttribute('data-start-index', '1');
+    expect(selection).toHaveAttribute('data-end-index', '1');
+  });
+
   test('keeps the brush synced across consecutive parent range updates', () => {
     const { rerender } = render(
       <ActivityBarChart

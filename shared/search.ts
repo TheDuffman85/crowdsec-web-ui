@@ -2122,7 +2122,7 @@ function compareDateValue(
   }
 }
 
-function parseSearchDateValue(
+export function parseSearchDateValue(
   value: string,
   dateOptions: SearchDateOptions = {},
 ): ParsedDateRange | null {
@@ -2157,6 +2157,15 @@ function parseSearchDateValue(
       end: getDateHourBoundaryTimestamp(nextParts, dateOptions),
       precision: 'hour',
     };
+  }
+
+  // datetime-local supplies wall time without an offset. An explicit offset
+  // or Z already identifies an instant and must not be adjusted again.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmedValue)) {
+    const wallTime = Date.parse(`${trimmedValue}Z`);
+    if (!Number.isFinite(wallTime)) return null;
+    const timestamp = resolveWallTime(wallTime, dateOptions);
+    return { start: timestamp, end: timestamp, precision: 'instant' };
   }
 
   const timestamp = Date.parse(trimmedValue);
@@ -2238,15 +2247,7 @@ function getDateOnlyBoundaryTimestamp(
   dateOptions: SearchDateOptions,
 ): number {
   const wallTime = Date.UTC(parts.year, parts.month - 1, parts.day, 0, 0, 0, 0);
-  if (dateOptions.timeZone && isUsableTimeZone(dateOptions.timeZone)) {
-    return zonedWallTimeToTimestamp(wallTime, dateOptions.timeZone);
-  }
-
-  if (Number.isFinite(dateOptions.timezoneOffsetMinutes)) {
-    return wallTime + Number(dateOptions.timezoneOffsetMinutes) * 60_000;
-  }
-
-  return wallTime;
+  return resolveWallTime(wallTime, dateOptions);
 }
 
 function getDateHourBoundaryTimestamp(
@@ -2254,6 +2255,10 @@ function getDateHourBoundaryTimestamp(
   dateOptions: SearchDateOptions,
 ): number {
   const wallTime = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, 0, 0, 0);
+  return resolveWallTime(wallTime, dateOptions);
+}
+
+function resolveWallTime(wallTime: number, dateOptions: SearchDateOptions): number {
   if (dateOptions.timeZone && isUsableTimeZone(dateOptions.timeZone)) {
     return zonedWallTimeToTimestamp(wallTime, dateOptions.timeZone);
   }

@@ -426,10 +426,13 @@ export function ActivityBarChart({
         if (!sliderData || sliderData.length === 0) return { startIndex: 0, endIndex: 0 };
         if (!selectedDateRange) return { startIndex: 0, endIndex: sliderData.length - 1 };
 
-        let start = sliderData.findIndex(d => d.bucketKey >= selectedDateRange.start);
+        // Include partial boundary buckets when the filter and slider use different precisions.
+        let start = sliderData.findIndex(({ bucketKey }) =>
+            bucketKey >= selectedDateRange.start || selectedDateRange.start.startsWith(bucketKey));
         let end = -1;
         for (let i = sliderData.length - 1; i >= 0; i--) {
-            if (sliderData[i].bucketKey <= selectedDateRange.end) {
+            const { bucketKey } = sliderData[i];
+            if (bucketKey <= selectedDateRange.end || bucketKey.startsWith(selectedDateRange.end)) {
                 end = i;
                 break;
             }
@@ -655,7 +658,7 @@ export function ActivityBarChart({
                         {t('components.dashboardCharts.activityHistory')}
                         {showSelectionSummary && (
                             <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">
-                                {t(
+                                {isCompactSliderSelection ? sliderStartLabel : t(
                                     endIndex === sliderData.length - 1
                                         ? 'components.dashboardCharts.lastRange'
                                         : 'components.dashboardCharts.selectedRange',

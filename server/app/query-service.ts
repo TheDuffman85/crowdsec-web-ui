@@ -20,6 +20,7 @@ import type { CrowdsecDatabase } from '../database';
 import type { NormalizedAlertRow, NormalizedDecisionRow } from '../normalized-record';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import { RecordTableBuilder, type RecordTable } from '../utils/record-table';
+import { resolveDateRange } from './date-range';
 import { createDashboardAlertSearch, createDashboardDecisionSearch } from './dashboard-search';
 import { dashboardAlertRecordSchema, dashboardDecisionRecordSchema, dashboardInstanceTable } from './dashboard-record-tables';
 import {
@@ -129,7 +130,6 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     getDecisionListFiltersFromValues,
     getDecisionPageIndexHint,
     getEffectiveRequestTimeZoneValue,
-    getDateFilterBoundary,
     getSearchFacetSelection,
     getTimeZoneOffsetMs,
     jsonStringArraySql,
@@ -151,7 +151,6 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     normalizeDecisionSimulated,
     normalizeOrigin,
     parseRecordExtras,
-    parseSqlSearchDateValue,
     primaryInstance,
     publishCacheUpdate,
     queryWorker,
@@ -2303,7 +2302,7 @@ function addAlertSqlFilters(where: SqlWhere, filters: AlertListFilters): void {
   if (filters.as) addLike(where, 'LOWER(as_name)', filters.as);
   if (filters.target) addLike(where, 'LOWER(target)', filters.target);
   if (filters.date) where.add("created_at LIKE ? ESCAPE '\\'", `${escapeLike(filters.date)}%`);
-  addDateRangeFilter(where, 'created_at', filters.dateStart, filters.dateEnd, filters.timezoneOffsetMinutes, filters.timeZone);
+  addDateRangeFilter(where, filters);
   addSimulationFilter(where, filters.simulation);
 }
 
@@ -2332,7 +2331,7 @@ function addDecisionSqlFilters(
   if (filters.target) {
     where.add("(LOWER(value) LIKE ? ESCAPE '\\' OR LOWER(target) LIKE ? ESCAPE '\\')", likeParam(filters.target), likeParam(filters.target));
   }
-  addDateRangeFilter(where, 'created_at', filters.dateStart, filters.dateEnd, filters.timezoneOffsetMinutes, filters.timeZone);
+  addDateRangeFilter(where, filters);
 }
 
 function addSimulationFilter(where: SqlWhere, filter: string): void {
@@ -2340,43 +2339,15 @@ function addSimulationFilter(where: SqlWhere, filter: string): void {
   if (filter === 'live') where.add('simulated = 0');
 }
 
-function addDateRangeFilter(
-  where: SqlWhere,
-  column: string,
-  dateStart: string,
-  dateEnd: string,
-  timezoneOffsetMinutes: number,
-  timeZone: string | null,
-): void {
-  if (!dateStart && !dateEnd) return;
-  if (dateStart) {
-    const parsedStart = parseSqlSearchDateValue(dateStart, { timezoneOffsetMinutes, timeZone });
-    where.add(
-      `${column} >= ?`,
-      new Date(parsedStart?.start ?? getDateFilterBoundary(
-        dateStart,
-        timezoneOffsetMinutes,
-        timeZone,
-        dateStart.includes('T'),
-      ).getTime()).toISOString(),
-    );
+function addDateRangeFilter(where: SqlWhere, filters: AlertListFilters | DecisionListFilters): void {
+  if (!filters.dateStart && !filters.dateEnd) return;
+  const { start, end } = resolveDateRange(filters);
+  if (start > end) {
+    where.add('0 = 1');
+    return;
   }
-  if (dateEnd) {
-    const parsedEnd = parseSqlSearchDateValue(dateEnd, { timezoneOffsetMinutes, timeZone });
-    if (parsedEnd && parsedEnd.precision !== 'instant') {
-      where.add(`${column} < ?`, new Date(parsedEnd.end).toISOString());
-    } else {
-      where.add(
-        `${column} <= ?`,
-        new Date(parsedEnd?.end ?? getDateFilterBoundary(
-          dateEnd,
-          timezoneOffsetMinutes,
-          timeZone,
-          dateEnd.includes('T'),
-        ).getTime()).toISOString(),
-      );
-    }
-  }
+  if (filters.dateStart) where.add('created_at >= ?', new Date(start).toISOString());
+  if (filters.dateEnd) where.add('created_at <= ?', new Date(end).toISOString());
 }
 
 function compileAlertSearchSql(ast: SearchNode | null, filters: AlertListFilters): SqlCondition | null {
@@ -3680,13 +3651,9 @@ async function buildDashboardStatsResponse(
   const filterAs = filters.as;
   const filterIp = filters.ip;
   const filterTarget = filters.target;
-  const filterDateStart = filters.dateStart;
-  const filterDateEnd = filters.dateEnd;
   const filterSimulation = filters.simulation;
-  const matchesDateKey = (dateTimeKey: string): boolean => (
-    (!filterDateStart || dateTimeKey >= filterDateStart)
-    && (!filterDateEnd || dateTimeKey <= filterDateEnd)
-  );
+  // Filter events at the requested precision, independently of chart granularity.
+  const { start, end } = resolveDateRange(filters);
 
   const alertKindAt = statsIndex.alerts.column('kind');
   const alertIdAt = statsIndex.alerts.column('id');
@@ -3744,7 +3711,7 @@ async function buildDashboardStatsResponse(
     if (dashboardSearchPredicate && !dashboardSearchPredicate(index)) continue;
 
     const bucketKey = resolveDashboardBucketKey(timestamp);
-    const matchesFiltered = !dashboardHasDateRange || matchesDateKey(bucketKey);
+    const matchesFiltered = timestamp >= start && timestamp <= end;
 
     if (sliderAlertAccumulator) addDashboardAlertBucketsFields(sliderAlertAccumulator, simulated, bucketKey);
     if (needsAlertIpJoin && ip) {
@@ -3886,7 +3853,7 @@ async function buildDashboardStatsResponse(
       } else if (!isActive || !decisionDuplicateAt(index)) {
         addDashboardDecisionFields(sliderDecisionAccumulator, simulated, isActive, bucketKey);
       }
-      if (!matchesDateKey(bucketKey)) continue;
+      if (timestamp < start || timestamp > end) continue;
       if (needsAlertIpJoin && (!value || !filteredAlertIps.has(value))) continue;
     }
 

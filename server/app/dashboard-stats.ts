@@ -24,6 +24,7 @@ import type {
 import { parseSimulationBoolean } from './simulation';
 import { matchesSimulationFilter } from './simulation';
 import { getCountryName } from './country';
+import { matchesDateRange, resolveDateRange } from './date-range';
 
 export function createDashboardStatsAccumulator(): DashboardStatsAccumulator {
   return {
@@ -63,7 +64,6 @@ export function matchesDashboardAlertFilters(
   filters: DashboardStatsFilters,
   searchPredicate: ((alert: DashboardAlertStatsRecord) => boolean) | null,
   includeDateRange: boolean,
-  dateTimeKey?: string,
 ): boolean {
   if (searchPredicate && !searchPredicate(alert)) return false;
   if (filters.country && alert.country !== filters.country) return false;
@@ -72,7 +72,7 @@ export function matchesDashboardAlertFilters(
   if (filters.ip && !matchesIpSearchValue(alert.ip, filters.ip)) return false;
   if (filters.target && alert.target !== filters.target) return false;
 
-  if (includeDateRange && !matchesDashboardDateRange(alert.createdAt, filters, dateTimeKey)) {
+  if (includeDateRange && !matchesDateRange(alert.createdAt, filters)) {
     return false;
   }
 
@@ -85,7 +85,6 @@ export function matchesDashboardDecisionFilters(
   searchPredicate: ((decision: DashboardDecisionStatsRecord) => boolean) | null,
   alertIps: Set<string>,
   includeDateRange: boolean,
-  dateTimeKey?: string,
 ): boolean {
   if (searchPredicate && !searchPredicate(decision)) return false;
   if (filters.ip && !matchesIpSearchValue(decision.value, filters.ip)) return false;
@@ -104,7 +103,7 @@ export function matchesDashboardDecisionFilters(
     return false;
   }
 
-  if (includeDateRange && !matchesDashboardDateRange(decision.createdAt, filters, dateTimeKey)) {
+  if (includeDateRange && !matchesDateRange(decision.createdAt, filters)) {
     return false;
   }
 
@@ -113,27 +112,6 @@ export function matchesDashboardDecisionFilters(
 
 export function requiresDashboardAlertIpJoin(filters: DashboardStatsFilters): boolean {
   return Boolean(filters.q || filters.country || filters.scenario || filters.as || filters.target);
-}
-
-export function matchesDashboardDateRange(
-  isoString: string,
-  filters: DashboardStatsFilters,
-  dateTimeKey?: string,
-): boolean {
-  if (!filters.dateStart && !filters.dateEnd) {
-    return true;
-  }
-
-  const itemKey = dateTimeKey ?? getDateTimeKey(
-      isoString,
-      filters.granularity === 'hour' || filters.dateStart.includes('T') || filters.dateEnd.includes('T'),
-      filters.timezoneOffsetMinutes,
-      filters.timeZone,
-    );
-
-  if (filters.dateStart && itemKey < filters.dateStart) return false;
-  if (filters.dateEnd && itemKey > filters.dateEnd) return false;
-  return true;
 }
 
 /**
@@ -509,50 +487,27 @@ export function getDashboardBucketKeys(
   lookbackDays: number,
   ignoreDateRange: boolean,
 ): string[] {
-  const keys: string[] = [];
-  const useExplicitRange = !ignoreDateRange && Boolean(filters.dateStart && filters.dateEnd);
+  let startKey: string;
+  let endKey: string;
+  if (!ignoreDateRange && filters.dateStart && filters.dateEnd) {
+    const { start, end } = resolveDateRange(filters);
+    if (start > end) return [];
+    startKey = getDashboardBucketKeyFromTimestamp(start, filters);
+    endKey = getDashboardBucketKeyFromTimestamp(end, filters);
+  } else {
+    endKey = getDashboardBucketKeyFromTimestamp(Date.now(), filters);
+    const firstDay = parseDashboardWallKey(endKey);
+    firstDay.setUTCDate(firstDay.getUTCDate() - (lookbackDays - 1));
+    firstDay.setUTCHours(0, 0, 0, 0);
+    startKey = formatDashboardClientBucketKey(firstDay, filters.granularity);
+  }
 
   if (filters.timeZone && filters.granularity === 'hour') {
-    const endKey = useExplicitRange
-      ? filters.dateEnd
-      : getDateTimeKey(new Date().toISOString(), true, filters.timezoneOffsetMinutes, filters.timeZone);
-    let startKey = useExplicitRange ? filters.dateStart : endKey;
-    if (!useExplicitRange) {
-      const startWallDate = parseDashboardWallKey(endKey);
-      startWallDate.setUTCDate(startWallDate.getUTCDate() - (lookbackDays - 1));
-      startWallDate.setUTCHours(0, 0, 0, 0);
-      startKey = formatDashboardClientBucketKey(startWallDate, 'hour');
-    }
     return getZonedHourlyBucketKeys(startKey, endKey, filters.timeZone);
   }
-
-  if (useExplicitRange) {
-    let cursor = parseDashboardWallKey(filters.dateStart);
-    const end = parseDashboardWallKey(filters.dateEnd);
-    while (cursor <= end) {
-      keys.push(formatDashboardClientBucketKey(cursor, filters.granularity));
-      cursor = addDashboardBucketInterval(cursor, filters.granularity);
-    }
-    return keys;
-  }
-
-  const nowKey = getDateTimeKey(
-    new Date().toISOString(),
-    filters.granularity === 'hour',
-    filters.timezoneOffsetMinutes,
-    filters.timeZone,
-  );
-  const end = parseDashboardWallKey(nowKey);
-  let cursor = new Date(Date.UTC(
-    end.getUTCFullYear(),
-    end.getUTCMonth(),
-    end.getUTCDate() - (lookbackDays - 1),
-    0,
-    0,
-    0,
-    0,
-  ));
-
+  const keys: string[] = [];
+  let cursor = parseDashboardWallKey(startKey);
+  const end = parseDashboardWallKey(endKey);
   while (cursor <= end) {
     keys.push(formatDashboardClientBucketKey(cursor, filters.granularity));
     cursor = addDashboardBucketInterval(cursor, filters.granularity);

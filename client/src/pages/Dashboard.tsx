@@ -33,7 +33,7 @@ import type {
     SimulationFilter,
 } from '../types';
 import { useI18n } from "../lib/i18n";
-import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
+import { getBrowserTimeZone, useDateTime, type DateTimeContextValue } from "../lib/dateTime";
 import {
     ALERT_QUICK_FILTER_FIELDS,
     DECISION_QUICK_FILTER_FIELDS,
@@ -54,6 +54,7 @@ import {
     getSearchDateRange,
     getSearchFacetSelection,
     getSearchHelpDefinition,
+    parseSearchDateValue,
     replaceSearchDateRange,
     replaceSearchFacetSelection,
     serializeSearchNode,
@@ -450,6 +451,28 @@ function toDashboardFilters(
     };
 }
 
+function formatDashboardRange(
+    range: SearchDateRange,
+    { timeZone, formatDate, formatTime }: DateTimeContextValue,
+    t: ReturnType<typeof useI18n>['t'],
+): string {
+    const options = { timeZone: timeZone ?? getBrowserTimeZone(), timezoneOffsetMinutes: new Date().getTimezoneOffset() };
+    const boundary = (value: string) => {
+        const parsed = parseSearchDateValue(value, options);
+        if (!parsed) return null;
+        const date = formatDate(parsed.start);
+        const time = parsed.precision === 'day' ? '' : formatTime(parsed.start, { hour: '2-digit', minute: '2-digit' });
+        return { date, time, label: time ? `${date} ${time}` : date };
+    };
+    const start = boundary(range.start);
+    const end = boundary(range.end);
+    if (!start) return end ? `${t('components.quickFilters.to')} ${end.label}` : '';
+    if (!end) return `${t('components.quickFilters.from')} ${start.label}`;
+    if (start.label === end.label) return start.label;
+    const compact = start.date === end.date && start.time && end.time;
+    return `${start.label} – ${compact ? end.time : end.label}`;
+}
+
 function toActivitySeries(
     buckets: DashboardStatsBucket[],
     formatDate: (value: Date | string | number, options?: Intl.DateTimeFormatOptions) => string,
@@ -662,7 +685,8 @@ export function Dashboard() {
     const [quickFiltersOpen, setQuickFiltersOpen] = useState(false);
     useRecentFilter(searchParams.get('q') ?? '', 'dashboard', quickFiltersOpen);
     const { language, t } = useI18n();
-    const { formatDate, formatTime } = useDateTime();
+    const dateTime = useDateTime();
+    const { formatDate, formatTime } = dateTime;
     const { refreshSignal, isSyncing } = useRefresh();
     const [initialLoading, setInitialLoading] = useState(true);
     const [backgroundRefreshing, setBackgroundRefreshing] = useState(false);
@@ -1508,7 +1532,8 @@ export function Dashboard() {
     }
 
     const hours = config?.lookback_hours ?? (config?.lookback_days ?? 7) * 24;
-    const period = hours === 1 ? t('components.quickFilters.lastHour')
+    const period = filters.dateRange ? formatDashboardRange(filters.dateRange, dateTime, t)
+        : hours === 1 ? t('components.quickFilters.lastHour')
         : hours <= 24 || hours % 24 ? t('components.quickFilters.lastHours', { count: hours })
         : t('components.quickFilters.lastDays', { count: hours / 24 });
     return (

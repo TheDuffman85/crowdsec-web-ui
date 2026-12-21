@@ -7,7 +7,6 @@ import type {
 } from '../../shared/contracts';
 import type { SearchParseError } from '../../shared/search';
 import { matchesIpSearchValue } from '../../shared/search';
-import { getDateTimeKey } from '../utils/date-time';
 import type {
   AlertListFilters,
   DashboardStatsFilters,
@@ -15,7 +14,7 @@ import type {
   FacetRequest,
   PageRequest,
 } from './types';
-import { getDateFilterBoundary } from './search-sql';
+import { matchesDateRange } from './date-range';
 import { getCountryName } from './country';
 import { matchesSimulationFilter } from './simulation';
 
@@ -289,18 +288,7 @@ export function matchesAlertListFilters(alert: SlimAlert, filters: AlertListFilt
     .some((target) => target.toLowerCase().includes(filters.target))) return false;
   if (filters.date && !(alert.created_at && alert.created_at.startsWith(filters.date))) return false;
 
-  if (filters.dateStart || filters.dateEnd) {
-    const itemKey = getDateTimeKey(
-      alert.created_at,
-      filters.dateStart.includes('T') || filters.dateEnd.includes('T'),
-      filters.timezoneOffsetMinutes,
-      filters.timeZone,
-    );
-    if (filters.dateStart && itemKey < filters.dateStart) return false;
-    if (filters.dateEnd && itemKey > filters.dateEnd) return false;
-  }
-
-  return true;
+  return matchesDateRange(alert.created_at || '', filters);
 }
 
 export function matchesDecisionListFilters(decision: DecisionListItem, filters: DecisionListFilters): boolean {
@@ -319,19 +307,7 @@ export function matchesDecisionListFilters(decision: DecisionListItem, filters: 
     if (!value.includes(filters.target) && !matchesTarget) return false;
   }
 
-  if (filters.dateStart || filters.dateEnd) {
-    if (!decision.created_at) return false;
-    const itemKey = getDateTimeKey(
-      decision.created_at,
-      filters.dateStart.includes('T') || filters.dateEnd.includes('T'),
-      filters.timezoneOffsetMinutes,
-      filters.timeZone,
-    );
-    if (filters.dateStart && itemKey < filters.dateStart) return false;
-    if (filters.dateEnd && itemKey > filters.dateEnd) return false;
-  }
-
-  return true;
+  return matchesDateRange(decision.created_at || '', filters);
 }
 
 export function getSlimAlertSourceValues(alert: SlimAlert): string[] {
