@@ -76,7 +76,7 @@ Use a quoted empty value to match an empty field, such as `origin:""`. Use `orig
 
 Decision search fields: `id`, `instance`, `alert`/`alert_id`, `scenario`/`reason`, `kind`, `message`, `ip`/`value`, `country`, `region`, `city`, `as`, `target`, `date`/`created`/`created_at`/`time`, `action`, `type`, `status`, `duplicate`, `sim`/`simulation`, `machine`, `origin`. Decision `kind` and `message` are inherited from the linked alert. Decision free text also matches the linked alert's message.
 
-Date range filters use `dateStart` and `dateEnd`. Use `YYYY-MM-DD` for day buckets or values containing `T` for hour-level comparisons. `tz_offset` is an offset in minutes; `browser_tz` accepts an IANA timezone. They control local bucket comparisons when the server has no fixed timezone configured.
+Date range filters use `dateStart` and `dateEnd`. A day (`YYYY-MM-DD`) or hour (`YYYY-MM-DDTHH`) includes the entire final day or hour. A timestamp with minutes or seconds sets an exact, inclusive boundary. For example, `dateEnd=2026-12-21T22:00` includes 22:00:00.000 and excludes later events. Local times use the configured server timezone, then `browser_tz` (IANA timezone) or `tz_offset` (minutes). Timestamps with `Z` or an explicit offset identify absolute instants.
 
 ### Multiple Instances
 
@@ -379,7 +379,7 @@ Each export writes a `data.export` audit entry when the download ends, with the 
 Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `granularity`, `tz_offset`, `browser_tz`.
 
 - `simulation` accepts `all`, `live`, or `simulated`.
-- `granularity=hour` returns hourly buckets; any other value uses daily buckets.
+- `granularity=hour` returns hourly buckets. Any other value uses daily buckets. The dashboard filters events before grouping them, so a partial day contributes only matching events. The `unfiltered*` slider series ignore the selected date range.
 - `q` uses alert structured-search semantics and controls the filtered alert count, top lists, map data, and alert history.
 - `decision_q` uses decision structured-search semantics and controls the filtered active-decision count and decision history. When omitted, it falls back to `q` for compatibility.
 - The browser sends separate alert and decision queries from the same persisted Quick Filter state. Filtered Dashboard counts therefore match the corresponding paginated list totals, including default active-only and duplicate-hiding behavior on Decisions.

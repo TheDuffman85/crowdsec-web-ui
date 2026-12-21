@@ -635,6 +635,71 @@ describe('createApp dashboard API', () => {
     }
   });
 
+  test('filters rankings and history by local timestamps before grouping by day or hour', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-21T23:00:00Z'));
+    const { controller, database } = createController({
+      env: { CROWDSEC_LOOKBACK_PERIOD: '2d' },
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    try {
+      const times = ['00:00:00.000', '21:29:59.999', '21:30:00.000', '22:00:00.000', '22:00:00.001'];
+      for (const [index, time] of times.entries()) {
+        const id = index + 1;
+        const ip = `1.2.3.${id}`;
+        const createdAt = `2026-12-21T${time}Z`;
+        seedAlert(database, sampleAlert({
+          id, uuid: `dashboard-range-${id}`, created_at: createdAt, machine_id: 'web-01',
+          source: { ip, value: ip, cn: 'DE', as_name: 'Hetzner', latitude: 52.52, longitude: 13.405 },
+          decisions: [{
+            id, type: 'ban', value: ip, origin: 'manual',
+            created_at: createdAt, stop_at: '2026-12-22T01:00:00Z',
+          }],
+        }));
+      }
+      const stats = async (granularity: string, start: string, end: string, zone: string) => {
+        const params = new URLSearchParams({
+          granularity, tz_offset: '0', instance: 'all', browser_tz: zone,
+          dateStart: `2026-12-21T${start}`, dateEnd: `2026-12-21T${end}`,
+        });
+        const response = await controller.fetch(new Request(`http://localhost/crowdsec/api/dashboard/stats?${params}`));
+        expect(response.status).toBe(200);
+        return await response.json() as DashboardStatsResponse;
+      };
+
+      const daily = await stats('day', '00:00', '22:00', 'Europe/Lisbon');
+      expect(daily.filteredTotals).toMatchObject({ alerts: 4, decisions: 4 });
+      expect(daily.topScenarios).toMatchObject([{ label: 'crowdsecurity/ssh-bf', count: 4 }]);
+      expect(daily.topTargets).toMatchObject([{ label: 'ssh', count: 4 }]);
+      expect(daily.topMachines).toMatchObject([{ label: 'web-01', count: 4 }]);
+      expect(daily.topCountries).toMatchObject([{ countryCode: 'DE', count: 4 }]);
+      expect(daily.topAS).toMatchObject([{ label: 'Hetzner', count: 4 }]);
+      expect(daily.topIPs.map(({ label }) => label).sort()).toEqual(['1.2.3.1', '1.2.3.2', '1.2.3.3', '1.2.3.4']);
+      expect(daily.attackLocations).toMatchObject([{ count: 4 }]);
+      expect(daily.allCountries).toMatchObject([{ countryCode: 'DE', count: 4, activeLiveDecisionCount: 4 }]);
+      const bucket = { date: '2026-12-21', fullDate: '2026-12-21T00:00:00.000Z', count: 4 };
+      expect(daily.series.alertsHistory).toEqual([bucket]);
+      expect(daily.series.decisionsHistory).toEqual([bucket]);
+      expect(daily.series.activeDecisionsHistory).toEqual([bucket]);
+      expect(daily.series.unfilteredAlertsHistory.at(-1)?.count).toBe(5);
+      expect(daily.series.unfilteredDecisionsHistory.at(-1)?.count).toBe(5);
+
+      const hourly = await stats('hour', '22:30', '23:00', 'Europe/Berlin');
+      expect(hourly.filteredTotals).toMatchObject({ alerts: 2, decisions: 2 });
+      expect(hourly.topIPs.map(({ label }) => label).sort()).toEqual(['1.2.3.3', '1.2.3.4']);
+      expect(hourly.series.alertsHistory).toMatchObject([
+        { date: '2026-12-21T22', count: 1 },
+        { date: '2026-12-21T23', count: 1 },
+      ]);
+      expect(hourly.series.activeDecisionsHistory).toEqual(hourly.series.alertsHistory);
+    } finally {
+      vi.useRealTimers();
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('ranks the selected hours and the full slider independently across a daylight saving gap', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-03-29T05:00:00Z'));

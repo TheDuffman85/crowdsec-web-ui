@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { Dashboard } from '../../Dashboard';
 import { describe, expect, test, vi } from 'vitest';
+import { createDateTimeContextValue, DateTimeContext } from '../../../lib/dateTime';
 import { QUICK_FILTERS_STORAGE_KEY } from '../../../lib/quickFilters';
 
 async function openSimulationQuickFilter() {
@@ -469,6 +470,35 @@ describe('Dashboard filters and drilldowns', () => {
     await waitFor(() => expect(
       JSON.parse(localStorage.getItem(QUICK_FILTERS_STORAGE_KEY) || '{}').selections.machine?.included ?? [],
     ).toEqual([]));
+  });
+
+  test('shows the custom Lisbon range in place of the configured lookback until cleared', async () => {
+    const user = userEvent.setup();
+    const dateTime = createDateTimeContextValue({ timeZone: 'Europe/Lisbon', timeFormat: '24h', dateFormat: 'dd/mm/yyyy' });
+    fetchConfigMock.mockResolvedValue({ lookback_hours: 2160, lookback_days: 90 });
+    render(
+      <DateTimeContext.Provider value={dateTime}>
+        <MemoryRouter><Dashboard /></MemoryRouter>
+      </DateTimeContext.Provider>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Last 90 days' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Filters' }));
+    await user.click(screen.getByRole('button', { name: 'Date and time' }));
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-21T00:00' } });
+    await waitFor(() => expect(fetchDashboardStatsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ dateStart: '2026-12-21T00:00' }), expect.any(Object),
+    ));
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-12-21T22:00' } });
+    await waitFor(() => expect(fetchDashboardStatsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ granularity: 'day', dateStart: '2026-12-21T00:00', dateEnd: '2026-12-21T22:00' }),
+      expect.any(Object),
+    ));
+    expect(screen.getByRole('heading', { name: '21/12/2026 00:00 – 22:00' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'Last 90 days' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Clear date and time' }));
+    expect(await screen.findByRole('heading', { name: 'Last 90 days' })).toBeVisible();
   });
 
   test('keeps the activity-history range and quick-filter date range in sync', async () => {

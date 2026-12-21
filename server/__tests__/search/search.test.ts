@@ -376,6 +376,19 @@ describe('shared search compiler', () => {
     expect(compiled.predicate({ ...baseAlert, created_at: '2026-03-29T22:00:00.000Z' })).toBe(false);
   });
 
+  test('applies the local offset only to timestamps without an explicit timezone', () => {
+    const compiled = compileAlertSearch(
+      'date>=2026-07-05T00:15 AND date<=2026-07-04T23:30:00Z',
+      {},
+      { timezoneOffsetMinutes: -60 },
+    );
+    if (!compiled.ok) throw new Error(compiled.error.message);
+    expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-04T23:14:59.999Z' })).toBe(false);
+    expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-04T23:15:00.000Z' })).toBe(true);
+    expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-04T23:30:00.000Z' })).toBe(true);
+    expect(compiled.predicate({ ...baseAlert, created_at: '2026-07-04T23:30:00.001Z' })).toBe(false);
+  });
+
   test('supports dashboard hour date comparisons in the supplied timezone', () => {
     const compiled = compileAlertSearch('date>=2026-07-05T01 AND date<=2026-07-05T03', {}, { timeZone: 'Europe/Berlin' });
     expect(compiled.ok).toBe(true);
