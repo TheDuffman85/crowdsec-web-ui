@@ -227,6 +227,22 @@ describe('Login', () => {
     expect(hasOidcAutoLoginRetried()).toBe(false);
   });
 
+  test('keeps European Portuguese on sign-in even in a Brazilian Portuguese browser', async () => {
+    localStorage.setItem(LANGUAGE_SETTING_KEY, 'pt-PT');
+    vi.stubGlobal('navigator', { languages: ['pt-BR'] });
+    render(
+      <I18nProvider>
+        <MemoryRouter>
+          <Login />
+        </MemoryRouter>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByLabelText('Palavra-passe')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Iniciar sessão' })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('pt-PT');
+  });
+
   test('uses the stored language preference for login copy', async () => {
     localStorage.setItem(LANGUAGE_SETTING_KEY, 'de');
 
