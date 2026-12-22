@@ -4171,10 +4171,12 @@ const CREATE_SEARCH_INDEX_TABLES_SQL = `
 
 // FTS5 collects new entries in memory and writes a segment whenever this many
 // bytes are reached; segments are then merged again and again. A larger buffer
-// for the bulk insert means fewer segments and about 40% less time. The value is
+// for the bulk insert means fewer merges, but also larger segments, which the
+// first small writes afterwards have to merge: with 64 MB, the two refreshes
+// after importing 300k alerts took 4 s each instead of 0.6 s. The value is
 // stored in the table, so it is reset to the FTS5 default in the same transaction.
 const FTS_DEFAULT_HASH_BYTES = 1024 * 1024;
-const FTS_BULK_HASH_BYTES = 64 * 1024 * 1024;
+const FTS_BULK_HASH_BYTES = 2 * 1024 * 1024;
 
 function bulkInsertSearchRows(db: Database, table: 'alerts_fts' | 'decisions_fts', insertSql: string): void {
   const setHashSize = (bytes: number) => db.exec(`INSERT INTO ${table}(${table}, rank) VALUES ('hashsize', ${bytes})`);
