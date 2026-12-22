@@ -2659,8 +2659,17 @@ function scheduleBootstrapRetry(reason = 'retry requested', options: { allowInit
   console.log(`Next bootstrap attempt scheduled in ${getIntervalName(delayMs)}: ${reason}.`);
   state.bootstrapRetryTimeout = setTimeout(() => {
     state.bootstrapRetryTimeout = null;
-    void ensureBootstrapReady('bootstrap retry');
+    recoverBootstrapInBackground('bootstrap retry');
   }, delayMs);
+}
+
+/** Starts a recovery that nobody waits for: a failure must not end the process, nor the attempts. */
+function recoverBootstrapInBackground(source: string): void {
+  ensureBootstrapReady(source).catch((error: unknown) => {
+    if (state.stopped) return;
+    console.error(`Bootstrap recovery failed (${source}):`, error);
+    scheduleBootstrapRetry(`unexpected error during ${source}`, { allowInitialized: true });
+  });
 }
 
 // Instances whose historical sync has not completed since the cache was
@@ -3006,7 +3015,7 @@ async function ensureAuth(context: HonoContext, next: HonoNext): Promise<Respons
     }
 
     if (!cache.isInitialized) {
-      void ensureBootstrapReady('post-auth recovery');
+      recoverBootstrapInBackground('post-auth recovery');
     }
   }
 
