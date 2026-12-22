@@ -155,6 +155,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   const instanceAware = options.instanceAware === true;
   const instanceNames = new Map((options.instances || []).map((instance) => [instance.id, instance.name]));
   const instanceOrder = new Map((options.instances || []).map((instance, index) => [instance.id, index]));
+  const lastEvaluatedAt = new Map<string, number>();
 
   return {
     listSettings,
@@ -273,6 +274,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       saveRule(rule);
       if (shouldResetIncidentState(existing, rule)) {
         database.deleteNotificationIncidentsByRule(id);
+        lastEvaluatedAt.delete(id);
       }
     });
     return rule;
@@ -430,6 +432,10 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
   async function evaluateRules(now = new Date()): Promise<void> {
     const rules = loadRules().filter((rule) => rule.enabled);
+    const enabledRuleIds = new Set(rules.map((rule) => rule.id));
+    for (const id of lastEvaluatedAt.keys()) {
+      if (!enabledRuleIds.has(id)) lastEvaluatedAt.delete(id);
+    }
     if (rules.length === 0) {
       return;
     }
@@ -516,7 +522,17 @@ export function createNotificationService(options: NotificationServiceOptions): 
         if (writes.length >= NOTIFICATION_WRITE_BATCH_SIZE) await flushWrites(writes);
       }
       await flushWrites(writes);
+      lastEvaluatedAt.set(rule.id, now.getTime());
     }
+  }
+
+  // Rules that report single records look back one window before their previous evaluation.
+  // Evaluations follow refreshes, which can be further apart than the window, above all
+  // while the application is idle. The overlap covers records that were created before the
+  // previous evaluation but reached the cache after it; incidents keep them from repeating.
+  function getRecordWindowStart(ruleId: string, windowMinutes: number, now: Date): Date {
+    const reference = Math.min(now.getTime(), lastEvaluatedAt.get(ruleId) ?? now.getTime());
+    return new Date(reference - windowMinutes * 60_000);
   }
 
   // state.db commits are fully synced, so incident and history updates share bounded
@@ -864,7 +880,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
   async function evaluateNewAlertDecisionRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
     const config = normalizeRuleConfig('new-alert-decision', rule.config);
-    const windowStart = new Date(now.getTime() - config.window_minutes * 60_000);
+    const windowStart = getRecordWindowStart(rule.id, config.window_minutes, now);
     const candidates: NotificationCandidate[] = [];
 
     if (config.event_type === 'alert' || config.event_type === 'both') {
@@ -1008,7 +1024,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
   async function evaluateIpBanRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
     const config = normalizeRuleConfig('ip-ban', rule.config);
-    const windowStart = new Date(now.getTime() - config.window_minutes * 60_000);
+    const windowStart = getRecordWindowStart(rule.id, config.window_minutes, now);
     return (await getDecisionsBetween(windowStart, now, config.filters, { activeAt: now }))
       .filter((decision) => normalizeDecisionType(decision) === 'ban')
       .map((decision) => {
