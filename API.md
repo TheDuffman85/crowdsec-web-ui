@@ -207,6 +207,7 @@ Each link has `id`, `name`, `url`, `description`, `applies_to`, `time_padding_mi
 | --- | --- | --- |
 | GET | `/api/alerts` | List synced alerts. Without `page`, returns an array. With `page`, returns a paginated response. |
 | GET | `/api/alerts/facets` | Return one bounded quick-filter facet across the complete effective alert result set. |
+| GET | `/api/alerts/export` | Download the alerts matching the list filters as CSV or JSON. See [Export](#export). |
 | GET | `/api/alerts/sessions` | List alerts grouped into attack sessions, newest activity first. |
 | GET | `/api/alerts/:id` | Fetch alert details, including CrowdSec `meta` context entries, from CrowdSec LAPI; hydrate with decisions; and apply simulation visibility. `:id` must be numeric. |
 | GET | `/api/instances/:instanceId/alerts/:id` | Fetch an alert from a specific instance. |
@@ -233,6 +234,7 @@ Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | GET | `/api/decisions` | List decisions. Without `page`, returns an array. With `page`, returns a paginated response. Active decisions are returned by default. |
+| GET | `/api/decisions/export` | Download the decisions matching the list filters as CSV or JSON. See [Export](#export). |
 | GET | `/api/decisions/facets` | Return one bounded quick-filter facet across the complete effective decision result set. |
 | POST | `/api/decisions` | Add a manual CrowdSec decision through LAPI. Body: `{ "ip": "1.2.3.4", "duration": "4h", "reason": "manual", "type": "ban", "scenario": "manual/web-ui" }`. `duration` defaults to the default duration from Settings (`4h` unless changed); `type` defaults to `ban` and accepts `ban` or `captcha`; `scenario` defaults to `manual/web-ui` and must look like `author/name` (letters, digits, `_`, `.`, `-`; at most 256 characters); `crowdsec.manualDecisions` only limits the Web UI form, not this endpoint; optional `scope` and `instance_id` select targets. Returns `409` when a target instance allowlists the value, unless `bypass_allowlist: true` is sent. Blocked in read-only mode. |
 | POST | `/api/decisions/bulk-add` | Add the same manual decision for up to 500 IPs or ranges in one LAPI request per target instance. Body: `{ "values": ["1.2.3.4", "198.51.100.0/24"], "duration": "4h" }` plus the optional fields of `POST /api/decisions` except `ip`. Duplicates are ignored. Allowlisted values are skipped instead of refusing the request: the response lists them in `allowlisted` (each with its matching instances) next to `added`, `results`, `succeeded`, and `failed`; resend them with `bypass_allowlist: true` to add them anyway. Blocked in read-only mode. |
@@ -365,7 +367,27 @@ The export holds every alert and decision in the cache for all configured instan
 }
 ```
 
-Each export writes a `data.export` audit entry when the download ends, with the exported `types`, their counts, and the outcome: `success` once the server has written the last part of the file to the connection, otherwise `failure` (cancelled or failed). A client that disconnects after that, while the operating system still holds data for it, cannot be detected.
+### Filtered export
+
+`GET /api/alerts/export` and `GET /api/decisions/export` download the rows that match the filters of the paginated list endpoints (`q`, `instance`, `dateStart`, `dateEnd`, and so on; for decisions also `include_expired`, `hide_duplicates`, and `alert_id`). Like in the list, expired and duplicate decisions are left out unless `include_expired=true` and `hide_duplicates=false` are sent. They are open to every signed-in user, including read-only users, and limited to the instances that user may see.
+
+| Parameter | Description |
+| --- | --- |
+| `format` | `csv` (default) or `json`. |
+| `fields` | Comma-separated fields, in output order. Defaults to every field except `events` and `meta`. Unknown fields return `400`. |
+
+- Alert fields: `id`, `instance`, `instance_id`, `created_at`, `ended_at`, `scenario`, `message`, `kind`, `source`, `source_range`, `country`, `region`, `city`, `as_name`, `as_number`, `targets`, `machine`, `origins`, `events_count`, `active_decisions`, `expired_decisions`, `simulated`, and, for JSON only, `events` and `meta`.
+- Decision fields: `id`, `instance`, `instance_id`, `created_at`, `scenario`, `message`, `kind`, `source`, `country`, `region`, `city`, `as_name`, `action`, `expires_at`, `expired`, `duplicate`, `targets`, `machine`, `origin`, `alert_id`, `simulated`.
+
+The matching rows are selected when the export starts, newest first. Rows added during the download are not included, and rows deleted during it are left out. Times are in UTC (ISO 8601). JSON files hold `exported_at`, `lookback`, `filters`, `fields`, the rows under `alerts` or `decisions`, and `count`. CSV files are UTF-8 with a byte order mark and a header row; lists are joined with ` | `, and text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, a tab, or a line break) gets a leading apostrophe. Compression and `HEAD` work as for `/api/export`.
+
+```bash
+curl -b cookie.txt -OJ 'http://localhost:3000/api/decisions/export?format=csv&fields=source,scenario,created_at&include_expired=true&q=scenario:ssh%20AND%20country:de'
+```
+
+### Audit entries
+
+Each export writes a `data.export` audit entry when the download ends, with the exported `types`, their counts, and the outcome: `success` once the server has written the last part of the file to the connection, otherwise `failure` (cancelled or failed). Filtered exports also record the `format`, `fields`, and `filters`. A client that disconnects after that, while the operating system still holds data for it, cannot be detected.
 
 ## Stats and Dashboard
 

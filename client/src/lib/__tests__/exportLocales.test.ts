@@ -8,12 +8,14 @@ import hi from '../../locales/hi.json';
 import ja from '../../locales/ja.json';
 import ko from '../../locales/ko.json';
 import pt from '../../locales/pt.json';
+import ptPT from '../../locales/pt-PT.json';
 import ru from '../../locales/ru.json';
 import zh from '../../locales/zh.json';
+import { EXPORT_FIELDS } from '../../../../shared/export';
 
-const locales = { ar, de, es, fr, hi, ja, ko, pt, ru, zh };
+const locales = { ar, de, es, fr, hi, ja, ko, pt, 'pt-PT': ptPT, ru, zh };
 
-const EXPORT_KEY_PATTERN = /^pages\.settings\.export\w*$/;
+const EXPORT_KEY_PATTERN = /^(?:pages\.settings\.export\w*|components\.export\.\w+)$/;
 
 function exportKeys(locale: Record<string, string>): string[] {
   return Object.keys(locale)
@@ -24,5 +26,9 @@ function exportKeys(locale: Record<string, string>): string[] {
 describe('export locale coverage', () => {
   test.each(Object.entries(locales))('%s contains every English export key', (_language, locale) => {
     expect(exportKeys(locale)).toEqual(exportKeys(en));
+  });
+
+  test('every export field has an English label', () => {
+    for (const field of [...EXPORT_FIELDS.alerts, ...EXPORT_FIELDS.decisions]) expect(en).toHaveProperty([field.labelKey]);
   });
 });

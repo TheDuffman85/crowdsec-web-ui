@@ -84,6 +84,7 @@ import { registerDismissedFindingRoutes } from './app/dismissed-findings';
 import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
 import { registerExportRoutes } from './app/export-routes';
+import { registerFilteredExportRoutes } from './app/filtered-export-routes';
 import { createAllowlistService, registerAllowlistRoutes, type AllowlistService } from './app/allowlists';
 import { applyBrandingToIndexHtml, getPublicBranding, serializeBrandingForScript } from './branding';
 import { createQueryService } from './app/query-service';
@@ -1077,6 +1078,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     queryPaginatedAlerts,
     queryAlertSessions,
     queryPaginatedDecisions,
+    queryAlertExportKeys,
+    queryAlertExportBatch,
+    queryDecisionExportIds,
+    queryDecisionExportBatch,
     queryAlertFacet,
     queryDecisionFacet,
     enrichAlertLocations,
@@ -1558,6 +1563,22 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensurePublishedRevisionRead,
     ensureCanManageSettings,
     acquirePublishedRevisionRead,
+  });
+  // Registered before the API routes: `/api/alerts/:id` would match the alert export too.
+  registerFilteredExportRoutes({
+    app,
+    config,
+    auditLog,
+    instanceAccess,
+    ensureAuth,
+    ensurePublishedRevisionRead,
+    acquirePublishedRevisionRead,
+    prepareOnDemandRefresh,
+    prepareReadCache,
+    queryAlertExportKeys,
+    queryAlertExportBatch,
+    queryDecisionExportIds,
+    queryDecisionExportBatch,
   });
   registerDismissedFindingRoutes({
     app,

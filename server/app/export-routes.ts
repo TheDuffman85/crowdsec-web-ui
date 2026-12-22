@@ -3,6 +3,7 @@ import type { AuditLogger } from '../audit-log';
 import type { RuntimeConfig } from '../config';
 import type { CrowdsecDatabase, ExportCursorRow } from '../database';
 import { alertFromRow, decisionFromRow } from '../normalized-record';
+import { createExportResponse, createJsonArrayWriter, exportFileName } from './export-stream';
 
 type HonoContext = any;
 type Middleware = (context: HonoContext, next: () => Promise<void>) => Promise<Response | void>;
@@ -26,40 +27,11 @@ export interface ExportRouteOptions {
 }
 
 /**
- * Whether the client accepts a gzip response, by `Accept-Encoding`:
- * listed as `gzip` (or `x-gzip`), or covered by `*`, with a weight above 0.
- */
-export function acceptsGzip(header: string | undefined): boolean {
-  if (!header) return false;
-  const weights = new Map<string, number>();
-  for (const entry of header.split(',')) {
-    const [name, ...parameters] = entry.trim().toLowerCase().split(';');
-    if (!name) continue;
-    const q = parameters.map((parameter) => parameter.trim()).find((parameter) => parameter.startsWith('q='));
-    const weight = q === undefined ? 1 : Number(q.slice(2));
-    weights.set(name.trim(), Number.isFinite(weight) ? weight : 0);
-  }
-  const weight = weights.get('gzip') ?? weights.get('x-gzip') ?? weights.get('*') ?? 0;
-  return weight > 0;
-}
-
-function exportFileName(now: Date): string {
-  const stamp = now.toISOString().replace(/\.\d{3}Z$/, '').replace(/[-:]/g, '').replace('T', '-');
-  return `crowdsec-export-${stamp}.json`;
-}
-
-/**
  * Exports every cached alert and decision as one JSON document.
  *
  * The document is written while SQLite is read in batches, so its size is not
  * limited by server memory. `HEAD` runs this handler without reading the body,
  * which lets the browser check permissions before it starts a download.
- *
- * The route compresses the file itself and marks it `no-transform`, so the
- * global compression middleware leaves it alone: that middleware reads the body
- * ahead of the client, and the audit entry must describe what the client was
- * sent. The entry is written by the outermost stream, the one the HTTP server
- * reads only as fast as the connection accepts data.
  */
 export function registerExportRoutes(options: ExportRouteOptions): void {
   const { app, config, database, auditLog, ensureAuth, ensurePublishedRevisionRead, ensureCanManageSettings, acquirePublishedRevisionRead } = options;
@@ -77,20 +49,6 @@ export function registerExportRoutes(options: ExportRouteOptions): void {
     const instanceIds = config.instances.map((instance) => instance.id);
     const includeSimulated = config.simulationsEnabled;
     const counts: Partial<Record<ExportType, number>> = {};
-    const encoder = new TextEncoder();
-    let finished = false;
-    const audit = (outcome: 'success' | 'failure', error?: string) => {
-      if (finished) return;
-      finished = true;
-      auditLog.record(context, {
-        action: 'data.export',
-        types,
-        ...counts,
-        ...(error ? { error } : {}),
-        outcome,
-      });
-    };
-
     const header = {
       exported_at: now.toISOString(),
       lookback: config.lookbackPeriod,
@@ -100,15 +58,10 @@ export function registerExportRoutes(options: ExportRouteOptions): void {
     // The envelope is written as JSON text around the item arrays, one item per line.
     const opening = JSON.stringify(header, null, 2).replace(/\n}$/, '');
 
-    let typeIndex = 0;
-    let cursor: ExportCursorRow | null = null;
-    let started = false;
-    let cancelled = false;
-
-    const readBatch = async (type: ExportType): Promise<{ items: unknown[]; last: ExportCursorRow | null }> => {
+    const readBatch = async (type: ExportType, after: ExportCursorRow | null): Promise<{ items: unknown[]; last: ExportCursorRow | null }> => {
       const release = await acquirePublishedRevisionRead();
       try {
-        const batchOptions = { instanceIds, includeSimulated, limit: EXPORT_BATCH_SIZE, after: cursor };
+        const batchOptions = { instanceIds, includeSimulated, limit: EXPORT_BATCH_SIZE, after };
         if (type === 'alerts') {
           const rows = database.getAlertExportBatch(batchOptions);
           return {
@@ -127,82 +80,37 @@ export function registerExportRoutes(options: ExportRouteOptions): void {
       }
     };
 
-    // The JSON text. With a high-water mark of 0, a batch is only read when the
-    // next stage asks for more, so a cancel stops reading the cache.
-    const content = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          if (!started) {
-            started = true;
-            controller.enqueue(encoder.encode(opening));
-            return;
-          }
-          const type = types[typeIndex];
-          if (type === undefined) {
-            controller.enqueue(encoder.encode(`,\n  "counts": ${JSON.stringify(counts)}\n}\n`));
-            controller.close();
-            return;
-          }
-          const count = counts[type] ?? 0;
-          const { items, last } = await readBatch(type);
-          if (cancelled) return;
-          let chunk = count === 0 ? `,\n  "${type}": [` : '';
-          chunk += items.map((item, index) => `${count + index === 0 ? '' : ','}\n    ${JSON.stringify(item)}`).join('');
-          counts[type] = count + items.length;
-          if (items.length < EXPORT_BATCH_SIZE) {
-            chunk += counts[type] === 0 ? ']' : '\n  ]';
-            typeIndex += 1;
-            cursor = null;
-          } else {
-            cursor = last;
-          }
-          controller.enqueue(encoder.encode(chunk));
-        } catch (error) {
-          controller.error(error);
+    async function* content(): AsyncGenerator<string, void, void> {
+      yield opening;
+      for (const type of types) {
+        const array = createJsonArrayWriter();
+        let cursor: ExportCursorRow | null = null;
+        let complete = false;
+        let prefix = `,\n  "${type}": [`;
+        while (!complete) {
+          const { items, last } = await readBatch(type, cursor);
+          counts[type] = (counts[type] ?? 0) + items.length;
+          complete = items.length < EXPORT_BATCH_SIZE;
+          cursor = last;
+          yield prefix + array.items(items) + (complete ? array.end() : '');
+          prefix = '';
         }
-      },
-      cancel() {
-        cancelled = true;
-      },
-    }, { highWaterMark: 0 });
+      }
+      yield `,\n  "counts": ${JSON.stringify(counts)}\n}\n`;
+    }
 
-    // What the client is sent. The compressor is created on the first read, so
-    // a HEAD request, whose body is never read, does not start reading the cache.
-    const gzip = acceptsGzip(context.req.header('Accept-Encoding'));
-    let source: ReadableStreamDefaultReader<Uint8Array> | null = null;
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          source ??= (gzip ? (content as ReadableStream<BufferSource>).pipeThrough(new CompressionStream('gzip')) : content).getReader();
-          const { done, value } = await source.read();
-          if (done) {
-            // The server asks for more only after the connection took the last chunk.
-            controller.close();
-            audit('success');
-            return;
-          }
-          controller.enqueue(value);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          console.error('Data export failed:', message);
-          audit('failure', message);
-          controller.error(error);
-        }
-      },
-      async cancel(reason) {
-        audit('failure', 'Download cancelled');
-        await (source ? source.cancel(reason) : content.cancel(reason));
-      },
-    }, { highWaterMark: 0 });
-
-    return new Response(body, {
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${exportFileName(now)}"`,
-        'Cache-Control': 'private, no-store, no-transform',
-        Vary: 'Accept-Encoding',
-        ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
-      },
+    return createExportResponse({
+      content: content(),
+      contentType: 'application/json; charset=utf-8',
+      fileName: exportFileName('crowdsec-export', 'json', now),
+      acceptEncoding: context.req.header('Accept-Encoding'),
+      onEnd: (outcome, error) => auditLog.record(context, {
+        action: 'data.export',
+        types,
+        ...counts,
+        ...(error ? { error } : {}),
+        outcome,
+      }),
     });
   });
 }

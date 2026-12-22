@@ -175,3 +175,6 @@ export interface DashboardDecisionAccumulator {
   activeLiveDecisionBuckets: Map<string, number>;
   activeSimulatedDecisionBuckets: Map<string, number>;
 }
+
+/** Names an alert independently of the cache: its instance and its ID there. */
+export type AlertExportKey = [instanceId: string, upstreamId: string];

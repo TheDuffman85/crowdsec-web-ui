@@ -21,7 +21,7 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 ## Features
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
-- **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and JSON exports.
+- **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and CSV or JSON exports.
 - **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, or webhooks.
 - **Access control** includes local accounts, TOTP, passkeys, OIDC, and per-user instance restrictions.
 - **Personalization** includes 12 languages, light and dark themes, mobile layouts, and [custom branding](CONFIGURATION.md#branding).
@@ -192,7 +192,8 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 - **Inactive** and **Duplicates** are off by default on Decisions. Open a decision from an alert to include all matching duplicates.
 - **Add Decision** checks allowlists before submitting. A match requires **Bypass allowlist**. An unavailable or unsupported allowlist check cannot block a decision.
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
-- **Settings → Export** downloads cached alerts, decisions, or both as JSON.
+- **Export** on Alerts and Decisions downloads the rows matching the current search and filters as CSV or JSON, with the fields you choose. Decisions can include expired and duplicate ones.
+- **Settings → Export** downloads all cached alerts, decisions, or both as JSON.
 - **Settings → Links** adds [external links](CONFIGURATION.md#external-links) that open alerts and decisions in tools such as Grafana, with the source IP and time range filled in.
 
 ### Notifications
