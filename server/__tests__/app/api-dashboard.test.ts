@@ -236,9 +236,17 @@ describe('createApp dashboard API', () => {
       const analyticsQueryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
       const realAll = analyticsQueryWorker.all.bind(analyticsQueryWorker);
       const builds = { started: 0, cancelled: 0, active: 0, maximumActive: 0 };
+      const builtCountries: string[] = [];
+      /** Tests can replace `ready` to hold the index that every build needs first. */
+      const index = { queries: 0, ready: Promise.resolve() };
       vi.spyOn(analyticsQueryWorker, 'all').mockImplementation(async (sql, params, options) => {
-        if (options?.label !== 'dashboard alert totals') return realAll(sql, params, options);
+        if (options?.label !== 'dashboard alert totals') {
+          index.queries += 1;
+          await index.ready;
+          return realAll(sql, params, options);
+        }
         builds.started += 1;
+        builtCountries.push(...(params as unknown[]).map(String).filter((param) => /^[A-Z]{2}$/.test(param)));
         builds.active += 1;
         builds.maximumActive = Math.max(builds.maximumActive, builds.active);
         try {
@@ -281,7 +289,7 @@ describe('createApp dashboard API', () => {
         database.close();
         destroyTempDir();
       };
-      return { builds, load, loadUntilReady, close };
+      return { builds, builtCountries, index, load, loadUntilReady, close };
     }
 
     test('loads dashboards with different filters without cancelling each other', async () => {
@@ -307,6 +315,33 @@ describe('createApp dashboard API', () => {
         expect((await loadUntilReady('tab-a', 'country=FR')).filteredTotals.alerts).toBe(0);
         expect((await obsolete).pending).toBe(true);
         expect(builds).toMatchObject({ started: 2, cancelled: 1, maximumActive: 1 });
+      } finally {
+        close();
+      }
+    });
+
+    test('does not build filters that a dashboard left behind when it changed instance', async () => {
+      const { builds, builtCountries, index, load, loadUntilReady, close } = createSlowDashboard();
+      try {
+        let finishIndex!: () => void;
+        index.ready = new Promise((resolve) => { finishIndex = resolve; });
+        const first = load('tab-a', 'country=DE');
+        await vi.waitFor(() => expect(index.queries).toBeGreaterThan(0));
+        // The first of these is taken from the queue at once and waits for the index.
+        for (const country of ['FR', 'IT', 'ES']) expect((await load('tab-a', `country=${country}`)).pending).toBe(true);
+        const next = loadUntilReady('tab-a', 'instance=default&country=PT');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        finishIndex();
+        await Promise.all([first, next]);
+        // Queued builds follow each other without a pause.
+        await vi.waitFor(async () => {
+          expect(builds.active).toBe(0);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(builds.active).toBe(0);
+        }, { timeout: 5_000 });
+        expect(builtCountries).toContain('PT');
+        expect(builtCountries).not.toContain('IT');
+        expect(builtCountries).not.toContain('ES');
       } finally {
         close();
       }

@@ -2944,6 +2944,7 @@ async function buildDashboardStats(
 function noteDashboardStatsRequest(filters: DashboardStatsFilters, clientKey: string): void {
   const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
   const now = Date.now();
+  const left = [dashboardClientRequests.get(clientKey)];
   dashboardClientRequests.delete(clientKey);
   dashboardClientRequests.set(clientKey, {
     responseScopeKey,
@@ -2953,6 +2954,10 @@ function noteDashboardStatsRequest(filters: DashboardStatsFilters, clientKey: st
   for (const [key, request] of dashboardClientRequests) {
     if (dashboardClientRequests.size <= DASHBOARD_CLIENT_MAX_ENTRIES && now - request.at <= DASHBOARD_CLIENT_TTL_MS) break;
     dashboardClientRequests.delete(key);
+    left.push(request);
+  }
+  for (const request of left) {
+    if (request) dropQueuedDashboardStatsFilters(request.responseScopeKey, request.requestKey);
   }
   for (const active of activeDashboardStatsResponseControllers.get(responseScopeKey) || []) {
     if (isDashboardStatsRequestSuperseded(responseScopeKey, active.key)) active.controller.abort();
@@ -3023,6 +3028,16 @@ function hasCurrentDashboardStatsResponse(filters: DashboardStatsFilters): boole
   return state.dashboardStatsCaches.has(indexKey)
     && state.dashboardStatsResponseCache.has(responseCacheKey)
     && (state.dashboardStatsResponseValidUntil.get(responseCacheKey) || 0) > Date.now();
+}
+
+/** Forgets queued filters that a dashboard left, unless another one shows them. */
+function dropQueuedDashboardStatsFilters(responseScopeKey: string, requestKey: string): void {
+  for (const request of dashboardClientRequests.values()) {
+    if (request.responseScopeKey === responseScopeKey && request.requestKey === requestKey) return;
+  }
+  const queued = queuedDashboardStatsWarmFilters.get(responseScopeKey);
+  queued?.delete(requestKey);
+  if (queued?.size === 0) queuedDashboardStatsWarmFilters.delete(responseScopeKey);
 }
 
 function takeQueuedDashboardStatsFilters(responseScopeKey: string): DashboardStatsFilters | undefined {
