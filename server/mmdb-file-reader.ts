@@ -2,7 +2,7 @@ import fs from 'node:fs';
 
 /**
  * Reads MaxMind DB files (https://maxmind.github.io/MaxMind-DB/) block by block
- * instead of loading them. The bundled city database is about 125 MB, and an
+ * instead of loading them. The bundled city database is about 85 MB, and an
  * in-memory copy made up a large part of the memory of a small installation.
  * The blocks stay in the operating system's file cache, which it can reclaim.
  */

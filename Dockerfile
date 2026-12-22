@@ -77,10 +77,11 @@ RUN pnpm install --frozen-lockfile --prod=false
 # ==========================================
 # Only the download scripts are copied, so a cached build reuses the data
 # until they or the dependencies change. Builds without the cache (releases
-# and the weekly dev build) always download the current data.
+# and the weekly dev build) always download the current data. The scripts also
+# strip everything the app does not read.
 FROM build-base AS data
 
-COPY scripts/download-geonames-data.mjs scripts/geonames-snapshot.mjs scripts/download-ipgeo-data.mjs ./scripts/
+COPY scripts/download-geonames-data.mjs scripts/geonames-snapshot.mjs scripts/download-ipgeo-data.mjs scripts/compact-mmdb.mjs ./scripts/
 
 # Cache the compact GeoNames dataset in the image so reverse geocoding never
 # depends on network access at runtime.

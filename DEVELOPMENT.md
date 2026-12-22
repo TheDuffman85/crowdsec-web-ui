@@ -26,7 +26,7 @@ pnpm run geoip:data
 
 ### GeoNames data
 
-- `geocoder:data` downloads the `cities5000` and admin-1 extracts used for location labels.
+- `geocoder:data` downloads the `cities5000` and admin-1 extracts used for location labels and empties the columns the app does not read. The remaining columns keep their position, so unmodified GeoNames files work as well. When `server/geonames-index.ts` needs another column, add it to `usedColumns` in `scripts/geonames-snapshot.mjs`.
 - Delete `geonames/` and rerun the command to refresh the local snapshot.
 - Packaged images contain a build-time snapshot and never download it at runtime.
 - GeoNames data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the world map always credits GeoNames.
@@ -34,6 +34,7 @@ pnpm run geoip:data
 ### IP geolocation data
 
 - `geoip:data` downloads the monthly DB-IP Lite City and ASN databases into `ipgeo/`, falling back to the previous month early in a month.
+- `scripts/compact-mmdb.mjs` then reduces them without changing any lookup result: it drops unused fields such as translations, merges networks that no longer differ, and stores identical parts of the search tree once. The result is a regular MMDB file. The download then compares both versions over the whole address space and fails, without falling back to an older release, if a lookup would return anything else. When `server/ip-geolocation.ts` reads another field, add it to `usedFields` and `comparableRecord` there.
 - Rerun the command to refresh them. Packaged images bundle the databases of their build month.
 - Sync fills only fields CrowdSec left empty and records each filled field in `geo_source`, for example `{ latitude: 'ip-database' }` or `{ cn: 'instance' }`. Copying enrichment between alerts of the same IP only uses fields CrowdSec supplied.
 - CrowdSec data always takes precedence: decisions of an alert with a CrowdSec country or coordinates are not looked up, database coordinates are dropped when they lie in another country than CrowdSec named, and allowlist map entries use CrowdSec's location of the same address from cached alerts first. Server tests use a disabled geolocator, so local downloads never change their results.
