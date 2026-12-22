@@ -57,6 +57,55 @@ describe('notification rules evaluated less often than their window', () => {
     database.close();
   });
 
+  test('report an IP that is banned again after its previous ban left the window', async () => {
+    const { database, service } = createService();
+    await service.createRule({
+      name: 'Bans', type: 'ip-ban', enabled: true, severity: 'info', channel_ids: [],
+      config: { window_minutes: 5 },
+    });
+    const ban = (id: string, time: string) => insertDecision(database, createDecision(id, `2026-03-28T${time}:00.000Z`, {
+      value: '10.0.0.1', stop_at: '2026-03-28T20:00:00.000Z',
+    }));
+    const notified = () => service.listNotifications().data.map((item) => item.metadata.decision_id).sort();
+    await service.evaluateRules(at('12:00'));
+
+    ban('first', '12:06');
+    await service.evaluateRules(at('12:10'));
+    await service.evaluateRules(at('12:20'));
+    expect(notified()).toEqual(['first']);
+
+    ban('second', '12:22');
+    await service.evaluateRules(at('12:30'));
+    await service.evaluateRules(at('12:40'));
+    expect(notified()).toEqual(['first', 'second']);
+
+    // Both bans fall between two evaluations here: the one that was reported and the next one.
+    ban('third', '12:48');
+    await service.evaluateRules(at('12:50'));
+    ban('fourth', '12:54');
+    await service.evaluateRules(at('13:00'));
+    await service.evaluateRules(at('13:10'));
+    expect(notified()).toEqual(['first', 'fourth', 'second', 'third']);
+    database.close();
+  });
+
+  test('do not repeat a ban that a resync keeps replacing within the window', async () => {
+    const { database, service } = createService();
+    await service.createRule({
+      name: 'Bans', type: 'ip-ban', enabled: true, severity: 'info', channel_ids: [],
+      config: { window_minutes: 15 },
+    });
+    for (const [index, time] of ['12:00', '12:10', '12:20', '12:30', '12:40'].entries()) {
+      if (index > 0) database.deleteDecision(`ban-${index - 1}`);
+      insertDecision(database, createDecision(`ban-${index}`, `2026-03-28T${time}:00.000Z`, {
+        value: '10.0.0.1', stop_at: '2026-03-28T20:00:00.000Z',
+      }));
+      await service.evaluateRules(new Date(at(time).getTime() + 60_000));
+    }
+    expect(service.listNotifications().data.map((item) => item.metadata.decision_id)).toEqual(['ban-0']);
+    database.close();
+  });
+
   test('do not report what happened while the rule was disabled', async () => {
     const { database, service } = createService();
     const input = {

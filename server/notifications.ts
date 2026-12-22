@@ -91,6 +91,8 @@ interface NotificationCandidate {
   metadata: Record<string, AlertMetaValue>;
   incidentStartedAt?: string;
   severity?: NotificationSeverity;
+  /** Set when different records share the key: a record this long after the last one is a new incident. */
+  recurrence?: { recordedAt: number; afterMs: number };
 }
 
 interface NotificationIncidentState {
@@ -155,7 +157,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   const instanceAware = options.instanceAware === true;
   const instanceNames = new Map((options.instances || []).map((instance) => [instance.id, instance.name]));
   const instanceOrder = new Map((options.instances || []).map((instance, index) => [instance.id, index]));
-  const lastEvaluatedAt = new Map<string, number>();
+  const previousEvaluations = new Map<string, { at: number; lastRecordedAt: Map<string, number> }>();
 
   return {
     listSettings,
@@ -274,7 +276,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       saveRule(rule);
       if (shouldResetIncidentState(existing, rule)) {
         database.deleteNotificationIncidentsByRule(id);
-        lastEvaluatedAt.delete(id);
+        previousEvaluations.delete(id);
       }
     });
     return rule;
@@ -433,8 +435,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
   async function evaluateRules(now = new Date()): Promise<void> {
     const rules = loadRules().filter((rule) => rule.enabled);
     const enabledRuleIds = new Set(rules.map((rule) => rule.id));
-    for (const id of lastEvaluatedAt.keys()) {
-      if (!enabledRuleIds.has(id)) lastEvaluatedAt.delete(id);
+    for (const id of previousEvaluations.keys()) {
+      if (!enabledRuleIds.has(id)) previousEvaluations.delete(id);
     }
     if (rules.length === 0) {
       return;
@@ -448,10 +450,13 @@ export function createNotificationService(options: NotificationServiceOptions): 
       const crowdsecObservations = rule.type === 'crowdsec-update'
         ? await crowdsecUpdateChecker?.() || []
         : null;
-      const candidates = dedupeCandidates(crowdsecObservations
+      const matches = crowdsecObservations
         ? evaluateCrowdsecUpdateRule(rule, crowdsecObservations, t)
-        : await evaluateRule(rule, now, t));
+        : await evaluateRule(rule, now, t);
       const activeIncidents = loadActiveIncidents(rule.id);
+      const recurrences = findRecurrences(matches, activeIncidents, previousEvaluations.get(rule.id)?.lastRecordedAt);
+      const candidates = dedupeCandidates(matches)
+        .map((candidate) => recurrences.repeated.get(candidate.dedupeKey) || candidate);
       const candidateKeys = new Set(candidates.map((candidate) => candidate.dedupeKey));
       const unknownPrefixes = crowdsecObservations?.filter((observation) => observation.updateAvailable === null)
         .map((observation) => crowdsecUpdateIncidentPrefix(observation)) || [];
@@ -472,7 +477,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
       for (const candidate of candidates) {
         const existingIncident = activeIncidents.get(candidate.dedupeKey);
-        if (existingIncident) {
+        if (existingIncident && !recurrences.repeated.has(candidate.dedupeKey)) {
           writes.push(() => database.upsertNotificationIncident({
             $rule_id: rule.id,
             $incident_key: existingIncident.incidentKey,
@@ -522,7 +527,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
         if (writes.length >= NOTIFICATION_WRITE_BATCH_SIZE) await flushWrites(writes);
       }
       await flushWrites(writes);
-      lastEvaluatedAt.set(rule.id, now.getTime());
+      previousEvaluations.set(rule.id, { at: now.getTime(), lastRecordedAt: recurrences.lastRecordedAt });
     }
   }
 
@@ -531,7 +536,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   // while the application is idle. The overlap covers records that were created before the
   // previous evaluation but reached the cache after it; incidents keep them from repeating.
   function getRecordWindowStart(ruleId: string, windowMinutes: number, now: Date): Date {
-    const reference = Math.min(now.getTime(), lastEvaluatedAt.get(ruleId) ?? now.getTime());
+    const reference = Math.min(now.getTime(), previousEvaluations.get(ruleId)?.at ?? now.getTime());
     return new Date(reference - windowMinutes * 60_000);
   }
 
@@ -546,6 +551,33 @@ export function createNotificationService(options: NotificationServiceOptions): 
       })(undefined));
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
+  }
+
+  // Evaluations can be so far apart that a record still keeps its incident open when the next
+  // one with the same key arrives. The time between the records tells whether it is a new
+  // incident. `known` holds the latest record per key as of the previous evaluation; without
+  // it, after a restart, the time of that evaluation stands in.
+  function findRecurrences(
+    candidates: NotificationCandidate[],
+    activeIncidents: Map<string, NotificationIncidentState>,
+    known?: Map<string, number>,
+  ): { repeated: Map<string, NotificationCandidate>; lastRecordedAt: Map<string, number> } {
+    const repeated = new Map<string, NotificationCandidate>();
+    const latest = new Map<string, number>();
+    const records = candidates
+      .flatMap((candidate) => candidate.recurrence ? [{ candidate, ...candidate.recurrence }] : [])
+      .sort((left, right) => left.recordedAt - right.recordedAt);
+    for (const { candidate, recordedAt, afterMs } of records) {
+      const key = candidate.dedupeKey;
+      const incident = activeIncidents.get(key);
+      // An incident starts with the record it reported, which an interrupted evaluation may not have remembered.
+      const previous = latest.get(key) ?? (incident
+        ? Math.max(known?.get(key) ?? Date.parse(incident.lastSeenAt), Date.parse(incident.firstSeenAt))
+        : recordedAt);
+      if (incident && recordedAt - previous >= afterMs) repeated.set(key, candidate);
+      latest.set(key, Math.max(previous, recordedAt));
+    }
+    return { repeated, lastRecordedAt: latest };
   }
 
   function dedupeCandidates(candidates: NotificationCandidate[]): NotificationCandidate[] {
@@ -1046,6 +1078,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
             stopAtDetail: stopAt ? t('server.notifications.ipBan.stopAtDetail', { stopAt }) : '',
           }),
           incidentStartedAt: typeof decision.created_at === 'string' ? decision.created_at : undefined,
+          recurrence: typeof decision.created_at === 'string'
+            ? { recordedAt: Date.parse(decision.created_at), afterMs: config.window_minutes * 60_000 }
+            : undefined,
           metadata: {
             decision_id: decisionId,
             value,
