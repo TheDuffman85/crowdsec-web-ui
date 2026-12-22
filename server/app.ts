@@ -98,6 +98,7 @@ import {
   DatabaseSyncWorker,
   type AlertDecisionComparison,
   type AlertDecisionComparisonResult,
+  type DatabaseWrite,
   type SyncAlertMutation,
 } from './sync-worker-client';
 import type {
@@ -534,6 +535,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     journalSizeLimitBytes: config.sqliteJournalSizeLimitBytes,
     maintenanceTimeoutMs: config.dbMaintenanceTimeoutMs,
   });
+  // The sync helper only opens cache.db, so writes that touch nothing but state.db need not
+  // queue behind it. A refresh holds that queue while it waits for LAPI, which would block
+  // logins and settings. Anything that writes cache.db must use syncWorker.runExclusive.
+  const writeState: DatabaseWrite = async (operation) => operation();
   const attackLocationResolver = options.attackLocationResolver || createAttackLocationResolver({
     dumpDirectory: config.geonamesDumpDir,
   });
@@ -553,7 +558,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     },
     database,
     queryWorker,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
+    writeCache: (operation) => syncWorker.runExclusive(operation),
     fetchImpl: options.notificationFetchImpl,
     updateChecker: checkForUpdates,
     crowdsecUpdateChecker: checkCrowdsecUpdates,
@@ -582,7 +588,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     basePath: config.basePath,
     instanceReadOnly: config.readOnly,
     instanceIds: config.instances.map((instance) => instance.id),
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
     configEnvironmentOverrides: config.configEnvironmentOverrides,
     // The audit logger needs the auth module to name the actor, so it is created afterwards.
     recordAudit: (context, event) => auditLog.record(context, event),
@@ -1466,7 +1472,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     basePath: config.basePath,
     database,
     auth: dashboardAuth,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
   });
 
   const ensureCanManageEnforcement = (context: HonoContext) => {
@@ -1491,7 +1497,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     database,
     auth: dashboardAuth,
     ensureCanManageSettings,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
   });
 
   registerTelegramRoutes({
@@ -1522,7 +1528,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     instanceAccess,
     configuredInstanceIds: () => config.instances.map((instance) => instance.id),
     ensureCanManageSettings,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
   });
 
   const ensurePublishedRevisionRead = async (context: HonoContext, next: HonoNext) => {
@@ -1635,7 +1641,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     database,
     auth: dashboardAuth,
     instanceAccess,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
   });
   registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });
@@ -1741,6 +1747,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     syncStatus,
     syncInstanceDelta,
     syncWorker,
+    writeState,
     summarizeCrowdsecMetrics,
     toDecisionListItem,
     toFailure,

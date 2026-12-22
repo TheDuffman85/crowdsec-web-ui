@@ -208,6 +208,7 @@ When changing this flow, cover persistence/query synchronization in `client/src/
 - Queued deletions are unfinished user requests that LAPI cannot reconstruct. The sync worker cannot read `state.db`, so queued alert IDs are mirrored into the cache table `alert_deletion_tombstones`, which is rebuilt from the queue on every start.
 - `getMeta`/`setMeta` route by key: keys listed in `STATE_SETTING_KEYS` or starting with `auth_` or `branding_` go to `state.settings`, everything else to `meta`. Add every new durable setting there, or it is lost with the cache.
 - Only the main process attaches `state.db`. The sync worker opens the cache alone (`statePath: null`), so its long write transactions never lock the state file, and query workers read only `cache.db`.
+- A refresh holds the sync worker's queue while it waits for LAPI. Main-process writes that touch only `state.db` therefore use `writeState` and complete at once; anything that writes `cache.db` must go through `syncWorker.runExclusive`, or it blocks the event loop on the worker's lock.
 - On the first start after upgrading, durable tables and settings are copied from a legacy `crowdsec.db` into `state.db`, after which `crowdsec.db` is deleted and the cache is rebuilt by a full synchronization.
 
 ### Synchronization
