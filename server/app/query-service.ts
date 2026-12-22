@@ -1093,6 +1093,9 @@ async function queryDynamicDecisionPageWindow(
       if (decisionListPageWindowCache.get(windowCacheKey) === entry) {
         entry.validUntil = result.validUntil;
       }
+    }, () => {
+      // The caller handles the failure. Without a handler this second branch
+      // would report it as unhandled, which ends the Node process.
     });
     trimDecisionListCaches();
   }
