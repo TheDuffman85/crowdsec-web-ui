@@ -1214,8 +1214,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
       const rows: NormalizedAlertRow[] = await queryWorker.all<NormalizedAlertRow>(`
         SELECT ${ALERT_RECORD_COLUMNS}
         FROM alerts
-        WHERE ${condition.sql}${lastId === null ? '' : ' AND id > ?'}
-        ORDER BY id ASC
+        WHERE ${condition.sql}${lastId === null ? '' : ' AND alerts.id > ?'}
+        ORDER BY alerts.id ASC
         LIMIT 1000
       `, lastId === null ? condition.params : [...condition.params, lastId]);
       if (rows.length === 0) break;
@@ -1223,7 +1223,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
         const alert = alertFromRow(row);
         if (matchesAlertFilters(alert, filters)) alerts.push(alert);
       }
-      lastId = Number(rows[rows.length - 1].id);
+      // The selected `id` is the upstream ID as text; paging needs the integer key.
+      lastId = Number(rows[rows.length - 1].internal_id);
     }
     return alerts;
   }
