@@ -1,5 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
+import { writeFileSync } from 'fs';
 import path from 'path';
+import { brotliCompressSync, gzipSync } from 'zlib';
 import type {
   AlertRecord,
   ConfigResponse,
@@ -1052,4 +1054,37 @@ describe('createApp API responses', () => {
     destroyTempDir();
   });
 
- });
+
+
+  test('serves precompressed assets in an encoding the client accepts', async () => {
+    const { controller, database } = createController();
+    const script = `console.log("${'asset '.repeat(400)}");`;
+    const file = path.join(tempDir, 'dist', 'assets', 'app.js');
+    writeFileSync(file, script);
+    writeFileSync(`${file}.br`, brotliCompressSync(script));
+    writeFileSync(`${file}.gz`, gzipSync(script));
+    const request = (acceptEncoding?: string) => controller.fetch(new Request('http://localhost/crowdsec/assets/app.js', {
+      headers: acceptEncoding ? { 'Accept-Encoding': acceptEncoding } : {},
+    }));
+
+    try {
+      for (const [accepted, encoding, body] of [
+        ['gzip, deflate, br', 'br', brotliCompressSync(script)],
+        ['gzip, deflate', 'gzip', gzipSync(script)],
+        [undefined, null, Buffer.from(script)],
+      ] as const) {
+        const response = await request(accepted);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-encoding')).toBe(encoding);
+        expect(response.headers.get('content-type')).toContain('javascript');
+        expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+        expect(response.headers.get('vary')).toContain('Accept-Encoding');
+        expect(Buffer.from(await response.arrayBuffer()).equals(body)).toBe(true);
+      }
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+});

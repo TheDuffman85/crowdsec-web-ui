@@ -41,7 +41,7 @@ import type {
   FacetRequest,
   PageRequest,
 } from './types';
-import { searchAstContainsField, type SqlCondition, type SqlWhere } from './search-sql';
+import { isAlertSearchCoveredByFilterIndex, searchAstContainsField, type SqlCondition, type SqlWhere } from './search-sql';
 import {
   ALERT_SESSION_SCAN_BATCH_SIZE,
   AlertSessionWalker,
@@ -1425,6 +1425,41 @@ async function queryDashboardFilteredListTotals(
   return { alerts, decisions, simulatedAlerts, simulatedDecisions };
 }
 
+type AlertFacetTableSql = 'alerts' | 'alerts INDEXED BY idx_alerts_filters' | 'alerts NOT INDEXED';
+
+/**
+ * Picks how an alert facet reads its rows. A facet visits every alert of the
+ * window, and the planner prefers the instance/date index, which then looks up
+ * the wide table row of each one. Conditions that can seek to a few alerts are
+ * left to the planner.
+ */
+function alertFacetTableSql(
+  field: string,
+  filters: AlertListFilters,
+  searchAst: SearchNode | null,
+): AlertFacetTableSql {
+  if (filters.date || filters.dateStart || filters.dateEnd || searchAstContainsField(searchAst, 'date', 'id')) {
+    return 'alerts';
+  }
+  // Within one instance the planner misses the address index and reads every row.
+  if (filters.instanceId === 'all' && (filters.ip || searchAstContainsField(searchAst, 'ip'))) return 'alerts';
+  const unfiltered = !searchAst && !filters.ip && !filters.country && !filters.scenario && !filters.as && !filters.target;
+  if (field === 'target' || field === 'machine') {
+    // Their values are only in the table row, so read the table in order when
+    // every row is needed. One instance of several may own only a few rows.
+    const readsWholeTable = unfiltered && !filters.scopeInstanceIds
+      && (filters.instanceId === 'all' || config.instances.length === 1);
+    return readsWholeTable ? 'alerts NOT INDEXED' : 'alerts';
+  }
+  // These two only select alert IDs, which the smaller instance/date index holds.
+  if ((field === 'decision' || field === 'origin') && unfiltered) return 'alerts';
+  // Target and machine conditions read columns outside the filter index.
+  if (searchAst && (!isAlertSearchCoveredByFilterIndex(searchAst) || searchAstContainsField(searchAst, 'target', 'machine'))) {
+    return 'alerts';
+  }
+  return 'alerts INDEXED BY idx_alerts_filters';
+}
+
 async function queryAlertFacet(
   request: FacetRequest,
   filters: AlertListFilters,
@@ -1472,6 +1507,7 @@ async function queryAlertFacet(
     machine: normalizedMachineIdSql('machine_id', 'machine'),
     origin: "COALESCE(TRIM(origins), '')",
   } as Record<string, string>)[request.field];
+  const tableSql = alertFacetTableSql(request.field, effectiveFilters, prunedSearchAst);
   const instanceLabel = request.field === 'instance'
     ? buildInstanceFacetLabelSql('instance_id', config.instances)
     : null;
@@ -1500,7 +1536,7 @@ async function queryAlertFacet(
         sql: `
           WITH filtered_alerts AS (
             SELECT id
-            FROM alerts
+            FROM ${tableSql}
             ${filteredWhere.toSql()}
           )
           SELECT 'active' AS value, 'active' AS label
@@ -1549,7 +1585,7 @@ async function queryAlertFacet(
         sql: `
           WITH filtered_alerts AS (
             SELECT id
-            FROM alerts
+            FROM ${tableSql}
             ${filteredWhere.toSql()}
           ),
           distinct_origins AS (
@@ -1589,7 +1625,7 @@ async function queryAlertFacet(
         sql: `
           WITH filtered_alerts AS (
             SELECT id, target, extra_data
-            FROM alerts
+            FROM ${tableSql}
             ${filteredWhere.toSql()}
           ),
           distinct_targets AS (
@@ -1609,14 +1645,8 @@ async function queryAlertFacet(
   }
   if (!valueSql) throw new Error(`Unsupported alert facet field: ${request.field}`);
 
-  // For full-window IP and country facets the filter index holds every field we need.
-  // The instance/date index would fetch the entire alert row for each value.
-  const useCoveringIndex = (request.field === 'ip' || request.field === 'country') && !prunedSearchAst
-    && !effectiveFilters.date && !effectiveFilters.dateStart && !effectiveFilters.dateEnd
-    && !effectiveFilters.ip && !effectiveFilters.country && !effectiveFilters.scenario
-    && !effectiveFilters.as && !effectiveFilters.target;
   const response = await queryFacetValues(
-    useCoveringIndex ? 'alerts INDEXED BY idx_alerts_filters' : 'alerts',
+    tableSql,
     valueSql,
     [],
     filteredWhere,
@@ -1765,7 +1795,7 @@ async function queryDecisionFacet(
 }
 
 async function queryFacetValues(
-  tableName: 'alerts' | 'alerts INDEXED BY idx_alerts_filters' | 'decisions',
+  tableName: AlertFacetTableSql | 'decisions',
   valueSql: string,
   valueParams: unknown[],
   where: SqlWhere,
@@ -2323,6 +2353,39 @@ function reusableDashboardAlerts(
     ? otherMode.alerts : undefined;
 }
 
+/**
+ * Reads a table in batches, each continuing after the last ID of the one
+ * before. The next batch is requested before the current one is handed out, so
+ * the query worker reads it while this process handles the rows. At most two
+ * batches are held at a time.
+ */
+async function* readDashboardBatches<Row>(
+  readBatch: (lastId: number) => Promise<Row[]>,
+  idOf: (row: Row) => number | null,
+  firstId: number,
+): AsyncGenerator<Row[], void, undefined> {
+  const read = async (lastId: number): Promise<Row[]> => {
+    await yieldDashboardWarmupToDecisionLists();
+    return readBatch(lastId);
+  };
+  let lastId = firstId;
+  let next = read(lastId);
+  while (true) {
+    const rows = await next;
+    if (rows.length === 0) return;
+    // A short batch is the last one.
+    if (rows.length < DASHBOARD_INDEX_BATCH_SIZE) {
+      yield rows;
+      return;
+    }
+    lastId = Number(idOf(rows[rows.length - 1]) || lastId);
+    next = read(lastId);
+    // A failure surfaces when the batch is awaited, not as an unhandled rejection.
+    next.catch(() => undefined);
+    yield rows;
+  }
+}
+
 async function buildDashboardStatsIndex(
   cacheKey: string,
   instanceId: string,
@@ -2367,15 +2430,13 @@ async function buildDashboardStatsIndex(
       alertWhere.add('simulated = 0');
     }
     const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema);
-    let lastAlertId = Number.MIN_SAFE_INTEGER;
-    while (true) {
-      await yieldDashboardWarmupToDecisionLists();
+    const alertBatches = readDashboardBatches(async (lastAlertId: number) => {
       const batchWhere = alertWhere.clone();
       batchWhere.add('id > ?', lastAlertId);
       // Read forward from the last id. With the instance/created_at index SQLite
       // would collect and sort every remaining alert of the window for each batch,
       // which made a full build quadratic (56 s instead of 1 s for 300k alerts).
-      const alertRows = await analyticsQueryWorker.all<DashboardAlertIndexRow>(`
+      return analyticsQueryWorker.all<DashboardAlertIndexRow>(`
       SELECT COALESCE(upstream_id, CAST(id AS TEXT)) AS id, id AS internal_id,
         instance_id, created_at, country, region, city, scenario, kind, as_name,
         source_ip, source_value, source_range, latitude, longitude, target,
@@ -2385,10 +2446,8 @@ async function buildDashboardStatsIndex(
       ORDER BY alerts.id ASC
       LIMIT ?
     `, [...batchWhere.params, DASHBOARD_INDEX_BATCH_SIZE], { label: 'dashboard alert index' });
-      if (alertRows.length === 0) {
-        break;
-      }
-
+    }, (row) => row.internal_id, Number.MIN_SAFE_INTEGER);
+    for await (const alertRows of alertBatches) {
       for (let index = 0; index < alertRows.length; index += 1) {
         const row = alertRows[index];
         const createdAt = row.created_at || '';
@@ -2432,7 +2491,6 @@ async function buildDashboardStatsIndex(
         });
       }
 
-      lastAlertId = Number(alertRows[alertRows.length - 1]?.internal_id || lastAlertId);
       await delay(0);
     }
     alertRecords = alerts.build();
@@ -2451,12 +2509,10 @@ async function buildDashboardStatsIndex(
   }
   const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema);
   let hasDecisionsWithoutCountry = false;
-  let lastDecisionRowId = 0;
-  while (true) {
-    await yieldDashboardWarmupToDecisionLists();
+  const decisionBatches = readDashboardBatches(async (lastDecisionRowId: number) => {
     const batchWhere = decisionWhere.clone();
     batchWhere.add('rowid > ?', lastDecisionRowId);
-    const decisionRows = await analyticsQueryWorker.all<DashboardDecisionIndexRow>(`
+    return analyticsQueryWorker.all<DashboardDecisionIndexRow>(`
     SELECT rowid, id AS internal_id, COALESCE(upstream_id, CAST(id AS TEXT)) AS upstream_id,
       instance_id, alert_upstream_id, created_at, stop_at, value, country,
       region, city, scenario, as_name, target, type, origin, machine, duration,
@@ -2466,10 +2522,8 @@ async function buildDashboardStatsIndex(
     ORDER BY rowid ASC
     LIMIT ?
   `, [...batchWhere.params, DASHBOARD_INDEX_BATCH_SIZE], { label: 'dashboard decision index' });
-    if (decisionRows.length === 0) {
-      break;
-    }
-
+  }, (row) => row.rowid, 0);
+  for await (const decisionRows of decisionBatches) {
     for (let index = 0; index < decisionRows.length; index += 1) {
       const row = decisionRows[index];
       const createdAt = row.created_at || '';
@@ -2516,7 +2570,6 @@ async function buildDashboardStatsIndex(
       });
     }
 
-    lastDecisionRowId = Number(decisionRows[decisionRows.length - 1]?.rowid || lastDecisionRowId);
     await delay(0);
   }
 

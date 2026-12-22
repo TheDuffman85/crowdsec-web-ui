@@ -1763,7 +1763,8 @@ async function syncHistory(
     if (result.errors.length === 0) committedThrough = currentEnd;
 
     currentStart = currentEnd;
-    await delay(100);
+    // Let requests through; the next window is usually already being fetched.
+    await delay(0);
   }
 
   // The chunks above only cover the lookback. Every sync also imports alerts

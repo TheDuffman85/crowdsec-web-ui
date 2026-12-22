@@ -1696,6 +1696,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     `${config.basePath}/assets/*`,
     serveStatic({
       root: distRoot,
+      precompressed: true,
       rewriteRequestPath: (requestPath) => (config.basePath ? requestPath.replace(config.basePath, '') : requestPath),
     }),
   );
@@ -1716,6 +1717,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       `${config.basePath}${file}`,
       serveStatic({
         root: distRoot,
+        precompressed: true,
         rewriteRequestPath: (requestPath) => (config.basePath ? requestPath.replace(config.basePath, '') : requestPath),
       }),
     );

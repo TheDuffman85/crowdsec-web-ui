@@ -1235,4 +1235,41 @@ describe('createApp dashboard API', () => {
     );
   });
 
- });
+  test('counts every row when the dashboard tables end exactly on a batch boundary', async () => {
+    const { controller, database } = createController({
+      env: { CROWDSEC_LOOKBACK_PERIOD: '1h' },
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    // Two full batches of 2,000 alerts, and a third, partial batch of decisions.
+    const createdAt = new Date(Date.now() - 60_000).toISOString();
+    const stopAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    database.db.transaction(() => {
+      for (let id = 1; id <= 4_000; id += 1) {
+        database.insertAlert({
+          $id: id, $uuid: `batch-${id}`, $created_at: createdAt, $scenario: 'ssh', $source_ip: '192.0.2.1', $message: '',
+          $raw_data: JSON.stringify({ id, created_at: createdAt, scenario: 'ssh', source: { ip: '192.0.2.1', cn: 'DE' } }),
+        });
+      }
+      for (let id = 1; id <= 4_001; id += 1) {
+        const value = `198.51.${id >> 8}.${id & 255}`;
+        database.insertDecision({
+          $id: String(id), $uuid: `batch-${id}`, $alert_id: 1, $created_at: createdAt, $stop_at: stopAt, $value: value,
+          $type: 'ban', $origin: 'crowdsec', $scenario: 'ssh', $raw_data: JSON.stringify({ id, value, country: 'DE' }),
+        });
+      }
+    })();
+
+    try {
+      // The country filter reads every decision candidate and counts them from the table.
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/dashboard/stats?country=DE'));
+      expect(response.status).toBe(200);
+      const stats = await response.json() as DashboardStatsResponse;
+      expect(stats.totals).toMatchObject({ alerts: 4_000, decisions: 4_001 });
+      expect(stats.topCountries[0]?.count).toBe(4_000);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+});

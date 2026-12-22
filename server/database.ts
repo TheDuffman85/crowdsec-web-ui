@@ -3227,8 +3227,19 @@ export class CrowdsecDatabase {
 
   private clearSearchIndexes(): void {
     if (!this.searchIndexAvailable) return;
-    this.runSearchIndexStatement('DELETE FROM alerts_fts');
-    this.runSearchIndexStatement('DELETE FROM decisions_fts');
+    try {
+      // Deleting from an FTS5 table removes every trigram of every row one by
+      // one, which took 13 s for 300k alerts and decisions. Recreating the
+      // tables only frees their pages.
+      this.db.transaction(() => {
+        this.db.exec('DROP TABLE IF EXISTS alerts_fts');
+        this.db.exec('DROP TABLE IF EXISTS decisions_fts');
+        this.db.exec(CREATE_SEARCH_INDEX_TABLES_SQL);
+      })();
+    } catch {
+      this.runSearchIndexStatement('DELETE FROM alerts_fts');
+      this.runSearchIndexStatement('DELETE FROM decisions_fts');
+    }
     this.runSearchIndexStatement('DELETE FROM decision_fts_rows');
   }
 
@@ -4145,19 +4156,39 @@ function alertRowsToLegacyPayloads(rows: AlertDataRow[]): RowWithRawData[] {
   }));
 }
 
+const CREATE_SEARCH_INDEX_TABLES_SQL = `
+  CREATE VIRTUAL TABLE IF NOT EXISTS alerts_fts USING fts5(
+    alert_id UNINDEXED,
+    search_text,
+    tokenize = 'trigram'
+  );
+  CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(
+    decision_id UNINDEXED,
+    search_text,
+    tokenize = 'trigram'
+  );
+`;
+
+// FTS5 collects new entries in memory and writes a segment whenever this many
+// bytes are reached; segments are then merged again and again. A larger buffer
+// for the bulk insert means fewer segments and about 40% less time. The value is
+// stored in the table, so it is reset to the FTS5 default in the same transaction.
+const FTS_DEFAULT_HASH_BYTES = 1024 * 1024;
+const FTS_BULK_HASH_BYTES = 64 * 1024 * 1024;
+
+function bulkInsertSearchRows(db: Database, table: 'alerts_fts' | 'decisions_fts', insertSql: string): void {
+  const setHashSize = (bytes: number) => db.exec(`INSERT INTO ${table}(${table}, rank) VALUES ('hashsize', ${bytes})`);
+  db.transaction(() => {
+    setHashSize(FTS_BULK_HASH_BYTES);
+    db.exec(insertSql);
+    setHashSize(FTS_DEFAULT_HASH_BYTES);
+  })();
+}
+
 function initSearchIndexes(db: Database): boolean {
   try {
+    db.exec(CREATE_SEARCH_INDEX_TABLES_SQL);
     db.exec(`
-      CREATE VIRTUAL TABLE IF NOT EXISTS alerts_fts USING fts5(
-        alert_id UNINDEXED,
-        search_text,
-        tokenize = 'trigram'
-      );
-      CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(
-        decision_id UNINDEXED,
-        search_text,
-        tokenize = 'trigram'
-      );
       CREATE TABLE IF NOT EXISTS decision_fts_rows (
         decision_id TEXT PRIMARY KEY,
         fts_rowid INTEGER NOT NULL UNIQUE
@@ -4175,7 +4206,7 @@ function backfillSearchIndexes(db: Database, onPhase?: MaintenancePhaseListener)
   const alertCount = (db.query('SELECT COUNT(*) AS count FROM alerts_fts').get() as CountRow | null)?.count || 0;
   if (alertCount === 0) {
     onPhase?.('search index for alerts');
-    db.exec(`
+    bulkInsertSearchRows(db, 'alerts_fts', `
       INSERT INTO alerts_fts(rowid, alert_id, search_text)
       SELECT CAST(id AS INTEGER), CAST(id AS TEXT), search_text
       FROM alerts
@@ -4188,7 +4219,7 @@ function backfillSearchIndexes(db: Database, onPhase?: MaintenancePhaseListener)
   const decisionCount = (db.query('SELECT COUNT(*) AS count FROM decisions_fts').get() as CountRow | null)?.count || 0;
   if (decisionCount === 0) {
     onPhase?.('search index for decisions');
-    db.exec(`
+    bulkInsertSearchRows(db, 'decisions_fts', `
       INSERT INTO decisions_fts(decision_id, search_text)
       SELECT CAST(id AS TEXT), search_text
       FROM decisions
