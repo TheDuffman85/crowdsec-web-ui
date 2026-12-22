@@ -11,7 +11,7 @@ import type {
   SlimAlert,
 } from '../../../shared/contracts';
 import { CrowdsecDatabase } from '../../database';
-import { DatabaseQueryWorker } from '../../query-worker-client';
+import { DatabaseQueryWorker, QueryWorkerTimeoutError } from '../../query-worker-client';
 import {
   createController,
   dashboardDateKey,
@@ -164,6 +164,46 @@ describe('createApp API responses', () => {
       expect(secondPage.data.map((decision) => decision.id)).not.toEqual(firstPage.data.map((decision) => decision.id));
       expect(rankingCalls()).toHaveLength(1);
     } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
+  test('a timed out filtered decision query fails its request without an unhandled rejection', async () => {
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    seedAlert(database, sampleAlert());
+    const queryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+    const realGet = queryWorker.get.bind(queryWorker);
+    let failWindow = true;
+    vi.spyOn(queryWorker, 'get').mockImplementation((sql, params, options) => (
+      failWindow && options?.label === 'filtered decision page window'
+        ? Promise.reject(new QueryWorkerTimeoutError(30_000, { label: options.label }))
+        : realGet(sql, params, options)
+    ));
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    const { controller } = createController({
+      database,
+      queryWorker,
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    const request = () => controller.fetch(new Request('http://localhost/crowdsec/api/decisions?page=1&country=DE'));
+
+    try {
+      expect((await request()).status).toBe(504);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandledRejections).toEqual([]);
+
+      failWindow = false;
+      const retried = await request();
+      expect(retried.status).toBe(200);
+      expect((await retried.json() as PaginatedResponse<DecisionListItem>).data.map((decision) => decision.value)).toEqual(['1.2.3.4']);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
       controller.stopBackgroundTasks();
       database.close();
       destroyTempDir();
