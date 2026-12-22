@@ -41,7 +41,14 @@ import type {
   FacetRequest,
   PageRequest,
 } from './types';
-import { isAlertSearchCoveredByFilterIndex, searchAstContainsField, type SqlCondition, type SqlWhere } from './search-sql';
+import {
+  decisionSearchReadsTableRow,
+  isAlertSearchCoveredByFilterIndex,
+  searchAstContainsField,
+  type AlertCountIndexHint,
+  type SqlCondition,
+  type SqlWhere,
+} from './search-sql';
 import {
   ALERT_SESSION_SCAN_BATCH_SIZE,
   AlertSessionWalker,
@@ -232,6 +239,14 @@ function addInstanceScope(where: SqlWhere, instanceId: string, scopeInstanceIds?
 }
 
 /**
+ * Whether a scope selects every cached row. Rows of instances removed from the
+ * configuration are still filtered out, but they are too few to seek past.
+ */
+function readsWholeCache(filters: { instanceId: string; scopeInstanceIds?: string[] }): boolean {
+  return !filters.scopeInstanceIds && (filters.instanceId === 'all' || config.instances.length === 1);
+}
+
+/**
  * Key of the instances a dashboard stats index covers: one instance ID, `all`, or `set:` and the
  * IDs a limited user may see. Instance IDs contain neither `:` nor `,`.
  */
@@ -394,7 +409,7 @@ async function queryPaginatedAlerts(
       listCacheKey,
       baseWhere,
       filteredWhere,
-      getAlertCountIndexHint(filters, searchAst),
+      getAlertCountIndexHint(filters, searchAst, readsWholeCache(filters)),
     );
     const windowPromise = queryAlertPageWindow(
       `${listCacheKey}:${pageRequest.pageSize}:${windowNumber}`,
@@ -444,7 +459,7 @@ async function queryAlertListCounts(
   cacheKey: string,
   baseWhere: SqlWhere,
   filteredWhere: SqlWhere,
-  filteredIndexHint: '' | 'INDEXED BY idx_alerts_filters',
+  filteredIndexHint: AlertCountIndexHint,
 ): Promise<AlertListCounts> {
   // The first parameter is the moving lookback boundary; oldest_created_at governs its expiry.
   const baseKey = JSON.stringify([baseWhere.toSql(), ...baseWhere.params.slice(1)]);
@@ -465,7 +480,7 @@ async function queryAlertListCounts(
 function cachedAlertCount(
   cacheKey: string,
   where: SqlWhere,
-  indexHint: '' | 'INDEXED BY idx_alerts_filters' = '',
+  indexHint: AlertCountIndexHint = '',
   label?: string,
 ) {
   const now = Date.now();
@@ -494,7 +509,7 @@ function cachedAlertCount(
 
 async function queryAlertCountAndOldest(
   where: SqlWhere,
-  indexHint: '' | 'INDEXED BY idx_alerts_filters' = '',
+  indexHint: AlertCountIndexHint = '',
   label = 'baseline alert count',
 ): Promise<{ count: number; oldestCreatedAt: string | null }> {
   const row = await queryWorker.get<{ count: number; oldest_created_at: string | null }>(
@@ -584,7 +599,7 @@ async function queryAlertSessions(
       listCacheKey,
       baseWhere,
       filteredWhere,
-      getAlertCountIndexHint(filters, searchAst),
+      getAlertCountIndexHint(filters, searchAst, readsWholeCache(filters)),
     );
     const offset = (pageRequest.page - 1) * pageRequest.pageSize;
     let windowSize = ALERT_SESSION_MIN_WINDOW;
@@ -883,7 +898,10 @@ async function queryPaginatedDecisions(
   activeDecisionListQueries += 1;
   try {
     const now = new Date().toISOString();
-    const query = buildDecisionListQuery(filters, searchAst, includeExpired, now);
+    const query = buildDecisionListQuery(
+      filters, searchAst, includeExpired, now,
+      await pickDecisionCandidateSource(filters, searchAst, includeExpired, now),
+    );
     const countCacheKey = includeExpired
       ? null
       : JSON.stringify({
@@ -1112,11 +1130,63 @@ function trimDecisionListCaches(): void {
   }
 }
 
+/**
+ * How a decision search that needs the table row of each candidate reads them:
+ * `table` in table order, `active` by seeking the unexpired ones, or `planner`.
+ */
+type DecisionCandidateSource = 'planner' | 'table' | 'active';
+
+// Above this share of unexpired decisions, reading the whole table is cheaper
+// than looking each of them up.
+const DECISION_TABLE_READ_MIN_ACTIVE_SHARE = 0.25;
+const ACTIVE_DECISION_SHARE_TTL_MS = 60_000;
+let activeDecisionShare: { validUntil: number; promise: Promise<number> } | null = null;
+
+function queryActiveDecisionShare(now: string): Promise<number> {
+  const nowTimestamp = Date.now();
+  if (activeDecisionShare && activeDecisionShare.validUntil > nowTimestamp) return activeDecisionShare.promise;
+  const promise = queryWorker.get<{ active: number; total: number }>(`
+    SELECT (SELECT COUNT(*) FROM decisions WHERE stop_at > ?) AS active,
+      (SELECT COUNT(*) FROM decisions) AS total
+  `, [now], { label: 'active decision share' })
+    .then((row) => row.total > 0 ? row.active / row.total : 0)
+    // It only picks between two ways of reading the same rows.
+    .catch(() => 0);
+  activeDecisionShare = { validUntil: nowTimestamp + ACTIVE_DECISION_SHARE_TTL_MS, promise };
+  return promise;
+}
+
+/**
+ * The planner has no statistics and reads the candidates through an index of the
+ * instance, which looks up every decision, expired ones included.
+ */
+async function pickDecisionCandidateSource(
+  filters: DecisionListFilters,
+  searchAst: SearchNode | null,
+  includeExpired: boolean,
+  now: string,
+): Promise<DecisionCandidateSource> {
+  if (
+    !decisionSearchReadsTableRow(searchAst)
+    || searchAstContainsField(searchAst, 'id', 'alert', 'date', 'ip')
+    || filters.alertIds.length > 0
+    || filters.dateStart || filters.dateEnd
+    || filters.ip || filters.country || filters.scenario || filters.as || filters.target
+  ) return 'planner';
+  if (readsWholeCache(filters)) {
+    // The cache holds little besides decisions of the window and unexpired ones.
+    if (includeExpired) return 'table';
+    if (await queryActiveDecisionShare(now) >= DECISION_TABLE_READ_MIN_ACTIVE_SHARE) return 'table';
+  }
+  return includeExpired ? 'planner' : 'active';
+}
+
 function buildDecisionListQuery(
   filters: DecisionListFilters,
   searchAst: SearchNode | null,
   includeExpired: boolean,
   now: string,
+  candidateSource: DecisionCandidateSource = 'planner',
 ): {
   baseWhere: SqlWhere;
   filteredWhere: SqlWhere;
@@ -1124,6 +1194,8 @@ function buildDecisionListQuery(
   pageCteSql: string;
   fromSql: string;
   countFromSql: string;
+  /** Table the duplicate ranking reads its candidates from. */
+  candidatesSql: string;
   outerWhereSql: string;
   params: unknown[];
   dynamicDedup: boolean;
@@ -1144,10 +1216,17 @@ function buildDecisionListQuery(
     && decisionFiltersCanSplitDuplicateGroup(filters, searchAst, includeExpired);
   const filteredWhere = baseWhere.clone();
   const pageIndex = getDecisionPageIndexHint(filters, searchAst);
-  if (dynamicDedup && !includeExpired && pageIndex === 'INDEXED BY idx_decisions_duplicate_filters') {
+  let candidatesSql = 'decisions';
+  if (dynamicDedup && candidateSource === 'table') {
+    candidatesSql = 'decisions NOT INDEXED';
+  } else if (
+    dynamicDedup && !includeExpired
+    && (candidateSource === 'active' || pageIndex === 'INDEXED BY idx_decisions_duplicate_filters')
+  ) {
     // Both flag values must participate in ranking. Listing them lets SQLite
     // seek by instance and expiration past the first column of the index.
     filteredWhere.add('decisions.is_duplicate IN (0, 1)');
+    if (candidateSource === 'active') candidatesSql = 'decisions INDEXED BY idx_decisions_duplicate_filters';
   }
   addDecisionSqlFilters(filteredWhere, filters, !dynamicDedup);
   const searchWhere = compileDecisionSearchSql(searchAst, filters, now);
@@ -1165,6 +1244,7 @@ function buildDecisionListQuery(
       countFromSql: filters.showDuplicates
         ? 'decisions AS decisions'
         : 'decisions AS decisions INDEXED BY idx_decisions_duplicate_filters',
+      candidatesSql,
       outerWhereSql: filteredWhere.toSql(),
       params: filteredWhere.params,
       dynamicDedup: false,
@@ -1187,7 +1267,7 @@ function buildDecisionListQuery(
                 id DESC
             )
           END AS filtered_duplicate_rank
-        FROM decisions
+        FROM ${candidatesSql}
         ${filteredWhere.toSql()}
       )
     `,
@@ -1204,7 +1284,7 @@ function buildDecisionListQuery(
                 id DESC
             )
           END AS filtered_duplicate_rank
-        FROM decisions
+        FROM ${candidatesSql}
         ${filteredWhere.toSql()}
       )
     `,
@@ -1216,6 +1296,7 @@ function buildDecisionListQuery(
       ranked_filtered_decisions AS ranked_decisions
       INNER JOIN decisions AS decisions ON decisions.id = ranked_decisions.ranked_id
     `.trim(),
+    candidatesSql,
     outerWhereSql: 'WHERE ranked_decisions.filtered_duplicate_rank = 1',
     params: [now, ...filteredWhere.params],
     dynamicDedup: true,
@@ -1375,18 +1456,20 @@ async function queryDashboardFilteredListTotals(
     alertWhere.add(alertSearchWhere.sql, ...alertSearchWhere.params);
   }
 
+  const decisionNow = new Date(nowTimestamp).toISOString();
   const decisionQuery = buildDecisionListQuery(
     decisionFilters,
     decisionSearchAst,
     false,
-    new Date(nowTimestamp).toISOString(),
+    decisionNow,
+    await pickDecisionCandidateSource(decisionFilters, decisionSearchAst, false, decisionNow),
   );
   // With only active decisions, every matching duplicate group contributes
   // exactly one row. Counting groups avoids sorting the candidates by rank
   // and joining the winning IDs back to the full decisions table.
   const decisionCountFrom = decisionQuery.dynamicDedup
     ? `(
-        SELECT simulated FROM decisions
+        SELECT simulated FROM ${decisionQuery.candidatesSql}
         ${decisionQuery.filteredWhere.toSql()}
         GROUP BY instance_id, value, simulated
       )`
@@ -1396,7 +1479,7 @@ async function queryDashboardFilteredListTotals(
   const alertIndex = !alertSearchAst && !filters.ip && !filters.country && !filters.scenario
     && !filters.as && !filters.target && !filters.dateStart && !filters.dateEnd
     ? 'INDEXED BY idx_alerts_instance_simulated_created'
-    : getAlertCountIndexHint(alertFilters, alertSearchAst);
+    : getAlertCountIndexHint(alertFilters, alertSearchAst, readsWholeCache(alertFilters));
   const [alertRows, decisionRows] = await Promise.all([
     analyticsQueryWorker.all<{ simulated: number; count: number }>(`
       SELECT simulated, COUNT(*) AS count
@@ -1443,19 +1526,18 @@ function alertFacetTableSql(
   }
   // Within one instance the planner misses the address index and reads every row.
   if (filters.instanceId === 'all' && (filters.ip || searchAstContainsField(searchAst, 'ip'))) return 'alerts';
-  const unfiltered = !searchAst && !filters.ip && !filters.country && !filters.scenario && !filters.as && !filters.target;
-  if (field === 'target' || field === 'machine') {
-    // Their values are only in the table row, so read the table in order when
-    // every row is needed. One instance of several may own only a few rows.
-    const readsWholeTable = unfiltered && !filters.scopeInstanceIds
-      && (filters.instanceId === 'all' || config.instances.length === 1);
-    return readsWholeTable ? 'alerts NOT INDEXED' : 'alerts';
-  }
+  const columnFilters = Boolean(filters.ip || filters.country || filters.scenario || filters.as || filters.target);
+  // Reading the table in order costs a third of looking every row up through an
+  // index. Free text still seeks: its matches are row IDs, which need no index.
+  // One instance of several may own only a few rows, so it keeps its index.
+  const readTable = readsWholeCache(filters) && !columnFilters ? 'alerts NOT INDEXED' : 'alerts';
+  // Their values are only in the table row.
+  if (field === 'target' || field === 'machine') return readTable;
   // These two only select alert IDs, which the smaller instance/date index holds.
-  if ((field === 'decision' || field === 'origin') && unfiltered) return 'alerts';
+  if ((field === 'decision' || field === 'origin') && !searchAst && !columnFilters) return 'alerts';
   // Target and machine conditions read columns outside the filter index.
   if (searchAst && (!isAlertSearchCoveredByFilterIndex(searchAst) || searchAstContainsField(searchAst, 'target', 'machine'))) {
-    return 'alerts';
+    return readTable;
   }
   return 'alerts INDEXED BY idx_alerts_filters';
 }
@@ -1534,7 +1616,7 @@ async function queryAlertFacet(
       searchAst,
       {
         sql: `
-          WITH filtered_alerts AS (
+          WITH filtered_alerts AS MATERIALIZED (
             SELECT id
             FROM ${tableSql}
             ${filteredWhere.toSql()}
@@ -1583,7 +1665,7 @@ async function queryAlertFacet(
       searchAst,
       {
         sql: `
-          WITH filtered_alerts AS (
+          WITH filtered_alerts AS MATERIALIZED (
             SELECT id
             FROM ${tableSql}
             ${filteredWhere.toSql()}
@@ -1681,6 +1763,7 @@ async function queryDecisionFacet(
     prunedSearchAst,
     effectiveIncludeExpired,
     now,
+    await pickDecisionCandidateSource(effectiveFilters, prunedSearchAst, effectiveIncludeExpired, now),
   );
 
   const valueDefinition = request.field === 'status'
@@ -2330,7 +2413,8 @@ async function getDashboardStatsIndex(
   const loadIndex = () => {
     const stale = [...state.dashboardStatsCaches.values()]
       .reverse()
-      .find((candidate) => candidate.scope === instanceId && candidate.primaryOnly === primaryOnly);
+      .find((candidate) => candidate.scope === instanceId
+        && (candidate.primaryOnly === primaryOnly || candidate.completeDecisions));
     return stale
       ? updateDashboardStatsIndex(cacheKey, stale, instanceId, primaryOnly)
       : buildDashboardStatsIndex(cacheKey, instanceId, primaryOnly);
@@ -2342,15 +2426,18 @@ async function getDashboardStatsIndex(
   return promise;
 }
 
-// The two modes filter decisions differently, but use the same alert rows.
-function reusableDashboardAlerts(
+/**
+ * The index of the other mode, if it is at this position. Both modes use the
+ * same alert rows, and a decision table with every duplicate serves both.
+ */
+function currentDashboardIndexOfOtherMode(
   instanceId: string,
   primaryOnly: boolean,
   position: DashboardChangePosition,
-): RecordTable<DashboardAlertStatsRecord> | undefined {
+): DashboardStatsCache | undefined {
   const otherMode = state.dashboardStatsCaches.get(getDashboardStatsCacheKey(instanceId, !primaryOnly));
   return otherMode?.changeEpoch === position.epoch && otherMode.changeRevision === position.revision
-    ? otherMode.alerts : undefined;
+    ? otherMode : undefined;
 }
 
 /**
@@ -2394,7 +2481,8 @@ async function buildDashboardStatsIndex(
   const changePosition = await getDashboardChangePosition();
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const nowIso = new Date().toISOString();
-  const reusableAlerts = reusableDashboardAlerts(instanceId, primaryOnly, changePosition);
+  const otherMode = currentDashboardIndexOfOtherMode(instanceId, primaryOnly, changePosition);
+  const reusableAlerts = otherMode?.alerts;
 
   const parsedExtrasCache = new Map<string, Record<string, unknown>>();
   const parseCachedExtras = (raw: string | null | undefined): Record<string, unknown> => {
@@ -2496,19 +2584,51 @@ async function buildDashboardStatsIndex(
     alertRecords = alerts.build();
   }
 
+  // A table with every duplicate serves both modes. Without one, the unfiltered
+  // dashboard loads only the primaries, and the first filtered request adds the
+  // duplicates to them instead of reading every decision again.
+  if (otherMode?.completeDecisions) {
+    return publishDashboardStatsIndex({
+      key: cacheKey,
+      scope: instanceId,
+      primaryOnly,
+      changeEpoch: changePosition.epoch,
+      changeRevision: changePosition.revision,
+      alerts: alertRecords,
+      decisions: otherMode.decisions,
+      completeDecisions: true,
+      hasDecisionsWithoutCountry: otherMode.hasDecisionsWithoutCountry,
+    });
+  }
+
   const decisionWhere = createSqlWhere();
   decisionWhere.add('(created_at >= ? OR stop_at > ?)', since, nowIso);
   addDashboardScope(decisionWhere, instanceId);
   if (!config.simulationsEnabled) {
     decisionWhere.add('simulated = 0');
   }
+  const primaries = otherMode?.decisions;
   if (primaryOnly) {
     // Expired rows remain available for history, while active duplicate
     // candidates are unnecessary for an unfiltered dashboard.
     decisionWhere.add('(stop_at <= ? OR is_duplicate = 0)', nowIso);
+  } else if (primaries) {
+    decisionWhere.add('is_duplicate = 1');
   }
-  const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema);
+  const decisions = new RecordTableBuilder<DashboardDecisionStatsRecord>(dashboardDecisionRecordSchema, primaries);
   let hasDecisionsWithoutCountry = false;
+  // Duplicates that had already expired when the primaries were loaded.
+  const loadedDuplicateIds = new Set<string>();
+  if (primaries) {
+    const primaryDuplicateAt = primaries.column('isDuplicate');
+    const primaryInternalIdAt = primaries.column('internalId');
+    for (let index = 0; index < primaries.length; index += 1) {
+      if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
+      decisions.copy(primaries, index);
+      if (primaryDuplicateAt(index)) loadedDuplicateIds.add(String(primaryInternalIdAt(index)));
+    }
+    hasDecisionsWithoutCountry = otherMode.hasDecisionsWithoutCountry ?? true;
+  }
   const decisionBatches = readDashboardBatches(async (lastDecisionRowId: number) => {
     const batchWhere = decisionWhere.clone();
     batchWhere.add('rowid > ?', lastDecisionRowId);
@@ -2526,6 +2646,7 @@ async function buildDashboardStatsIndex(
   for await (const decisionRows of decisionBatches) {
     for (let index = 0; index < decisionRows.length; index += 1) {
       const row = decisionRows[index];
+      if (loadedDuplicateIds.has(String(row.internal_id))) continue;
       const createdAt = row.created_at || '';
       const timestamp = Date.parse(createdAt);
       if (!Number.isFinite(timestamp)) {
@@ -2573,7 +2694,7 @@ async function buildDashboardStatsIndex(
     await delay(0);
   }
 
-  const statsCache: DashboardStatsCache = {
+  return publishDashboardStatsIndex({
     key: cacheKey,
     scope: instanceId,
     primaryOnly,
@@ -2581,9 +2702,14 @@ async function buildDashboardStatsIndex(
     changeRevision: changePosition.revision,
     alerts: alertRecords,
     decisions: decisions.build(),
+    completeDecisions: !primaryOnly,
     hasDecisionsWithoutCountry,
-  };
-  if (cacheKey === getDashboardStatsCacheKey(instanceId, primaryOnly)) {
+  });
+}
+
+/** Stores an index unless its key has been invalidated while it was built. */
+function publishDashboardStatsIndex(statsCache: DashboardStatsCache): DashboardStatsCache {
+  if (statsCache.key === getDashboardStatsCacheKey(statsCache.scope, statsCache.primaryOnly)) {
     storeDashboardStatsCache(statsCache);
   }
   return statsCache;
@@ -2632,7 +2758,9 @@ async function updateDashboardStatsIndex(
   }
 
   const changeParams = [stale.changeRevision, position.revision];
-  const reusableAlerts = reusableDashboardAlerts(instanceId, primaryOnly, position);
+  const otherMode = currentDashboardIndexOfOtherMode(instanceId, primaryOnly, position);
+  const reusableAlerts = otherMode?.alerts;
+  const reusableDecisions = otherMode?.completeDecisions ? otherMode : undefined;
   const [changedAlerts, changedDecisions] = await Promise.all([
     reusableAlerts ? [] : analyticsQueryWorker.all<DashboardAlertIndexRow>(`
       WITH changed(record_id) AS (
@@ -2652,7 +2780,7 @@ async function updateDashboardStatsIndex(
       FROM changed
       LEFT JOIN alerts ON alerts.id = CAST(changed.record_id AS INTEGER)
     `, changeParams, { label: 'dashboard alert delta' }),
-    analyticsQueryWorker.all<DashboardDecisionIndexRow>(`
+    reusableDecisions ? [] : analyticsQueryWorker.all<DashboardDecisionIndexRow>(`
       WITH changed(record_id) AS (
         SELECT record_id
         FROM dashboard_record_changes
@@ -2722,7 +2850,13 @@ async function updateDashboardStatsIndex(
   const staleDecisionCountry = stale.decisions.column('country');
   let decisionRecords: RecordTable<DashboardDecisionStatsRecord>;
   let hasDecisionsWithoutCountry = false;
-  if (changedDecisions.length === 0) {
+  // A table that already holds the duplicates keeps them for the other mode.
+  const completeDecisions = Boolean(reusableDecisions) || stale.completeDecisions;
+  const dropsDuplicates = !completeDecisions;
+  if (reusableDecisions) {
+    decisionRecords = reusableDecisions.decisions;
+    hasDecisionsWithoutCountry = reusableDecisions.hasDecisionsWithoutCountry ?? true;
+  } else if (changedDecisions.length === 0) {
     let anyDropped = false;
     for (let index = 0; index < stale.decisions.length; index += 1) {
       const stopTimestamp = staleDecisionStop(index);
@@ -2730,7 +2864,7 @@ async function updateDashboardStatsIndex(
         anyDropped = true;
         break;
       }
-      if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) {
+      if (dropsDuplicates && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) {
         anyDropped = true;
         break;
       }
@@ -2744,7 +2878,7 @@ async function updateDashboardStatsIndex(
         if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
         const stopTimestamp = staleDecisionStop(index);
         if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
-        if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
+        if (dropsDuplicates && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
         if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(staleDecisionCountry(index))) {
           hasDecisionsWithoutCountry = true;
         }
@@ -2762,7 +2896,7 @@ async function updateDashboardStatsIndex(
       if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
       const stopTimestamp = staleDecisionStop(index);
       if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
-      if (primaryOnly && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
+      if (dropsDuplicates && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
       if (changedDecisionIds.has(String(staleDecisionInternalId(index)))) continue;
       if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(staleDecisionCountry(index))) {
         hasDecisionsWithoutCountry = true;
@@ -2773,7 +2907,7 @@ async function updateDashboardStatsIndex(
       const record = dashboardDecisionRecordFromRow(
         row,
         instanceId,
-        primaryOnly,
+        dropsDuplicates,
         sinceTimestamp,
         nowTimestamp,
       );
@@ -2787,7 +2921,7 @@ async function updateDashboardStatsIndex(
     decisionRecords = decisions.build();
   }
 
-  const statsCache: DashboardStatsCache = {
+  return publishDashboardStatsIndex({
     key: cacheKey,
     scope: instanceId,
     primaryOnly,
@@ -2795,12 +2929,9 @@ async function updateDashboardStatsIndex(
     changeRevision: position.revision,
     alerts: alertRecords,
     decisions: decisionRecords,
+    completeDecisions,
     hasDecisionsWithoutCountry,
-  };
-  if (cacheKey === getDashboardStatsCacheKey(instanceId, primaryOnly)) {
-    storeDashboardStatsCache(statsCache);
-  }
-  return statsCache;
+  });
 }
 
 function dashboardAlertRecordFromRow(
@@ -2847,7 +2978,7 @@ function dashboardAlertRecordFromRow(
 function dashboardDecisionRecordFromRow(
   row: DashboardDecisionIndexRow,
   instanceId: string,
-  primaryOnly: boolean,
+  dropsDuplicates: boolean,
   sinceTimestamp: number,
   nowTimestamp: number,
 ): DashboardDecisionStatsRecord | null {
@@ -2860,7 +2991,7 @@ function dashboardDecisionRecordFromRow(
     || (timestamp < sinceTimestamp && normalizedStopTimestamp <= nowTimestamp)
     || !dashboardScopeIncludes(instanceId, row.instance_id)
     || (!config.simulationsEnabled && row.simulated === 1)
-    || (primaryOnly && normalizedStopTimestamp > nowTimestamp && row.is_duplicate === 1)
+    || (dropsDuplicates && normalizedStopTimestamp > nowTimestamp && row.is_duplicate === 1)
   ) return null;
   const extraData = parseRecordExtras(row.extra_data);
   return {
@@ -2893,8 +3024,25 @@ function dashboardDecisionRecordFromRow(
 
 function storeDashboardStatsCache(statsCache: DashboardStatsCache): void {
   for (const [existingKey, cached] of state.dashboardStatsCaches) {
-    if (cached.scope === statsCache.scope && cached.primaryOnly === statsCache.primaryOnly) {
+    if (cached.scope !== statsCache.scope) continue;
+    if (cached.primaryOnly === statsCache.primaryOnly) {
       state.dashboardStatsCaches.delete(existingKey);
+    } else if (statsCache.completeDecisions) {
+      // This index serves the other mode too, so do not keep a second pair of
+      // tables for it: share these, or drop an index that has fallen behind.
+      const current = cached.changeEpoch === statsCache.changeEpoch
+        && cached.changeRevision === statsCache.changeRevision;
+      if (!current) {
+        state.dashboardStatsCaches.delete(existingKey);
+      } else if (cached.decisions !== statsCache.decisions) {
+        state.dashboardStatsCaches.set(existingKey, {
+          ...cached,
+          alerts: statsCache.alerts,
+          decisions: statsCache.decisions,
+          completeDecisions: true,
+          hasDecisionsWithoutCountry: statsCache.hasDecisionsWithoutCountry,
+        });
+      }
     }
   }
   state.dashboardStatsCaches.set(statsCache.key, statsCache);

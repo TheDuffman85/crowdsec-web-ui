@@ -355,11 +355,12 @@ describe('createApp facet API', () => {
         ['field=origin&scenario=ssh', filterIndex],
         ['field=target', tableOrder],
         ['field=machine', tableOrder],
-        // Left to the planner: seekable conditions, and columns outside the index.
+        // Conditions on columns outside the index need every row anyway.
+        ['field=scenario&q=target:ssh', tableOrder],
+        ['field=scenario&q=machine', tableOrder],
+        // Left to the planner: seekable conditions, and decisions of the matching alerts.
         ['field=scenario&q=ip:1.1.1.1', null],
         ['field=scenario&q=date>=2020-01-01', null],
-        ['field=scenario&q=target:ssh', null],
-        ['field=scenario&q=machine', null],
         ['field=target&country=DE', null],
         ['field=decision', null],
       ] as const) {

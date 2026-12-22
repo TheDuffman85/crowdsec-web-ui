@@ -3,6 +3,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import path from 'node:path';
 import { DEFAULT_MANUAL_DECISION_SCENARIO, type AlertDecision, type AlertRecord } from '../shared/contracts';
 import { createApp } from '../server/app';
+import { startHeapTrimmer } from '../server/heap-trimmer';
 import { CrowdsecDatabase } from '../server/database';
 import { attachCacheUpdateWebSocket } from '../server/cache-update-websocket';
 import { HEALTHCHECK_PORT_FILE_ENV, writeHealthPortFile } from '../server/container-health';
@@ -1320,6 +1321,9 @@ const loadTestLapiClients = multiInstanceProfile
       ['edge', createNamedFakeLapiClient('edge', `${LOADTEST_SOURCE_TABLE}_edge`) as never],
     ])
   : undefined;
+
+// As in server/index.ts, so that measured memory matches the real server.
+startHeapTrimmer();
 
 const controller = createApp({
   config,

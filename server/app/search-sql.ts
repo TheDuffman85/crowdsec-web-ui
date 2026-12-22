@@ -98,10 +98,25 @@ function isDateRange(node: SearchNode): boolean {
   return node.kind === 'comparison' && node.field === 'date';
 }
 
+export type AlertCountIndexHint = '' | 'INDEXED BY idx_alerts_filters' | 'NOT INDEXED';
+
+/** `readsWholeCache` tells that the scope leaves out no cached alert, so an instance index narrows nothing. */
 export function getAlertCountIndexHint(
   filters: AlertListFilters,
   searchAst: SearchNode | null,
-): '' | 'INDEXED BY idx_alerts_filters' {
+  readsWholeCache = false,
+): AlertCountIndexHint {
+  // These conditions need the table row of every alert. Reading the table in
+  // order is much cheaper than looking each row up through an index.
+  if (
+    readsWholeCache
+    && searchAstContainsField(searchAst, 'target', 'machine')
+    && !searchAstContainsField(searchAst, 'date', 'id', 'ip')
+    && !filters.date && !filters.dateStart && !filters.dateEnd
+    && !filters.ip && !filters.country && !filters.scenario && !filters.as && !filters.target
+  ) {
+    return 'NOT INDEXED';
+  }
   if (searchAst && !isAlertSearchCoveredByFilterIndex(searchAst)) {
     return '';
   }
@@ -147,6 +162,21 @@ export function getDecisionPageIndexHint(filters: DecisionListFilters, searchAst
     return 'INDEXED BY idx_decisions_duplicate_filters';
   }
   return 'INDEXED BY idx_decisions_duplicate_paging';
+}
+
+/**
+ * Whether a decision search compares free text, machines or targets. Those are
+ * stored outside every index, so the table row of each candidate is needed.
+ */
+export function decisionSearchReadsTableRow(node: SearchNode | null, fieldContext = false): boolean {
+  if (!node) return false;
+  if (node.kind === 'term') return !fieldContext;
+  if (node.kind === 'comparison') return node.field === 'machine' || node.field === 'target';
+  if (node.kind === 'field') {
+    return node.field === 'machine' || node.field === 'target' || decisionSearchReadsTableRow(node.expression, true);
+  }
+  if (node.kind === 'not') return decisionSearchReadsTableRow(node.expression, fieldContext);
+  return decisionSearchReadsTableRow(node.left, fieldContext) || decisionSearchReadsTableRow(node.right, fieldContext);
 }
 
 export function isAlertSearchCoveredByFilterIndex(node: SearchNode, fieldContext = false): boolean {
@@ -337,7 +367,9 @@ export function freeTextSearchCondition(page: SearchPageForSql, value: string, s
 
   if (page === 'alerts') {
     return {
-      sql: 'id IN (SELECT CAST(alert_id AS INTEGER) FROM alerts_fts WHERE alerts_fts MATCH ?)',
+      // Every release has stored the alert ID as the rowid. Reading alert_id instead
+      // would fetch the stored row of every match.
+      sql: 'id IN (SELECT rowid FROM alerts_fts WHERE alerts_fts MATCH ?)',
       params: [ftsQuery],
     };
   }

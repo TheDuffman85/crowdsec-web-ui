@@ -83,6 +83,11 @@ export interface DashboardStatsCache {
   changeRevision: number;
   alerts: RecordTable<DashboardAlertStatsRecord>;
   decisions: RecordTable<DashboardDecisionStatsRecord>;
+  /**
+   * Whether `decisions` holds active duplicates as well, so it serves both modes.
+   * Always the case without `primaryOnly`; a primary-only index starts without them.
+   */
+  completeDecisions: boolean;
   /** False when every decision row already carries a valid 2-letter country code. */
   hasDecisionsWithoutCountry?: boolean;
 }

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BlockList, isIP } from 'node:net';
-import { Reader, type AsnResponse, type CityResponse } from 'mmdb-lib';
+import type { AsnResponse, CityResponse } from 'mmdb-lib';
+import { MmdbFileChangedError, MmdbFileReader } from './mmdb-file-reader';
 import { WORKER_IDLE_TIMEOUT_MS } from './worker-lifecycle';
 
 /**
@@ -39,10 +40,11 @@ export interface IpGeolocator {
   /** Optional fast path for callers that already parsed the IP or range. */
   lookupParsed?: (parsed: ParsedIpValue) => IpGeolocation | null;
   /**
-   * Reads the databases without blocking the event loop if they are not loaded,
-   * for example after an idle unload. Await it before a batch of lookups;
-   * otherwise the first lookup reads the files synchronously. With
-   * `metadataOnly`, it reads them only if `status` and `version` would.
+   * Opens the databases if they are not open, for example after an idle unload,
+   * and brings their files into the operating system's cache without blocking
+   * the event loop. Await it before a batch of lookups; otherwise each lookup
+   * waits for the disk. With `metadataOnly`, it only opens them if `status` and
+   * `version` would.
    */
   prepare?: (options?: { metadataOnly?: boolean }) => Promise<void>;
   status: () => IpGeolocationStatus;
@@ -266,6 +268,9 @@ function asnGeolocation(record: AsnResponse | null): IpGeolocation {
 /** The part of an MMDB reader used here, so tests can supply their own. */
 export interface IpDatabaseReader<T> {
   get: (address: string) => T | null;
+  /** Reads the whole file ahead of a batch of lookups. */
+  warm?: () => Promise<void>;
+  close?: () => void;
   metadata: { databaseType: string; buildEpoch: Date };
 }
 
@@ -298,18 +303,14 @@ export function createIpGeolocator(options: {
   directory: string | null;
   openDatabase?: (file: string) => IpDatabaseReader<CityResponse | AsnResponse>;
   warn?: (message: string) => void;
-  /** Release the in-memory MMDB buffers and lookup cache after this much idle time. */
+  /** Close the databases and release the lookup cache after this much idle time. */
   idleTimeoutMs?: number;
 }): IpGeolocator {
   if (!options.directory) return createDisabledIpGeolocator();
   const directory = options.directory;
   const customOpener = Boolean(options.openDatabase);
   const openDatabase = options.openDatabase
-    || ((file: string) => new Reader<CityResponse | AsnResponse>(fs.readFileSync(file)));
-  // A custom opener is synchronous; only the bundled MMDB reader can read the file asynchronously.
-  const openDatabaseAsync = options.openDatabase
-    ? async (file: string) => options.openDatabase!(file)
-    : async (file: string) => new Reader<CityResponse | AsnResponse>(await fs.promises.readFile(file));
+    || ((file: string) => new MmdbFileReader<CityResponse | AsnResponse>(file));
   const warn = options.warn || ((message: string) => console.warn(message));
   const idleTimeoutMs = options.idleTimeoutMs ?? (customOpener ? 0 : WORKER_IDLE_TIMEOUT_MS);
   let loaded = false;
@@ -319,19 +320,27 @@ export function createIpGeolocator(options: {
   let cachedDatabases: IpGeolocationDatabaseInfo[] | undefined;
   let cachedVersion = 'none';
   let idleTimeout: ReturnType<typeof setTimeout> | null = null;
-  let preparing: Promise<void> | null = null;
+  /** Settles once the files of the open readers have been read ahead; null until that is asked for. */
+  let warming: Promise<void> | null = null;
   const cache = new Map<string, IpGeolocation | null>();
 
   function scheduleIdleUnload(): void {
     if (idleTimeoutMs <= 0) return;
     idleTimeout = setTimeout(() => {
       idleTimeout = null;
-      city = null;
-      asn = null;
-      loaded = false;
-      cache.clear();
+      unload();
     }, idleTimeoutMs);
     idleTimeout.unref();
+  }
+
+  function unload(): void {
+    city?.reader.close?.();
+    asn?.reader.close?.();
+    city = null;
+    asn = null;
+    loaded = false;
+    warming = null;
+    cache.clear();
   }
 
   function describe<T extends CityResponse | AsnResponse>(file: string, reader: IpDatabaseReader<T>): LoadedDatabase<T> {
@@ -345,28 +354,14 @@ export function createIpGeolocator(options: {
     };
   }
 
-  function warnUnreadable(file: string, error: unknown): null {
-    warn(`IP geolocation database ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
-    return null;
-  }
-
   function open<T extends CityResponse | AsnResponse>(candidates: string[]): LoadedDatabase<T> | null {
     const file = findDatabase(directory, candidates);
     if (!file) return null;
     try {
       return describe(file, openDatabase(file) as IpDatabaseReader<T>);
     } catch (error) {
-      return warnUnreadable(file, error);
-    }
-  }
-
-  async function openAsync<T extends CityResponse | AsnResponse>(candidates: string[]): Promise<LoadedDatabase<T> | null> {
-    const file = findDatabase(directory, candidates);
-    if (!file) return null;
-    try {
-      return describe(file, await openDatabaseAsync(file) as IpDatabaseReader<T>);
-    } catch (error) {
-      return warnUnreadable(file, error);
+      warn(`IP geolocation database ${file} could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
     }
   }
 
@@ -384,15 +379,11 @@ export function createIpGeolocator(options: {
     const previousAsn = asn;
     city ??= open<CityResponse>(CITY_DATABASE_FILES);
     asn ??= open<AsnResponse>(ASN_DATABASE_FILES);
-    finishLoad(previousCity, previousAsn);
-  }
-
-  function finishLoad(
-    previousCity: LoadedDatabase<CityResponse> | null,
-    previousAsn: LoadedDatabase<AsnResponse> | null,
-  ): void {
     retryAt = city && asn ? 0 : Date.now() + DATABASE_RETRY_MS;
-    if (city !== previousCity || asn !== previousAsn) cache.clear();
+    if (city !== previousCity || asn !== previousAsn) {
+      cache.clear();
+      warming = null;
+    }
     // Files may have changed while the readers were unloaded. Keep metadata
     // available during idle periods, but always replace it on a real reload.
     const wasUnavailable = cachedDatabases?.length === 0;
@@ -405,36 +396,27 @@ export function createIpGeolocator(options: {
     }
   }
 
-  function prepare(prepareOptions: { metadataOnly?: boolean } = {}): Promise<void> {
-    if (!needsLoad(prepareOptions.metadataOnly)) return Promise.resolve();
-    preparing ??= (async () => {
-      const [nextCity, nextAsn] = await Promise.all([
-        city ? null : openAsync<CityResponse>(CITY_DATABASE_FILES),
-        asn ? null : openAsync<AsnResponse>(ASN_DATABASE_FILES),
-      ]);
-      // A synchronous lookup may have loaded the readers in the meantime.
-      if (!needsLoad()) return;
-      loaded = true;
-      const previousCity = city;
-      const previousAsn = asn;
-      city ??= nextCity;
-      asn ??= nextAsn;
-      finishLoad(previousCity, previousAsn);
-    })().finally(() => {
-      preparing = null;
-    });
-    return preparing;
+  async function prepare(prepareOptions: { metadataOnly?: boolean } = {}): Promise<void> {
+    load(prepareOptions.metadataOnly);
+    if (prepareOptions.metadataOnly) return;
+    // Reading ahead only saves time later; a lookup reports an unreadable file.
+    warming ??= Promise.allSettled([city?.reader.warm?.(), asn?.reader.warm?.()]).then(() => undefined);
+    await warming;
   }
 
-  function lookupAddress(address: string): IpGeolocation | null {
+  function lookupAddress(address: string, retry = true): IpGeolocation | null {
     try {
       const result = {
         ...cityGeolocation(city?.reader.get(address) ?? null),
         ...asnGeolocation(asn?.reader.get(address) ?? null),
       };
       return Object.keys(result).length > 0 ? result : null;
-    } catch {
-      return null;
+    } catch (error) {
+      if (!retry || !(error instanceof MmdbFileChangedError)) return null;
+      // The file was rewritten in place, so nothing read from it so far can be trusted.
+      unload();
+      load();
+      return lookupAddress(address, false);
     }
   }
 

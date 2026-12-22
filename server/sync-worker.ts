@@ -7,6 +7,7 @@ import type {
   AlertDecisionComparisonResult,
   SyncAlertMutation,
   SyncWorkerPhaseMessage,
+  SyncWorkerResponse,
 } from './sync-worker-client';
 
 const workerData = JSON.parse(process.argv[2]);
@@ -38,7 +39,7 @@ const database = new CrowdsecDatabase({
 process.send?.({ ready: true } satisfies WorkerReadyMessage);
 
 process.on('message', (message: WorkerRequest) => {
-  const response: { id: number; result?: unknown; error?: string } = { id: message.id };
+  const response: SyncWorkerResponse = { id: message.id };
   // Sent while the request is still running, so a timeout can name the phase
   // it was stuck in. The channel writes immediately even with this process busy.
   const reportPhase = (phase: string) => {
@@ -49,6 +50,7 @@ process.on('message', (message: WorkerRequest) => {
   } catch (error) {
     response.error = error instanceof Error ? error.message : String(error);
   }
+  response.rssBytes = process.memoryUsage.rss();
   process.send?.(response);
 });
 
