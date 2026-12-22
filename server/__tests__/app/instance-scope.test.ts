@@ -44,7 +44,7 @@ function fakeClient(name: string) {
  * Two instances, "Customer A" (alpha) and "Customer B" (beta), each with one alert and one
  * decision, and one account per role. The operator and the read-only account see alpha only.
  */
-function start(env: Record<string, string> = {}) {
+function start(env: Record<string, string> = {}, extraInstanceIds: string[] = []) {
   const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-scope-test-'));
   const config = createRuntimeConfig({
     DB_DIR: dir,
@@ -59,6 +59,7 @@ function start(env: Record<string, string> = {}) {
   config.instances = [
     { ...base, id: 'alpha', name: 'Customer A', lapiUrl: 'http://alpha:8080' },
     { ...base, id: 'beta', name: 'Customer B', lapiUrl: 'http://beta:8080' },
+    ...extraInstanceIds.map((id) => ({ ...base, id, name: `Customer ${id}`, lapiUrl: `http://${id}:8080` })),
   ];
   const database = new CrowdsecDatabase({ dataDir: dir });
   const clients = { alpha: fakeClient('alpha'), beta: fakeClient('beta') };
@@ -66,7 +67,7 @@ function start(env: Record<string, string> = {}) {
     config,
     ipGeolocator: createDisabledIpGeolocator(),
     database,
-    lapiClients: new Map(Object.entries(clients).map(([id, client]) => [id, client as never])),
+    lapiClients: new Map([...Object.entries(clients), ...extraInstanceIds.map((id) => [id, fakeClient(id)] as const)].map(([id, client]) => [id, client as never])),
     startBackgroundTasks: false,
     initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
     updateChecker: async () => ({ update_available: false, current_version: 'test', remote_version: 'test', tag: 'test', release_url: '', checked_at: new Date().toISOString() }),
@@ -157,6 +158,18 @@ describe('instance scope', () => {
     expect(reads.mock.calls.some(([, , options]) => options?.label?.endsWith(' index'))).toBe(false);
     const restricted = await stats('decision_q=type:ban', 'read-only');
     expect(restricted).toEqual(alpha);
+  });
+
+  test.each(['/alerts?page=1&page_size=10', '/alerts/sessions?page=1&page_size=10'])('keeps a cached list of %s free of alerts another instance adds after a deletion', async (url) => {
+    const { controller, database } = start({}, ['gamma']);
+    const userId = database.createAuthUser({ username: 'beta-viewer', passwordHash: 'hash', role: 'read-only', authProvider: 'password', instanceScope: ['beta'] });
+    const cookie = createAuthSessionCookie(database, { userId, username: 'beta-viewer', role: 'read-only', authMethod: 'password' });
+    const read = async () => (await controller.fetch(request(url, cookie))).text();
+    expect(await read()).toContain('beta/scan');
+    // A history sync writes like this: the lists keep their cached IDs until it is done.
+    database.deleteAlertByInstanceId('beta', 2);
+    seedAlert(database, sampleAlert({ id: 77, uuid: 'gamma-77', scenario: 'gamma/private' }), 'gamma');
+    expect(await read()).not.toContain('gamma');
   });
 
   test('lists only the instances a limited user may see, and never the names of the others', async () => {

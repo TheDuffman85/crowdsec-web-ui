@@ -55,6 +55,127 @@ describe('CrowdsecDatabase identity and storage', () => {
     db.close();
   });
 
+  describe('internal IDs', () => {
+    const insertAlert = (db: CrowdsecDatabase, instanceId: string, id: number, createdAt = '2026-07-19T10:00:00.000Z') => {
+      db.insertAlert({
+        $id: id, $instance_id: instanceId, $uuid: `${instanceId}-${id}`, $created_at: createdAt, $scenario: 'test/scan',
+        $source_ip: '1.1.1.1', $message: '', $raw_data: JSON.stringify({ id }),
+      });
+      return db.getAlertInternalId(instanceId, id)!;
+    };
+    const insertDecision = (db: CrowdsecDatabase, instanceId: string, id: number) => {
+      db.insertDecision({
+        $id: String(id), $instance_id: instanceId, $uuid: `${instanceId}-${id}`, $alert_id: id, $created_at: '2026-07-19T10:00:00.000Z',
+        $stop_at: '2026-07-20T10:00:00.000Z', $value: '3.3.3.3', $type: 'ban', $origin: 'crowdsec', $scenario: 'test/scan',
+        $raw_data: JSON.stringify({ id, alert_id: id }),
+      });
+      return db.getDecisionInternalId(instanceId, id)!;
+    };
+    const floor = (db: CrowdsecDatabase) => db.getMeta('alert_id_floor')?.value;
+
+    test.each<[string, (db: CrowdsecDatabase, internalId: number) => void]>([
+      ['deleteAlert', (db, internalId) => db.deleteAlert(internalId)],
+      ['deleteCachedAlerts', (db, internalId) => { db.deleteCachedAlerts([internalId]); }],
+      ['deleteAlertByInstanceId', (db) => db.deleteAlertByInstanceId('beta', 3)],
+      ['deleteAlertsMissingBetween', (db) => { db.deleteAlertsMissingBetween('2026-07-19T00:00:00.000Z', '2026-07-20T00:00:00.000Z', [1, 2], 'beta'); }],
+      ['deleteOldAlerts', (db) => { db.deleteOldAlerts('2026-07-20T00:00:00.000Z'); }],
+      ['clearSyncData', (db) => db.clearSyncData()],
+    ])('are not reused after %s, on any connection', (_name, remove) => {
+      const dbPath = createTestDatabasePath();
+      const db = new CrowdsecDatabase({ cachePath: dbPath });
+      db.setMeta('multi_instance_primary_id', 'primary');
+      const used = [1, 2, 3].map((id) => insertAlert(db, 'beta', id));
+      expect(used).toEqual([-1, -2, -3]);
+      remove(db, -3);
+      expect(db.getAlertInternalId('beta', 3)).toBeNull();
+
+      // The sync worker inserts through a connection of its own.
+      const worker = new CrowdsecDatabase({ cachePath: dbPath });
+      expect(insertAlert(worker, 'gamma', 1)).toBe(-4);
+      expect(insertAlert(db, 'gamma', 2)).toBe(-5);
+      worker.close();
+      db.close();
+    });
+
+    test('are only written down when the lowest one is deleted', () => {
+      const db = createTestDatabase();
+      db.setMeta('multi_instance_primary_id', 'primary');
+      insertAlert(db, 'primary', 50);
+      for (const id of [1, 2, 3]) insertAlert(db, 'beta', id);
+      db.deleteCachedAlerts([-1, 50]);
+      expect(floor(db)).toBeUndefined();
+      db.deleteCachedAlerts([-2, -3]);
+      expect(floor(db)).toBe('-3');
+      // Only the new lowest ID is left in the table now, and deleting it lowers the floor again.
+      expect(insertAlert(db, 'beta', 4)).toBe(-4);
+      db.deleteCachedAlerts([-4]);
+      expect(floor(db)).toBe('-4');
+      db.close();
+    });
+
+    test('still named by expired decisions are not given to an alert after an update', () => {
+      const dbPath = createTestDatabasePath();
+      const old = new CrowdsecDatabase({ cachePath: dbPath });
+      old.setMeta('multi_instance_primary_id', 'primary');
+      for (const id of [1, 2, 3]) {
+        insertAlert(old, 'beta', id);
+        insertDecision(old, 'beta', id);
+      }
+      old.deleteOldAlerts('2026-07-20T00:00:00.000Z', Infinity, '2026-07-21T00:00:00.000Z');
+      expect(old.countAlerts()).toBe(0);
+      expect(old.countDecisions()).toBe(3);
+      // Earlier versions did not write the floor.
+      old.db.prepare("DELETE FROM meta WHERE key = 'alert_id_floor'").run();
+      old.close();
+
+      const db = new CrowdsecDatabase({ cachePath: dbPath });
+      expect(floor(db)).toBe('-3');
+      expect(insertAlert(db, 'gamma', 1)).toBe(-4);
+      db.close();
+    });
+
+    test('of alerts that still exist are not written down on opening', () => {
+      const dbPath = createTestDatabasePath();
+      const first = new CrowdsecDatabase({ cachePath: dbPath });
+      first.setMeta('multi_instance_primary_id', 'primary');
+      insertAlert(first, 'beta', 1);
+      insertDecision(first, 'beta', 1);
+      first.close();
+      const db = new CrowdsecDatabase({ cachePath: dbPath });
+      expect(floor(db)).toBeUndefined();
+      db.close();
+    });
+
+    test('still named by expired decisions are not taken over from the previous primary instance', () => {
+      const db = createTestDatabase();
+      db.setMeta('multi_instance_primary_id', 'old');
+      expect(insertAlert(db, 'old', 42)).toBe(42);
+      insertDecision(db, 'old', 42);
+      db.deleteOldAlerts('2026-07-20T00:00:00.000Z', Infinity, '2026-07-21T00:00:00.000Z');
+      db.setMeta('multi_instance_primary_id', 'new');
+      expect(insertAlert(db, 'new', 42)).toBeLessThan(0);
+      db.close();
+    });
+
+    test('are not taken over from the previous primary instance', () => {
+      const db = createTestDatabase();
+      db.setMeta('multi_instance_primary_id', 'old');
+      expect(insertAlert(db, 'old', 42)).toBe(42);
+      expect(insertDecision(db, 'old', 420)).toBe('420');
+      db.setMeta('multi_instance_primary_id', 'old');
+      expect(db.getMeta('alert_id_ceiling')).toBeNull();
+
+      db.setMeta('multi_instance_primary_id', 'new');
+      db.deleteCachedAlerts([42]);
+      expect(insertAlert(db, 'new', 42)).toBeLessThan(0);
+      expect(insertDecision(db, 'new', 420)).toBe('new\u001f420');
+      // Higher IDs never belonged to the previous one.
+      expect(insertAlert(db, 'new', 421)).toBe(421);
+      expect(insertDecision(db, 'new', 421)).toBe('421');
+      db.close();
+    });
+  });
+
   test('persists alert deletion tombstones and blocks sync from restoring queued records', () => {
     const dbPath = createTestDatabasePath();
     const original = new CrowdsecDatabase({ cachePath: dbPath });

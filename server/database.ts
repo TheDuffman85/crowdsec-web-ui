@@ -303,6 +303,12 @@ export type AlertDataRow = NormalizedAlertRow;
 export type DecisionDataRow = NormalizedDecisionRow;
 /** A decision row that also carries the internal ID of its alert (`alert_id` is the upstream one). */
 export type DecisionWithInternalAlertRow = DecisionDataRow & { internal_alert_id?: string | number | null };
+/** Lowest internal ID given to an alert that has been deleted since. */
+const ALERT_ID_FLOOR_META_KEY = 'alert_id_floor';
+/** Highest internal IDs held by an alert and a decision when the primary instance last changed. */
+const ALERT_ID_CEILING_META_KEY = 'alert_id_ceiling';
+const DECISION_ID_CEILING_META_KEY = 'decision_id_ceiling';
+
 /** Where the next page of a full export starts: the last row read. */
 export type ExportCursorRow = { created_at: string; internal_id: string | number };
 export type ExportBatchOptions = {
@@ -490,7 +496,7 @@ export class CrowdsecDatabase {
   private ownsDecisionDuplicateDirtyMarker = false;
   private decisionDuplicateDirtyKeys = new Map<string, DecisionDuplicateKeyRow>();
   private alertDeletionTombstones = new Set<string>();
-  private cachedPrimaryInstanceId: string | undefined = undefined;
+  private cachedPrimaryInstance: { id: string; reservedAlertId: number; reservedDecisionId: number } | undefined = undefined;
   private lastResolvedAlertKey: string | null = null;
   private lastResolvedAlertInternalId = 0;
 
@@ -513,7 +519,6 @@ export class CrowdsecDatabase {
   private readonly getDecisionByIdStatement: any;
   private readonly getDecisionIdsByAlertIdStatement: any;
   private readonly getActiveDecisionByValueStatement: any;
-  private readonly deleteAlertStatement: any;
   private readonly deleteDecisionsByAlertIdStatement: any;
   private readonly getMetaStatement: any;
   private readonly setMetaStatement: any;
@@ -580,10 +585,12 @@ export class CrowdsecDatabase {
   private readonly upsertDecisionSearchRowStatement: any | null;
   // Internal id lookups run for every imported alert and decision.
   private readonly alertIdByUpstreamStatement: any;
-  private readonly alertInstanceByIdStatement: any;
+  private readonly alertIdTakenStatement: any;
   private readonly minimumAlertIdStatement: any;
+  private readonly nextAlertIdStatement: any;
+  private readonly lowerAlertIdFloorStatement: any;
   private readonly decisionIdByUpstreamStatement: any;
-  private readonly decisionInstanceByIdStatement: any;
+  private readonly decisionIdTakenStatement: any;
 
   constructor(options: DatabaseOptions = {}) {
     const paths = resolveDatabasePaths(options);
@@ -731,10 +738,22 @@ export class CrowdsecDatabase {
     this.countAlertsStatement = this.db.query('SELECT COUNT(*) as count FROM alerts');
     this.countDecisionsStatement = this.db.query('SELECT COUNT(*) as count FROM decisions');
     this.alertIdByUpstreamStatement = this.db.prepare('SELECT id FROM alerts WHERE instance_id = ? AND upstream_id = ?');
-    this.alertInstanceByIdStatement = this.db.prepare('SELECT instance_id FROM alerts WHERE id = ?');
+    this.alertIdTakenStatement = this.db.prepare('SELECT 1 FROM alerts WHERE id = ?');
     this.minimumAlertIdStatement = this.db.prepare('SELECT MIN(id) AS minimum FROM alerts');
+    this.nextAlertIdStatement = this.db.prepare(`
+      SELECT MIN(
+        0,
+        COALESCE((SELECT MIN(id) FROM alerts), 0),
+        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${ALERT_ID_FLOOR_META_KEY}'), 0)
+      ) - 1 AS id
+    `);
+    this.lowerAlertIdFloorStatement = this.db.prepare(`
+      INSERT INTO meta(key, value) VALUES ('${ALERT_ID_FLOOR_META_KEY}', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE CAST(excluded.value AS INTEGER) < CAST(value AS INTEGER)
+    `);
     this.decisionIdByUpstreamStatement = this.db.prepare('SELECT id FROM decisions WHERE instance_id = ? AND upstream_id = ?');
-    this.decisionInstanceByIdStatement = this.db.prepare('SELECT instance_id FROM decisions WHERE id = ?');
+    this.decisionIdTakenStatement = this.db.prepare('SELECT 1 FROM decisions WHERE id = ?');
 
     this.insertDecisionStatement = this.db.query(`
       INSERT INTO decisions (
@@ -847,7 +866,6 @@ export class CrowdsecDatabase {
       ORDER BY stop_at DESC
       LIMIT 1
     `);
-    this.deleteAlertStatement = this.db.query('DELETE FROM alerts WHERE id = $id');
     this.deleteDecisionsByAlertIdStatement = this.db.query('DELETE FROM decisions WHERE alert_id = $alert_id');
     this.getMetaStatement = this.db.query('SELECT value FROM meta WHERE key = ?');
     this.setMetaStatement = this.db.query('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)');
@@ -1099,6 +1117,7 @@ export class CrowdsecDatabase {
           ON CONFLICT(decision_id) DO UPDATE SET fts_rowid = excluded.fts_rowid
         `)
       : null;
+    this.keepAlertIdsOfRemainingDecisions();
   }
 
   close(): void {
@@ -1149,6 +1168,7 @@ export class CrowdsecDatabase {
     if (dashboardTrackingEnabled) this.setMeta('dashboard_change_tracking_enabled', 'false');
     try {
       this.db.exec('DELETE FROM decisions');
+      this.keepLowestAlertId(() => true);
       this.db.exec('DELETE FROM alerts');
       this.db.exec("DELETE FROM meta WHERE key IN ('statistics_backfill_alerts', 'statistics_backfill_decisions')");
       this.db.exec('DELETE FROM allowlists');
@@ -1547,8 +1567,7 @@ export class CrowdsecDatabase {
     this.deleteDecisionSearchIndexesByAlertIds(staleIds);
     this.markDecisionDuplicateKeysByAlertIds(staleIds);
     const decisions = runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE alert_id IN', staleIds);
-    const alerts = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', staleIds);
-    if (alerts > 0) this.lastResolvedAlertKey = null;
+    const alerts = this.deleteAlertRows(staleIds);
     this.deleteAlertSearchIndexes(staleIds);
     return { alerts, decisions };
   }
@@ -1585,10 +1604,9 @@ export class CrowdsecDatabase {
       const ids = (selectOldAlerts.all(cutoff, now, Math.min(900, remaining)) as IdRow[]).map((row) => String(row.id));
       if (ids.length === 0) break;
       remaining -= ids.length;
-      changes += runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', ids);
+      changes += this.deleteAlertRows(ids);
       this.deleteAlertSearchIndexes(ids);
     }
-    if (changes > 0) this.lastResolvedAlertKey = null;
     return changes;
   }
 
@@ -1645,11 +1663,18 @@ export class CrowdsecDatabase {
     return false;
   }
 
-  private getPrimaryInstanceId(): string {
-    if (this.cachedPrimaryInstanceId === undefined) {
-      this.cachedPrimaryInstanceId = this.getMeta('multi_instance_primary_id')?.value || 'default';
+  /** The primary instance, with the highest internal IDs it must leave to the previous one. */
+  private getPrimaryInstance() {
+    if (this.cachedPrimaryInstance === undefined) {
+      // The reserved IDs are stored before the instance, so they are read after it.
+      const id = this.getMeta('multi_instance_primary_id')?.value || 'default';
+      this.cachedPrimaryInstance = {
+        id,
+        reservedAlertId: Number(this.getMeta(ALERT_ID_CEILING_META_KEY)?.value ?? 0),
+        reservedDecisionId: Number(this.getMeta(DECISION_ID_CEILING_META_KEY)?.value ?? 0),
+      };
     }
-    return this.cachedPrimaryInstanceId;
+    return this.cachedPrimaryInstance;
   }
 
   private resolveAlertInternalId(instanceId: string, upstreamId: string | number): number {
@@ -1665,13 +1690,59 @@ export class CrowdsecDatabase {
       return id;
     }
     const numeric = Number(upstreamId);
-    const primaryId = this.getPrimaryInstanceId();
-    if (instanceId === primaryId && Number.isSafeInteger(numeric) && numeric > 0) {
-      const numericOwner = this.alertInstanceByIdStatement.get(numeric) as { instance_id: string } | undefined;
-      if (!numericOwner) return numeric;
-    }
-    const row = this.minimumAlertIdStatement.get() as { minimum: number | null };
-    return row.minimum === null || row.minimum >= 0 ? -1 : row.minimum - 1;
+    const primary = this.getPrimaryInstance();
+    if (instanceId === primary.id && Number.isSafeInteger(numeric) && numeric > primary.reservedAlertId
+      && !this.alertIdTakenStatement.get(numeric)) return numeric;
+    return (this.nextAlertIdStatement.get() as { id: number }).id;
+  }
+
+  /**
+   * Deletes alerts by internal ID. All deletions of single alerts go through here: list caches
+   * and running requests can still hold the IDs, so an ID must never name another alert later.
+   * New alerts are numbered down from the lowest ID in the table, so only deleting that one could
+   * free an ID for reuse; it is kept as the floor then. Other deletions and inserts write nothing.
+   */
+  private deleteAlertRows(ids: string[]): number {
+    if (ids.length === 0) return 0;
+    this.keepLowestAlertId((lowest) => ids.includes(lowest));
+    const changes = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', ids);
+    if (changes > 0) this.lastResolvedAlertKey = null;
+    return changes;
+  }
+
+  private keepLowestAlertId(isDeleted: (lowest: string) => boolean): void {
+    const { minimum } = this.minimumAlertIdStatement.get() as { minimum: number | null };
+    if (minimum !== null && minimum < 0 && isDeleted(String(minimum))) this.lowerAlertIdFloorStatement.run(String(minimum));
+  }
+
+  /**
+   * Expired decisions can outlive their alert and still name its internal ID. Versions that kept no
+   * floor can have left such decisions below the lowest alert, where the next alert would adopt them.
+   */
+  private keepAlertIdsOfRemainingDecisions(): void {
+    const { lowest } = this.db.prepare('SELECT MIN(alert_id) AS lowest FROM decisions').get() as { lowest: number | null };
+    if (lowest === null || lowest >= 0) return;
+    const next = (this.nextAlertIdStatement.get() as { id: number }).id;
+    if (lowest <= next) this.lowerAlertIdFloorStatement.run(String(lowest));
+  }
+
+  /**
+   * Alerts and decisions of the primary instance use their upstream ID as internal ID. When
+   * another instance becomes the primary one, it must not take over the IDs of the previous one.
+   */
+  private reserveIdsOfPreviousPrimary(): void {
+    const reserve = (key: string, highestIdSql: string) => this.db.prepare(`
+      INSERT INTO meta(key, value)
+      SELECT ?, CAST(highest AS TEXT) FROM (${highestIdSql}) WHERE highest > 0
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE CAST(excluded.value AS INTEGER) > CAST(value AS INTEGER)
+    `).run(key);
+    // Expired decisions can outlive their alert and still name its ID.
+    reserve(ALERT_ID_CEILING_META_KEY, `
+      SELECT MAX(COALESCE((SELECT MAX(id) FROM alerts), 0), COALESCE((SELECT MAX(alert_id) FROM decisions), 0)) AS highest
+    `);
+    // The IDs of other instances' decisions start with the instance.
+    reserve(DECISION_ID_CEILING_META_KEY, "SELECT MAX(CAST(id AS INTEGER)) AS highest FROM decisions WHERE id NOT GLOB '*[^0-9]*'");
   }
 
   private resolveDecisionInternalId(instanceId: string, upstreamId: string | number): string {
@@ -1679,10 +1750,10 @@ export class CrowdsecDatabase {
     const existing = this.decisionIdByUpstreamStatement
       .get(instanceId, rawId) as { id: string } | undefined;
     if (existing) return String(existing.id);
-    const primaryId = this.getPrimaryInstanceId();
-    if (instanceId !== primaryId) return `${instanceId}\u001f${rawId}`;
-    const owner = this.decisionInstanceByIdStatement.get(rawId) as { instance_id: string } | undefined;
-    return !owner ? rawId : `${instanceId}\u001f${rawId}`;
+    const primary = this.getPrimaryInstance();
+    if (instanceId !== primary.id) return `${instanceId}\u001f${rawId}`;
+    const taken = Number(rawId) <= primary.reservedDecisionId || this.decisionIdTakenStatement.get(rawId);
+    return !taken ? rawId : `${instanceId}\u001f${rawId}`;
   }
 
   updateDecision(params: DecisionUpdateParams): void {
@@ -1737,8 +1808,7 @@ export class CrowdsecDatabase {
     this.deleteDecisionSearchIndexesByAlertIds(staleIds);
     this.markDecisionDuplicateKeysByAlertIds(staleIds);
     const decisions = runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE alert_id IN', staleIds);
-    const alerts = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', staleIds);
-    if (alerts > 0) this.lastResolvedAlertKey = null;
+    const alerts = this.deleteAlertRows(staleIds);
     this.deleteAlertSearchIndexes(staleIds);
     return { alerts, decisions };
   }
@@ -1800,8 +1870,7 @@ export class CrowdsecDatabase {
     this.deleteDecisionSearchIndexesByAlertIds(normalizedIds);
     this.markDecisionDuplicateKeysByAlertIds(normalizedIds);
     const decisions = runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE alert_id IN', normalizedIds);
-    const alerts = runChunkedIdMutation(this.db, 'DELETE FROM alerts WHERE id IN', normalizedIds);
-    if (alerts > 0) this.lastResolvedAlertKey = null;
+    const alerts = this.deleteAlertRows(normalizedIds);
     this.deleteAlertSearchIndexes(normalizedIds);
     return { alerts, decisions };
   }
@@ -2074,8 +2143,7 @@ export class CrowdsecDatabase {
   }
 
   deleteAlert(id: string | number): void {
-    this.deleteAlertStatement.run({ $id: id });
-    this.lastResolvedAlertKey = null;
+    this.deleteAlertRows([String(id)]);
     this.deleteAlertSearchIndex(id);
   }
 
@@ -2503,10 +2571,12 @@ export class CrowdsecDatabase {
 
   setMeta(key: string, value: string): void {
     const statement = isStateSettingKey(key) ? this.setSettingStatement : this.setMetaStatement;
-    statement.run(key, value);
     if (key === 'multi_instance_primary_id') {
-      this.cachedPrimaryInstanceId = value || 'default';
+      const previous = this.getMeta(key)?.value;
+      if (previous && previous !== value) this.reserveIdsOfPreviousPrimary();
     }
+    statement.run(key, value);
+    if (key === 'multi_instance_primary_id') this.cachedPrimaryInstance = undefined;
   }
 
   isAuthMigrationDefaultDisabled(): boolean {
