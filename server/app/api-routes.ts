@@ -1756,7 +1756,9 @@ app.get(`${config.basePath}/api/dashboard/stats`, ensureAuth, ensurePublishedRev
     await prepareReadCache('dashboard stats request');
     const filters = instanceAccess.scopeFilters(context, getDashboardStatsFilters(context, config.timeZone));
     if (!filters) return context.json(UNKNOWN_INSTANCE, 404);
-    noteDashboardStatsRequest(filters);
+    // Tabs identify themselves, so that changing the filters in one never cancels another's statistics.
+    const clientId = (context.req.header('x-dashboard-client') || '').slice(0, 64);
+    noteDashboardStatsRequest(filters, `${dashboardAuth.getSession(context)?.userId ?? ''}:${clientId}`);
     state.lastDashboardStatsFilters = { ...filters };
     state.lastDashboardStatsRequestedAt = Date.now();
     const initialScopePending = filters.instanceId !== 'all'

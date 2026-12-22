@@ -225,6 +225,94 @@ describe('createApp dashboard API', () => {
     }
   });
 
+  describe('with several dashboards open', () => {
+    // Every statistics build takes this long unless it is cancelled, longer than the browser's retry delay below.
+    const BUILD_MS = 300;
+    const RETRY_MS = 100;
+
+    function createSlowDashboard() {
+      const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+      seedAlert(database, sampleAlert());
+      const analyticsQueryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+      const realAll = analyticsQueryWorker.all.bind(analyticsQueryWorker);
+      const builds = { started: 0, cancelled: 0, active: 0, maximumActive: 0 };
+      vi.spyOn(analyticsQueryWorker, 'all').mockImplementation(async (sql, params, options) => {
+        if (options?.label !== 'dashboard alert totals') return realAll(sql, params, options);
+        builds.started += 1;
+        builds.active += 1;
+        builds.maximumActive = Math.max(builds.maximumActive, builds.active);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, BUILD_MS);
+            options.signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              builds.cancelled += 1;
+              reject(Object.assign(new Error('Database query aborted'), { name: 'AbortError' }));
+            }, { once: true });
+          });
+          return await realAll(sql, params, options);
+        } finally {
+          builds.active -= 1;
+        }
+      });
+      const { controller } = createController({
+        database,
+        queryWorker: new DatabaseQueryWorker({ dbPath: database.cachePath }),
+        analyticsQueryWorker,
+        initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+      });
+      const load = async (client: string, query: string) => {
+        const response = await controller.fetch(new Request(`http://localhost/crowdsec/api/dashboard/stats?${query}`, {
+          headers: { 'X-Dashboard-Client': client },
+        }));
+        return await response.json() as DashboardStatsResponse;
+      };
+      /** Retries like the browser does while statistics are pending. */
+      const loadUntilReady = async (client: string, query: string) => {
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          const stats = await load(client, query);
+          if (!stats.pending) return stats;
+          await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+        }
+        throw new Error(`Dashboard ${client} never loaded`);
+      };
+      const close = () => {
+        controller.stopBackgroundTasks();
+        database.close();
+        destroyTempDir();
+      };
+      return { builds, load, loadUntilReady, close };
+    }
+
+    test('loads dashboards with different filters without cancelling each other', async () => {
+      const { builds, loadUntilReady, close } = createSlowDashboard();
+      try {
+        const [german, french] = await Promise.all([
+          loadUntilReady('tab-a', 'country=DE'),
+          new Promise((resolve) => setTimeout(resolve, 50)).then(() => loadUntilReady('tab-b', 'country=FR')),
+        ]);
+        expect(german.filteredTotals.alerts).toBe(1);
+        expect(french.filteredTotals.alerts).toBe(0);
+        expect(builds).toMatchObject({ started: 2, cancelled: 0, maximumActive: 1 });
+      } finally {
+        close();
+      }
+    });
+
+    test('still cancels the previous build of a dashboard that changes its filters', async () => {
+      const { builds, load, loadUntilReady, close } = createSlowDashboard();
+      try {
+        const obsolete = load('tab-a', 'country=DE');
+        await vi.waitFor(() => expect(builds.active).toBe(1));
+        expect((await loadUntilReady('tab-a', 'country=FR')).filteredTotals.alerts).toBe(0);
+        expect((await obsolete).pending).toBe(true);
+        expect(builds).toMatchObject({ started: 2, cancelled: 1, maximumActive: 1 });
+      } finally {
+        close();
+      }
+    });
+  });
+
   test('handles an analytics timeout immediately while dashboard enrichment is still pending', async () => {
     const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
     seedAlert(database, sampleAlert());
