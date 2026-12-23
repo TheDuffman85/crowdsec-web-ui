@@ -94,7 +94,7 @@ describe('IP Inspector', () => {
         <InspectorLink key={value} value={value} instance="alpha" />
       ))}
     </div></MemoryRouter>);
-    const link = screen.getByRole('link');
+    const link = screen.getByRole('link', { name: 'Inspect 2001:db8::1' });
     expect(link).toHaveAttribute('href', '/ip-inspector?ip=2001%3Adb8%3A%3A1&instance=alpha');
     await user.click(link);
     expect(open).not.toHaveBeenCalled();
