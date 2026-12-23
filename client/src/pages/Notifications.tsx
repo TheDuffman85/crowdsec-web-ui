@@ -28,6 +28,7 @@ import {
   coerceGotifyConfig,
   coerceMqttConfig,
   coerceNtfyConfig,
+  coerceTelegramConfig,
   coerceWebhookConfig,
   defaultChannelConfig,
   hasStoredSecret,
@@ -38,6 +39,7 @@ import {
   type GotifyConfig,
   type MqttConfig,
   type NtfyConfig,
+  type TelegramConfig,
   type WebhookAuthConfig,
   type WebhookBodyConfig,
   type WebhookConfig,
@@ -52,6 +54,7 @@ import { Badge } from '../components/ui/Badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
 import { Modal } from '../components/ui/Modal';
 import { Switch } from '../components/ui/Switch';
+import { TelegramChatConnect } from '../components/TelegramChatConnect';
 import { useI18n } from '../lib/i18n';
 import type {
   AlertMetaValue,
@@ -212,6 +215,7 @@ function generateChannelName(form: ChannelFormState, t: (key: string) => string)
   if (form.type === 'gotify') detail = hostAndPath(setting('gotifyUrl'));
   if (form.type === 'email') detail = setting('emailTo').split(/[;,]/)[0].trim();
   if (form.type === 'mqtt') detail = setting('topic') || hostAndPath(setting('brokerUrl'));
+  if (form.type === 'telegram') detail = setting('telegramChatId');
   if (form.type === 'webhook') detail = hostAndPath(setting('url'));
   return formatGeneratedName(fallback, [detail]);
 }
@@ -1700,6 +1704,7 @@ function ChannelModal({
               <option value="gotify">Gotify</option>
               <option value="email">Email</option>
               <option value="mqtt">MQTT</option>
+              <option value="telegram">Telegram</option>
               <option value="webhook">Webhook</option>
             </select>
           </div>
@@ -2012,12 +2017,36 @@ function ChannelConfigFields({
     const mqtt = coerceMqttConfig(form.config);
     return <MqttChannelFields config={mqtt} onSetForm={onSetForm} />;
   }
+  if (form.type === 'telegram') {
+    return <TelegramChannelFields config={coerceTelegramConfig(form.config)} onSetForm={onSetForm} />;
+  }
   if (form.type === 'webhook') {
     const webhook = coerceWebhookConfig(form.config);
     return <WebhookChannelFields config={webhook} onSetForm={onSetForm} />;
   }
   const ntfy = coerceNtfyConfig(form.config);
   return <NtfyChannelFields config={ntfy} onSetForm={onSetForm} />;
+}
+
+function TelegramChannelFields({ config, onSetForm }: { config: TelegramConfig; onSetForm: Dispatch<SetStateAction<ChannelFormState>> }) {
+  const { t } = useI18n();
+  const set = (changes: Partial<TelegramConfig>) =>
+    updateChannelConfig<TelegramConfig>(onSetForm, (current) => ({ ...coerceTelegramConfig(current), ...changes }));
+
+  return (
+    <div className="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+      <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.telegram.help')}</p>
+      <TelegramChatConnect onConnected={(chat) => set({ telegramChatId: chat.id, telegramTopicId: chat.topicId ?? '' })} />
+      <div className="grid gap-4 md:grid-cols-2">
+        <LabeledInput label={t('pages.notifications.telegram.chatId')} value={config.telegramChatId} onChange={(telegramChatId) => set({ telegramChatId })} placeholder="-1001234567890" />
+        <LabeledInput label={t('pages.notifications.telegram.topicId')} value={config.telegramTopicId} onChange={(telegramTopicId) => set({ telegramTopicId })} />
+      </div>
+      <label className="flex items-center gap-3 text-sm">
+        <Switch id="telegram-silent" checked={config.telegramSilent} onCheckedChange={(telegramSilent) => set({ telegramSilent })} />
+        <span className="font-medium">{t('pages.notifications.telegram.silent')}</span>
+      </label>
+    </div>
+  );
 }
 
 function EmailChannelFields({ config, onSetForm }: { config: EmailConfig; onSetForm: Dispatch<SetStateAction<ChannelFormState>> }) {

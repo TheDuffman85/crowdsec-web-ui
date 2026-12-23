@@ -130,6 +130,7 @@ These routes are mounted below `/api/auth`. Auth setup/login routes are availabl
 | POST | `/api/auth/users/:id/password` | Admin-only. Set a local user's password with `password` and optional `requirePasswordChange` (default `true`). Ends the user's sessions. |
 | POST | `/api/auth/users/:id/reset-mfa` | Admin-only. Remove a local user's TOTP enrollment and passkeys and end their sessions. |
 | POST | `/api/auth/users/:id/unlink-oidc` | Admin-only. Remove the user's linked SSO identity and end their sessions. Returns `400` for your own account and when this would remove the last administrator access. |
+| POST | `/api/auth/users/:id/telegram-disconnect` | Admin-only. Disconnect the user's Telegram account. |
 | DELETE | `/api/auth/users/:id` | Admin-only. Delete a local or OIDC user with their passkeys and saved search filters. |
 | POST | `/api/auth/totp/setup` | Start TOTP enrollment for the current password-authenticated user. Returns a base32 secret and `otpauth://` URI for QR setup. |
 | POST | `/api/auth/totp/enable` | Complete TOTP enrollment with `{ "code": "123456" }`. |
@@ -495,7 +496,9 @@ Channel create/update body:
 }
 ```
 
-Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `webhook`.
+Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `webhook`.
+
+A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 
 Rule create/update body:
 
@@ -516,6 +519,24 @@ Rule create/update body:
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 
 Supported severities: `info`, `warning`, `critical`.
+
+## Telegram
+
+Bot settings are admin-only. Users manage their own connection.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/telegram/settings` | `settings` (`actions`, `localExpiryDays`, `ssoExpiryDays`, `webUiUrl`), `managed` (fields the application config locks), `tokenConfigured`, `botUsername`, `authEnabled`, and `problem`: `token`, `conflict`, `webhook`, `network`, or `null`. Never returns the token. |
+| PUT | `/api/telegram/settings` | Change any of `botToken` (an empty string removes the bot), `webUiUrl`, `actions`, `localExpiryDays` (`null` for no limit), and `ssoExpiryDays`. A new token is checked with Telegram first. Returns `409` with `code: "MANAGED_BY_CONFIG"` for a locked field. Blocked in read-only mode. |
+| POST | `/api/telegram/chats/connect` | Start finding a chat for a destination. Returns `id`, `expiresAt`, `privateUrl`, `groupUrl`, and the `command` to send in a chat or topic. |
+| GET | `/api/telegram/chats/connect/:id` | `status`: `waiting`, `connected` (with `chat.id`, `chat.title`, and `chat.topicId`), or `expired`. |
+| DELETE | `/api/telegram/chats/connect/:id` | Stop waiting for the chat. |
+| GET | `/api/telegram/link` | The current user's connection with the sign-in type it was made with (`link.signIn`: `local` or `sso`) and whether that sign-in still exists (`link.valid`), the current sign-in type (`signIn`), whether connecting is `available`, the administrator's `limitDays`, and how to confirm changes (`reauth`: `none`, `password`, or `sso`). |
+| POST | `/api/telegram/link/start` | Start connecting. Returns `id`, `url`, and `expiresAt`. Needs `password` (and `totpCode` if enabled), or a recent SSO sign-in. |
+| GET | `/api/telegram/link/attempts/:id` | `status`: `waiting`, `confirm` (with the Telegram `account`), or `expired`. |
+| POST | `/api/telegram/link/attempts/:id/confirm` | Connect the shown account. Body: `{ "accountId": "123456789" }`. Returns `409` when the attempt expired or another user has this account. |
+| PATCH | `/api/telegram/link` | Change `allowChanges` or `maxDays` (`null` for the administrator's limit), or extend access with `renew: true`. Anything that gives more access needs the same confirmation as connecting. Returns `409` with `code: "SSO_REQUIRED"` or `"LOCAL_REQUIRED"` when it needs the sign-in type the connection was made with. |
+| DELETE | `/api/telegram/link` | Disconnect. |
 
 ## Update Check
 

@@ -1862,7 +1862,11 @@ app.post(`${config.basePath}/api/decisions`, ensureAuth, async (context) => {
         return { instance_id: instance.id, instance_name: instance.name, success: true, result };
       } catch (error: any) {
         targetOutcomes.set(instance.id, upstreamAdded ? 'partial' : 'failure');
-        return { instance_id: instance.id, instance_name: instance.name, success: false, error: error?.message || String(error) };
+        return {
+          instance_id: instance.id, instance_name: instance.name, success: false, error: error?.message || String(error),
+          // CrowdSec has the decision; only the local list could not be refreshed.
+          ...(upstreamAdded ? { added: true } : {}),
+        };
       }
     }));
     const succeeded = results.filter((result) => result.success).length;

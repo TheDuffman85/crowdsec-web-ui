@@ -66,6 +66,7 @@ const STATE_SETTING_KEYS = new Set([
   'manual_decision_default_duration',
   'refresh_interval_ms',
   'manual_refresh_enabled',
+  'telegram_settings',
 ]);
 const STATE_SETTING_PREFIXES = ['auth_', 'branding_'];
 const DECISION_DUPLICATE_RANK_VERSION = '2';
@@ -447,6 +448,27 @@ export interface AuthUserRow {
   instance_scope_json: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Why a Telegram link ended. The row stays until the user links again, so the bot can explain it. */
+export type TelegramLinkEndReason = 'disconnected' | 'credentials' | 'account';
+
+export interface TelegramLinkRow {
+  user_id: number;
+  telegram_user_id: string;
+  telegram_name: string;
+  telegram_username: string | null;
+  // The sign-in type used when linking. SSO links use the role from the identity provider.
+  auth_kind: 'local' | 'sso';
+  allow_changes: number;
+  // The user's own limit in days; NULL uses the administrator's.
+  max_days: number | null;
+  linked_at: string;
+  last_sign_in_at: string;
+  // The days-left threshold of the last expiry reminder; NULL after each sign-in.
+  reminded_days: number | null;
+  ended_at: string | null;
+  ended_reason: TelegramLinkEndReason | null;
 }
 
 export type OidcLinkMethod = 'verified' | 'username';
@@ -2633,6 +2655,7 @@ export class CrowdsecDatabase {
   }
 
   updateAuthUserPassword(id: number, passwordHash: string): boolean {
+    this.endTelegramLink(id, 'credentials');
     return this.updateAuthUserPasswordStatement.run({
       $id: id,
       $password_hash: passwordHash,
@@ -2670,10 +2693,72 @@ export class CrowdsecDatabase {
   recordAuthUserLogin(id: number, method: AuthUserLoginMethod): void {
     this.db.prepare('UPDATE auth_users SET last_login_at = ?, last_login_method = ? WHERE id = ?')
       .run(new Date().toISOString(), method, id);
+    this.renewTelegramLink(id, method === 'oidc' ? 'sso' : 'local');
+  }
+
+  /** The user's Telegram link, including one that ended. */
+  getTelegramLink(userId: number): TelegramLinkRow | null {
+    return (this.db.prepare('SELECT * FROM telegram_links WHERE user_id = ?').get(userId) as TelegramLinkRow | null) || null;
+  }
+
+  getTelegramLinkByAccount(telegramUserId: string): TelegramLinkRow | null {
+    return (this.db.prepare('SELECT * FROM telegram_links WHERE telegram_user_id = ?').get(telegramUserId) as TelegramLinkRow | null) || null;
+  }
+
+  listActiveTelegramLinks(): TelegramLinkRow[] {
+    return this.db.prepare('SELECT * FROM telegram_links WHERE ended_at IS NULL').all() as TelegramLinkRow[];
+  }
+
+  /** Links a Telegram account, starting as view only. Returns false when another user has it linked. */
+  saveTelegramLink(params: { userId: number; telegramUserId: string; name: string; username: string | null; authKind: 'local' | 'sso' }): boolean {
+    return this.db.transaction(() => {
+      const owner = this.getTelegramLinkByAccount(params.telegramUserId);
+      if (owner && owner.user_id !== params.userId && !owner.ended_at) return false;
+      this.db.prepare('DELETE FROM telegram_links WHERE user_id = ? OR telegram_user_id = ?').run(params.userId, params.telegramUserId);
+      const now = new Date().toISOString();
+      this.db.prepare(`
+        INSERT INTO telegram_links (user_id, telegram_user_id, telegram_name, telegram_username, auth_kind, linked_at, last_sign_in_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(params.userId, params.telegramUserId, params.name, params.username, params.authKind, now, now);
+      return true;
+    })();
+  }
+
+  updateTelegramLink(userId: number, changes: { allowChanges?: boolean; maxDays?: number | null }): void {
+    if (changes.allowChanges !== undefined) {
+      this.db.prepare('UPDATE telegram_links SET allow_changes = ? WHERE user_id = ? AND ended_at IS NULL').run(changes.allowChanges ? 1 : 0, userId);
+    }
+    if (changes.maxDays !== undefined) {
+      this.db.prepare('UPDATE telegram_links SET max_days = ?, reminded_days = NULL WHERE user_id = ? AND ended_at IS NULL').run(changes.maxDays, userId);
+    }
+  }
+
+  /**
+   * Restarts the expiry of a link after a web sign-in. The two sign-ins of an account can have
+   * different roles, so only the one that made the link renews it.
+   */
+  renewTelegramLink(userId: number, kind: 'local' | 'sso'): void {
+    this.db.prepare(`
+      UPDATE telegram_links SET last_sign_in_at = ?, reminded_days = NULL
+      WHERE user_id = ? AND ended_at IS NULL AND auth_kind = ?
+    `).run(new Date().toISOString(), userId, kind);
+  }
+
+  setTelegramLinkReminded(userId: number, days: number): void {
+    this.db.prepare('UPDATE telegram_links SET reminded_days = ? WHERE user_id = ?').run(days, userId);
+  }
+
+  /** Ends a user's Telegram link. With `kind`, only a link made with that sign-in type. */
+  endTelegramLink(userId: number, reason: TelegramLinkEndReason, kind?: 'local' | 'sso'): boolean {
+    return this.db.prepare(`
+      UPDATE telegram_links SET ended_at = ?, ended_reason = ?, allow_changes = 0
+      WHERE user_id = ? AND ended_at IS NULL AND (? IS NULL OR auth_kind = ?)
+    `).run(new Date().toISOString(), reason, userId, kind ?? null, kind ?? null).changes > 0;
   }
 
   /** Disabling an account also ends its sessions. */
   setAuthUserDisabled(id: number, disabled: boolean): boolean {
+    if (disabled) this.endTelegramLink(id, 'account');
     return this.db.prepare(`
       UPDATE auth_users
       SET disabled = ?,
@@ -2685,6 +2770,7 @@ export class CrowdsecDatabase {
 
   /** Sets a password chosen by an administrator and ends the account's sessions. */
   resetAuthUserPassword(id: number, passwordHash: string, changeRequired: boolean): boolean {
+    this.endTelegramLink(id, 'credentials');
     return this.db.prepare(`
       UPDATE auth_users
       SET password_hash = ?, password_change_required = ?, session_version = session_version + 1, updated_at = ?
@@ -2695,6 +2781,7 @@ export class CrowdsecDatabase {
   /** Removes the account's TOTP secret and passkeys and ends its sessions. */
   resetAuthUserSecondFactors(id: number): boolean {
     return this.db.transaction(() => {
+      this.endTelegramLink(id, 'credentials');
       this.db.prepare('DELETE FROM webauthn_credentials WHERE user_id = ?').run(id);
       return this.db.prepare(`
         UPDATE auth_users
@@ -2712,6 +2799,7 @@ export class CrowdsecDatabase {
       this.db.prepare('DELETE FROM saved_search_filters WHERE owner_id = ?').run(id);
       this.db.prepare('DELETE FROM recent_search_filters WHERE owner_id = ?').run(id);
       this.db.prepare('DELETE FROM dismissed_findings WHERE owner_id = ?').run(id);
+      this.db.prepare('DELETE FROM telegram_links WHERE user_id = ?').run(id);
       return this.db.prepare('DELETE FROM auth_users WHERE id = ?').run(id).changes > 0;
     })();
   }
@@ -2729,6 +2817,7 @@ export class CrowdsecDatabase {
   }
 
   updateAuthUserTotp(id: number, secret: string | null, enabled: boolean): boolean {
+    this.endTelegramLink(id, 'credentials');
     return this.updateAuthUserTotpStatement.run({
       $id: id,
       $totp_secret: secret,
@@ -2871,6 +2960,7 @@ export class CrowdsecDatabase {
    * separate account again instead of linking automatically.
    */
   unlinkOidcIdentity(userId: number): boolean {
+    this.endTelegramLink(userId, 'account', 'sso');
     return this.db.prepare(`
       UPDATE auth_users
       SET auth_provider = 'password',
@@ -2936,6 +3026,8 @@ export class CrowdsecDatabase {
    * password on the account keeps its local role, which the provider has no say over.
    */
   denyOidcIdentity(issuer: string, subject: string): boolean {
+    const user = this.getAuthUserByOidcIdentity(issuer, subject);
+    if (user) this.endTelegramLink(user.id, 'account', 'sso');
     return this.denyOidcIdentityStatement.run({
       $oidc_issuer: issuer,
       $oidc_subject: subject,
@@ -3787,6 +3879,21 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
       key TEXT NOT NULL,
       value TEXT NOT NULL,
       PRIMARY KEY (user_id, key)
+    );
+
+    CREATE TABLE IF NOT EXISTS ${schema}.telegram_links (
+      user_id INTEGER PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
+      telegram_user_id TEXT NOT NULL UNIQUE,
+      telegram_name TEXT NOT NULL,
+      telegram_username TEXT,
+      auth_kind TEXT NOT NULL,
+      allow_changes INTEGER NOT NULL DEFAULT 0,
+      max_days INTEGER,
+      linked_at TEXT NOT NULL,
+      last_sign_in_at TEXT NOT NULL,
+      reminded_days INTEGER,
+      ended_at TEXT,
+      ended_reason TEXT
     );
 
     CREATE TABLE IF NOT EXISTS ${schema}.oidc_revoked_sessions (

@@ -46,7 +46,7 @@ Use `CONFIG_FILE` only to select another existing file. [`config.example.yaml`](
 
 ### Settings managed by configuration
 
-You can manage refresh settings, [statistics](#long-term-statistics), sidebar visibility, password login, and OIDC in Settings or in the application configuration. A value set in `config.yaml` or through its `CONFIG_*` variable takes precedence and is locked in Settings. Hover over the lock icon to see which variable or config path sets the value. Leave it unset to manage it in Settings. Manual decision scenarios from the config are always offered and can't be removed in Settings, but more can be added there.
+You can manage refresh settings, [statistics](#long-term-statistics), sidebar visibility, password login, OIDC, and the [Telegram bot](#telegram-bot) in Settings or in the application configuration. A value set in `config.yaml` or through its `CONFIG_*` variable takes precedence and is locked in Settings. Hover over the lock icon to see which variable or config path sets the value. Leave it unset to manage it in Settings. Manual decision scenarios from the config are always offered and can't be removed in Settings, but more can be added there.
 
 To manage a locked value in Settings again, remove it from both the environment and `config.yaml`, then restart; the last value saved in Settings applies again. `CONFIG_*` values are written into `config.yaml` when the file is first created, and on every start with `CONFIG_PERSIST_OVERRIDES: "true"`, so removing the variable alone may not unlock the setting.
 
@@ -110,9 +110,25 @@ Date patterns require one day, month, and year token in any order: `d`/`dd` (day
 | `notifications.allowPrivateAddresses` | `true` | Allows private, loopback, and link-local notification destinations. | `CONFIG_NOTIFICATIONS_ALLOW_PRIVATE_ADDRESSES` |
 | `notifications.debugPayloads` | `false` | Logs truncated rendered payloads after failed notification delivery. | `CONFIG_NOTIFICATIONS_DEBUG_PAYLOADS` |
 
+### Telegram settings
+
+All of these except `telegram.serverUrl` can also be set under **Settings → Integrations**. See [Telegram bot](#telegram-bot).
+
+| YAML field | Default | Purpose | Environment override |
+| --- | --- | --- | --- |
+| `telegram.botToken` | Unset | Token of your bot from [@BotFather](https://t.me/BotFather). | `CONFIG_TELEGRAM_BOT_TOKEN` or `CONFIG_TELEGRAM_BOT_TOKEN_FILE` |
+| `telegram.serverUrl` | `https://api.telegram.org` | Bot API server. Change it only for a [self-hosted Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) you trust: it receives the token and can act as every connected user. | `CONFIG_TELEGRAM_SERVER_URL` |
+| `telegram.webUiUrl` | Unset | Address of this web UI. Adds a button to bot messages that opens it. | `CONFIG_TELEGRAM_WEB_UI_URL` |
+| `telegram.actions.view` | `false` | Lets connected users list and search decisions and alerts. The other actions need it. | `CONFIG_TELEGRAM_ACTIONS_VIEW` |
+| `telegram.actions.deleteDecisions` | `false` | Lets administrators and operators delete decisions. | `CONFIG_TELEGRAM_ACTIONS_DELETE_DECISIONS` |
+| `telegram.actions.addDecisions` | `false` | Lets administrators add bans. | `CONFIG_TELEGRAM_ACTIONS_ADD_DECISIONS` |
+| `telegram.actions.deleteAlerts` | `false` | Lets administrators delete alerts, including their decisions. | `CONFIG_TELEGRAM_ACTIONS_DELETE_ALERTS` |
+| `telegram.linkExpiry.localDays` | `90` | Days after the last web UI sign-in until the Telegram access of a local account pauses, up to `3650`, or `never`. | `CONFIG_TELEGRAM_LINK_EXPIRY_LOCAL_DAYS` |
+| `telegram.linkExpiry.ssoDays` | `90` | The same for SSO accounts, up to `365`. | `CONFIG_TELEGRAM_LINK_EXPIRY_SSO_DAYS` |
+
 ### Audit log
 
-User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.delete`) are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
+User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to the Telegram bot settings (`telegram.settings-update`, without the token) are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
 
 ```
 [audit] {"time":"2026-08-17T01:30:00.000Z","user":"tommy","role":"admin","action":"decision.add","ip":"192.0.2.10","type":"ban","scenario":"manual/web-ui","duration":"4h","reason":"manual","instances":["CrowdSec"],"outcome":"success"}
@@ -123,6 +139,8 @@ User actions that change CrowdSec state (adding decisions, deleting decisions an
 ```
 [audit] {"time":"2026-08-17T01:29:12.000Z","user":"tommy","role":"admin","action":"user.login","outcome":"success","method":"oidc","target_user_id":3}
 ```
+
+Actions made through the [Telegram bot](#telegram-bot) name the connected web UI user and have `"source":"telegram"`.
 
 Outcomes are `success`, `partial`, `failure`, or `queued`. Alert deletions handled by the persistent deletion queue are recorded as `queued`, because CrowdSec may complete them after the HTTP request returns. Multi-target actions include `target_results` or `instance_results` so successful, failed, and queued targets remain distinguishable. The Alerts page sends large deletions in batches of 2,000 alerts, and each batch has its own audit entry.
 
@@ -425,9 +443,9 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 Use **Settings → Profile** to choose your language, theme, and which of the Statistics, Metrics, and Allowlists links appear in the sidebar. Display preferences follow your account across browsers. With dashboard authentication disabled, the browser stores the theme locally. **Profile** remains editable in read-only mode.
 
-Local accounts can also manage their password, TOTP, passkeys, and, when OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in).
+Local accounts can also manage their password, TOTP, passkeys, and, when OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). When an administrator has turned on [Telegram bot](#telegram-bot) actions, every user can connect their Telegram account here.
 
-Operators and read-only users see only **Profile**. Administrators also see **General**, **Authentication**, **Users**, **Branding**, and **Export**. In deployment-wide read-only mode, administrators can still view **Users** but cannot edit accounts.
+Operators and read-only users see only **Profile**. Administrators also see **General**, **Authentication**, **Users**, **Integrations**, **Branding**, and **Export**. In deployment-wide read-only mode, administrators can still view **Users** but cannot edit accounts.
 
 ### Users
 
@@ -443,6 +461,7 @@ Administrators manage accounts under **Settings → Users**:
 - Reset a local user's TOTP and passkeys, for example after a lost phone. The user's sessions end and both can be set up again.
 - Delete users. OIDC users are listed after their first sign-in; their role comes from the identity provider, so they can only be deleted. A deleted OIDC user is added again on the next sign-in if the identity provider still allows it. An OIDC user the group settings deny is shown as read-only and no longer counts as an administrator until an allowed sign-in restores the role.
 - Remove the SSO link of an account shown as **Local + SSO**. These accounts are managed like local accounts, and the local sign-in stays.
+- Disconnect a user's [Telegram account](#telegram-bot), shown by a **Telegram** badge.
 
 Each user shows the time and method (password, passkey, or SSO) of the last completed sign-in. Sign-ins from before this was recorded are not known, so these accounts show no sign-in until the next one.
 
@@ -752,10 +771,11 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 
 | Destination | Settings |
 | --- | --- |
-| Apprise | Apprise API URL, then either a configuration key with optional tags (`POST /notify/{key}`, URLs stay on the Apprise server) or notification URLs sent with each request (`POST /notify`, stored encrypted). Optional basic auth for a reverse proxy, title prefix, and notification type (`auto`, `info`, `success`, `warning`, `failure`). Auto type maps `info` to `info`, `warning` to `warning`, and `critical` to `failure`. Use it to reach any [Apprise-supported service](https://github.com/caronc/apprise/wiki) such as Matrix, Discord, Slack, Telegram, or Pushover. |
+| Apprise | Apprise API URL, then either a configuration key with optional tags (`POST /notify/{key}`, URLs stay on the Apprise server) or notification URLs sent with each request (`POST /notify`, stored encrypted). Optional basic auth for a reverse proxy, title prefix, and notification type (`auto`, `info`, `success`, `warning`, `failure`). Auto type maps `info` to `info`, `warning` to `warning`, and `critical` to `failure`. Use it to reach any [Apprise-supported service](https://github.com/caronc/apprise/wiki) such as Matrix, Discord, Slack, or Pushover. |
 | Email | SMTP host/port/security (`Plain SMTP`, `STARTTLS`, `SMTPS / Implicit TLS`), optional user/password, from address, comma-separated recipients, importance (`auto`, `normal`, `important`), and optional insecure TLS for trusted self-signed SMTP endpoints. Auto importance maps `info` to `normal` and `warning`/`critical` to `important`. The `EHLO` name comes from [`server.hostname`](#server-storage-ui-and-updates). |
 | Gotify | Gotify URL, app token, and priority (`auto` or explicit integer). Auto priority maps `info` to `5`, `warning` to `7`, and `critical` to `10`. |
 | ntfy | Server URL, topic, optional access token, and priority (`auto`, `min`, `low`, `default`, `high`, `urgent`). Auto priority maps `info` to `default`, `warning` to `high`, and `critical` to `urgent`. |
+| Telegram | Chat ID or public `@name`, optional topic ID, and silent delivery. Messages are sent by the bot set up under **Settings → Integrations**, so there is no token per destination. **Connect chat** fills in the IDs of a private chat, group, or topic. For a channel, make the bot an administrator and enter the channel's ID or `@name`. |
 | MQTT | Generic publish-only output with broker URL, optional username/password/client ID, QoS `0` or `1`, keepalive, connect timeout, topic, and retain flag. It does not include Home Assistant discovery, entity sync, or command handling. |
 | Webhook | Custom HTTP delivery with method (`POST`, `PUT`, `PATCH`), URL, optional query parameters/headers, auth (none, bearer token, or basic auth), body mode (`JSON`, `Text`, `Form`), timeout, retries, retry delay, and optional insecure TLS for trusted self-signed HTTPS endpoints. |
 
@@ -767,4 +787,58 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 - Destination secrets are masked and encrypted by `notifications.secretKey`, or an auto-generated key stored in `state.db`.
 - `notifications.allowPrivateAddresses: false` blocks private, loopback, and link-local destinations; default: `true`. Hostnames are checked when the connection is made, so a DNS change cannot point a destination at a blocked address. IPv4 addresses embedded in IPv6 forms (for example `::ffff:7f00:1`) are blocked like their IPv4 equivalents.
 - Apprise, Gotify, and ntfy follow only same-origin `307`/`308` redirects, and each redirect target is checked again.
-- Telegram is not supported natively; use Apprise to reach it. Home Assistant discovery/state and inbound MQTT commands are not supported.
+- Telegram messages are plain text with a bold title, cut at 4,096 characters. If Telegram asks to slow down for up to 60 seconds, the message is sent again after that time, at most twice.
+- Home Assistant discovery/state and inbound MQTT commands are not supported.
+
+## Telegram bot
+
+One bot serves [notifications](#destinations) and, if you turn it on, all users of the web UI. The web UI fetches messages from Telegram itself, so it needs outbound HTTPS access to `api.telegram.org` but no public address, webhook, or open port.
+
+### Set up
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token.
+2. Paste it under **Settings → Integrations** and save. The token is checked with Telegram and stored encrypted.
+3. For notifications, add a **Telegram** destination under **Notifications** and choose **Connect chat**.
+4. To use the bot for more than notifications, turn on **Bot actions**.
+
+Every installation needs its own bot. If two use the same one, Telegram delivers messages to only one of them, and Settings shows a warning.
+
+### Bot actions
+
+All actions are off by default, and the bot then only sends notifications. Turning an action off takes effect at once and keeps users connected.
+
+| Action | Who can use it |
+| --- | --- |
+| View decisions and alerts | Every connected user. The other actions need it. |
+| Delete decisions | Administrators and operators |
+| Add decisions | Administrators |
+| Delete alerts | Administrators |
+
+The bot never allows more than the web UI does. Every command runs as the connected user and follows their current role, [instance access](#instance-access), read-only mode, and the allowlist check. Bulk deletions, bans that override an allowlist, and settings are only available in the web UI. Bot actions need dashboard authentication; without it, only notifications work.
+
+| Command | What it does |
+| --- | --- |
+| `/decisions [search]`, `/alerts [search]` | Lists five entries per page, with buttons for details and deleting. Uses the same search syntax as the web UI. |
+| `/ban <ip> [duration] [reason]` | Adds a ban, for example `/ban 192.0.2.10 24h port scan`. |
+| `/unban <ip>` | Finds the active decisions of an IP to delete. |
+| `/disconnect` | Disconnects the Telegram account. |
+
+Every change must be confirmed within 60 seconds. The bot answers commands only in private chats, and it does not run commands that were sent while the web UI was offline.
+
+### Connect a user
+
+1. Under **Settings → Profile**, choose **Connect Telegram** and confirm with your password. SSO users need to have signed in within the last 10 minutes.
+2. Open the bot with the link or QR code and press **Start**. The link works once, for 5 minutes.
+3. Check the Telegram account shown in the web UI and confirm.
+
+Each user can connect one Telegram account, and each Telegram account belongs to one user. New connections can only view. Turn on **Allow changes from Telegram** in your profile to use the other actions.
+
+Access lasts 90 days and starts over with every sign-in to the web UI. If your account has both a local and an SSO sign-in, the connection uses the role of the one you connected with, and only that sign-in extends the connection or gives it more access. The bot sends a reminder 7 days and 1 day before it pauses. Administrators can change the limit for local and SSO accounts, and users can choose a shorter one. SSO connections stop working when the identity provider in the settings is changed or removed. Access ends at once when the account is disabled or deleted, its password or authenticator app is changed, its MFA is reset, or the user or an administrator disconnects it.
+
+### Security
+
+- Anyone who can use an unlocked Telegram app of a connected user can use the bot as that user. Turn on Telegram's two-step verification and an app passcode.
+- Bot messages, including IP addresses, pass through Telegram's servers and are not end-to-end encrypted.
+- Everyone in a group sees the notifications sent there, whatever their role in the web UI.
+- When someone is removed only at the identity provider, their Telegram access lasts until it expires. To end it at once, disconnect them under **Settings → Users**.
+- Anyone who has the bot token can read messages sent to the bot and write to your users as the bot, but cannot run commands as them. Replace a leaked token with @BotFather's `/revoke`.

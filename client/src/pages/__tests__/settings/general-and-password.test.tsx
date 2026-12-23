@@ -136,6 +136,8 @@ describe('Settings general and password', () => {
     expect(screen.queryByLabelText('Language')).not.toBeInTheDocument();
 
     await user.keyboard('{ArrowRight}');
+    expect(screen.getByRole('tab', { name: 'pages.settings.integrations' })).toHaveFocus();
+    await user.keyboard('{ArrowRight}');
     expect(screen.getByRole('tab', { name: 'pages.settings.branding' })).toHaveFocus();
   });
 

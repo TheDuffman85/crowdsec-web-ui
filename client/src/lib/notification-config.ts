@@ -1,4 +1,5 @@
 import type { AlertMetaValue, NotificationChannelType } from '../types';
+import { TELEGRAM_CHAT_ID_PATTERN } from '../../../shared/telegram';
 
 export const STORED_SECRET_SENTINEL = '(stored)';
 
@@ -32,6 +33,12 @@ export interface AppriseConfig {
   appriseUsername: string;
   apprisePassword: string;
   titlePrefix: string;
+}
+
+export interface TelegramConfig {
+  telegramChatId: string;
+  telegramTopicId: string;
+  telegramSilent: boolean;
 }
 
 export interface GotifyConfig {
@@ -221,8 +228,18 @@ export function defaultChannelConfig(type: NotificationChannelType): Record<stri
   if (type === 'email') return defaultEmailConfig() as unknown as Record<string, AlertMetaValue>;
   if (type === 'gotify') return defaultGotifyConfig() as unknown as Record<string, AlertMetaValue>;
   if (type === 'mqtt') return defaultMqttConfig() as unknown as Record<string, AlertMetaValue>;
+  if (type === 'telegram') return { telegramChatId: '', telegramTopicId: '', telegramSilent: false };
   if (type === 'webhook') return defaultWebhookConfig() as unknown as Record<string, AlertMetaValue>;
   return defaultNtfyConfig() as unknown as Record<string, AlertMetaValue>;
+}
+
+export function coerceTelegramConfig(config: unknown): TelegramConfig {
+  const raw = asRecord(config);
+  return {
+    telegramChatId: stringValue(raw.telegramChatId),
+    telegramTopicId: stringValue(raw.telegramTopicId),
+    telegramSilent: booleanValue(raw.telegramSilent),
+  };
 }
 
 export function coerceEmailConfig(config: unknown): EmailConfig {
@@ -395,6 +412,16 @@ export function validateNotificationChannelConfig(type: NotificationChannelType,
         return 'Apprise configuration key must only contain letters, numbers, hyphens, and underscores';
       }
     }
+    return null;
+  }
+
+  if (type === 'telegram') {
+    const telegram = coerceTelegramConfig(config);
+    if (!telegram.telegramChatId.trim()) return 'Telegram chat ID is required';
+    if (!TELEGRAM_CHAT_ID_PATTERN.test(telegram.telegramChatId.trim())) {
+      return 'Telegram chat ID must be a number, such as -1001234567890, or a public name, such as @mychannel';
+    }
+    if (telegram.telegramTopicId.trim() && !/^[1-9]\d{0,9}$/.test(telegram.telegramTopicId.trim())) return 'Telegram topic ID must be a positive number';
     return null;
   }
 

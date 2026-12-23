@@ -33,6 +33,7 @@ import type { MqttPublishConfig } from './notifications/mqtt-client';
 import { lapiAvailabilityIncidentPrefix } from './notifications/incident-keys';
 import {
   getNotificationProvider,
+  type NotificationProviderContext,
   type NotificationProviderPayload,
 } from './notifications/providers';
 import type { NotificationOutboundGuard } from './notifications/outbound-guard';
@@ -67,6 +68,7 @@ export interface NotificationServiceOptions {
   writeDatabase?: DatabaseWrite;
   fetchImpl?: FetchLike;
   mqttPublishImpl?: (config: MqttPublishConfig, payload: string) => Promise<void>;
+  sendTelegram?: NotificationProviderContext['sendTelegram'];
   updateChecker?: UpdateChecker;
   crowdsecUpdateChecker?: CrowdsecUpdateChecker;
   getLapiStatus?: () => LapiStatus;
@@ -1335,6 +1337,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       await provider.send(channel, payload, {
         fetchImpl: options.fetchImpl || outboundGuard.fetch,
         mqttPublishImpl,
+        sendTelegram: options.sendTelegram,
         assertHostAllowed: outboundGuard.assertHostAllowed,
         assertUrlAllowed: outboundGuard.assertUrlAllowed,
         lookup: outboundGuard.lookup,
@@ -1571,7 +1574,7 @@ function extractCveIds(alert: AlertRecord): string[] {
 }
 
 function normalizeChannelType(value: unknown): NotificationChannelType {
-  if (value === 'apprise' || value === 'ntfy' || value === 'gotify' || value === 'email' || value === 'mqtt' || value === 'webhook') return value;
+  if (value === 'apprise' || value === 'ntfy' || value === 'gotify' || value === 'email' || value === 'mqtt' || value === 'telegram' || value === 'webhook') return value;
   throw new Error('Invalid notification channel type');
 }
 

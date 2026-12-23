@@ -167,6 +167,33 @@ describe('Settings users', () => {
     await waitFor(() => expect(within(screen.getByTestId('settings-user-viewer')).getByText('pages.settings.userSourceLocal')).toBeInTheDocument());
   });
 
+  test('disconnects the Telegram account of a user', async () => {
+    const user = userEvent.setup();
+    useAuthMock.mockReturnValue(adminAuth);
+    mockAdminConfig();
+    const fetchMock = stubUsersFetch();
+    const usersFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const telegram = { name: 'Alice', username: 'alice', linkedAt: '2026-01-04T00:00:00.000Z' };
+      if (url.endsWith('/api/auth/users') && !init?.method) return Response.json({ users: [users[0], { ...users[1], telegram }] });
+      if (url.endsWith('/api/auth/users/2/telegram-disconnect')) return Response.json({ status: 'ok', user: users[1] });
+      return usersFetch(input, init);
+    });
+
+    render(<SettingsRouter tab="users"><Settings /></SettingsRouter>);
+
+    const viewer = await screen.findByTestId('settings-user-viewer');
+    expect(within(viewer).getByText('Telegram')).toBeInTheDocument();
+    await user.click(within(viewer).getByRole('button', { name: 'pages.settings.userActionsFor' }));
+    await user.click(within(viewer).getByRole('menuitem', { name: 'pages.settings.telegramLink.disconnect' }));
+    expect(await screen.findByText('pages.settings.telegramLink.disconnectUserDescription')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'pages.settings.telegramLink.disconnect' }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/auth/users/2/telegram-disconnect'), expect.objectContaining({ method: 'POST' })));
+    await waitFor(() => expect(within(screen.getByTestId('settings-user-viewer')).queryByText('Telegram')).not.toBeInTheDocument());
+  });
+
   test('creates users, changes roles and deletes OIDC users', async () => {
     const user = userEvent.setup();
     useAuthMock.mockReturnValue(adminAuth);

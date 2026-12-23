@@ -83,6 +83,8 @@ import { registerSavedFilterRoutes } from './app/saved-filters';
 import { registerDismissedFindingRoutes } from './app/dismissed-findings';
 import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
+import { createTelegramService } from './telegram/service';
+import { registerTelegramRoutes } from './telegram/routes';
 import { registerExportRoutes } from './app/export-routes';
 import { registerFilteredExportRoutes } from './app/filtered-export-routes';
 import { createAllowlistService, registerAllowlistRoutes, type AllowlistService } from './app/allowlists';
@@ -542,6 +544,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     locationResolver: attackLocationResolver,
   });
   const notificationService = createNotificationService({
+    sendTelegram: (notification) => telegramService.sendNotification(notification),
     database,
     queryWorker,
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
@@ -584,6 +587,17 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     enabled: config.auditEnabled,
     logFile: config.auditLogFile,
     getActor: (context) => dashboardAuth.getSession(context),
+  });
+  const telegramService = createTelegramService({
+    config,
+    database,
+    secretStore: notificationSecretStore,
+    fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
+    auth: dashboardAuth,
+    auditLog,
+    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    handleRequest: (request, env) => app.fetch(request, env),
+    isValidIpOrRange: (value) => isValidIpOrRange(value),
   });
 
   const app = new Hono();
@@ -1465,6 +1479,17 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
   });
 
+  registerTelegramRoutes({
+    app,
+    basePath: config.basePath,
+    service: telegramService,
+    database,
+    auth: dashboardAuth,
+    auditLog,
+    ensureCanManageSettings,
+    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+  });
+
   registerExternalLinkRoutes({
     app,
     basePath: config.basePath,
@@ -2042,6 +2067,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       pendingAlertDeletionStopped = true;
       stopRefreshScheduler();
       stopHeartbeatScheduler();
+      telegramService.stop();
       clearPendingAlertDeletionTimeout();
       for (const timer of instanceRefreshTimers.values()) clearTimeout(timer);
       instanceRefreshTimers.clear();
@@ -2065,6 +2091,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   function startBackgroundTasks(): void {
     if (stopped) return;
     statistics.start();
+    telegramService.start();
     if (!lapiClient.hasAuthConfig()) {
       console.warn('Cache initialization skipped - CrowdSec LAPI authentication not configured');
       return;

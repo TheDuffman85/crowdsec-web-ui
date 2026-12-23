@@ -10,6 +10,8 @@ import type { SmtpTlsMode } from '../smtp';
 import { publishMqttNotification, type MqttPublishConfig } from './mqtt-client';
 import { renderTemplate, validateTemplate } from './webhook-template';
 import type { OutboundLookup } from './outbound-guard';
+import { TELEGRAM_CHAT_ID_PATTERN } from '../../shared/telegram';
+import type { TelegramNotification } from '../telegram/notification';
 
 export const STORED_SECRET_SENTINEL = '(stored)';
 
@@ -33,6 +35,8 @@ export interface NotificationProviderPayload {
 export interface NotificationProviderContext {
   fetchImpl: FetchLike;
   mqttPublishImpl?: (config: MqttPublishConfig, payload: string) => Promise<void>;
+  /** Sends through the installation's Telegram bot, whose token never reaches a destination. */
+  sendTelegram?: (notification: TelegramNotification) => Promise<void>;
   assertHostAllowed: (host: string, label: string) => Promise<void>;
   assertUrlAllowed: (value: string, label: string) => Promise<void>;
   // Validating DNS lookup that sockets must connect through, so the checked address is the one used.
@@ -1074,6 +1078,52 @@ const providers: Record<NotificationChannelType, NotificationProvider> = {
       if (rawStringValue(config.ntfyToken)) secrets.push('ntfyToken');
       if (rawStringValue(config.ntfyPassword)) secrets.push('ntfyPassword');
       return secrets;
+    },
+  },
+  telegram: {
+    type: 'telegram',
+    // The bot token belongs to the installation, so a destination holds only the chat.
+    secretFields: [],
+    getDefaultConfig() {
+      return { telegramChatId: '', telegramTopicId: '', telegramSilent: false };
+    },
+    normalizeConfig(config, existingConfig) {
+      const raw = asRecord(config);
+      const existing = existingConfig ? this.normalizeConfig(existingConfig) : this.getDefaultConfig();
+      const id = (value: unknown, fallback: AlertMetaValue) => (typeof value === 'number' ? String(value) : stringValue(value, String(fallback ?? '')));
+      const silent = raw.telegramSilent ?? existing.telegramSilent;
+      return {
+        telegramChatId: id(raw.telegramChatId, existing.telegramChatId),
+        telegramTopicId: id(raw.telegramTopicId, existing.telegramTopicId),
+        telegramSilent: silent === true || silent === 'true',
+      };
+    },
+    maskConfig(config) {
+      return { ...config };
+    },
+    validateConfig(config) {
+      const normalized = this.normalizeConfig(config);
+      const chatId = stringValue(normalized.telegramChatId);
+      if (!chatId) return 'Telegram chat ID is required';
+      if (!TELEGRAM_CHAT_ID_PATTERN.test(chatId)) return 'Telegram chat ID must be a number, such as -1001234567890, or a public name, such as @mychannel';
+      const topicId = stringValue(normalized.telegramTopicId);
+      if (topicId && !/^[1-9]\d{0,9}$/.test(topicId)) return 'Telegram topic ID must be a positive number';
+      return null;
+    },
+    async send(channel, payload, context) {
+      if (!context.sendTelegram) throw createNotificationSendError('Telegram is not available');
+      const config = this.normalizeConfig(channel.config);
+      await context.sendTelegram({
+        chatId: stringValue(config.telegramChatId),
+        topicId: stringValue(config.telegramTopicId),
+        silent: config.telegramSilent === true,
+        title: payload.title,
+        message: payload.message,
+        test: payload.metadata.kind === 'test',
+      });
+    },
+    getConfiguredSecrets() {
+      return [];
     },
   },
   webhook: {

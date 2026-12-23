@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Info, Link2, TriangleAlert, Unlink } from "lucide-react";
+import { Link2, Unlink } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/Card";
 import { Modal } from "./ui/Modal";
 import { Badge } from "./ui/Badge";
+import { Notice } from "./ui/Notice";
 import { apiUrl, withBasePath } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
 import { useI18n } from "../lib/i18n";
@@ -40,7 +41,7 @@ interface OidcLinkStatus {
     } | null;
 }
 
-interface AccountHolderProof {
+export interface AccountHolderProof {
     password: string;
     totpCode?: string;
 }
@@ -70,17 +71,6 @@ const primaryButtonClass = "inline-flex h-10 items-center justify-center gap-2 r
 const secondaryButtonClass = "inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800";
 const dangerButtonClass = "inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60";
 
-const NOTICE_STYLES = {
-    info: {
-        box: "border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-100",
-        icon: Info,
-    },
-    warning: {
-        box: "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100",
-        icon: TriangleAlert,
-    },
-};
-
 function issuerHost(issuer: string): string {
     try {
         return new URL(issuer).host;
@@ -89,21 +79,8 @@ function issuerHost(issuer: string): string {
     }
 }
 
-function Notice({ variant, title, children }: { variant: keyof typeof NOTICE_STYLES; title?: string; children: ReactNode }) {
-    const { box, icon: Icon } = NOTICE_STYLES[variant];
-    return (
-        <div className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${box}`}>
-            <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <div className="min-w-0">
-                {title && <p className="font-medium">{title}</p>}
-                <div className="opacity-90">{children}</div>
-            </div>
-        </div>
-    );
-}
-
 // Asks for the local password and authenticator code before a sign-in method changes.
-function AccountHolderForm({ totpEnabled, danger = false, submitLabel, busy, inputClass, labelClass, onSubmit, onCancel }: {
+export function AccountHolderForm({ totpEnabled, danger = false, submitLabel, busy, inputClass, labelClass, onSubmit, onCancel }: {
     totpEnabled: boolean;
     danger?: boolean;
     submitLabel: string;

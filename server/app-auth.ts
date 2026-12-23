@@ -19,6 +19,7 @@ import {
   type OidcUnmatchedRole,
 } from './config';
 import type { ManagedSettingSource } from '../shared/contracts';
+import type { TelegramAuthKind } from '../shared/telegram';
 import { getAppName } from './branding';
 import {
   CrowdsecDatabase,
@@ -89,6 +90,8 @@ export interface SessionData {
    * instance; administrators are never limited. An empty list leaves the account without access.
    */
   instanceScope?: string[];
+  /** Set for requests the Telegram bot makes for a linked user. */
+  source?: 'telegram';
 }
 
 /** A link started from a local session, on its way through the identity provider. */
@@ -121,6 +124,28 @@ export interface DashboardAuth {
   registerRoutes: (app: Hono) => void;
   getSession: (context: HonoContext) => SessionData | null;
   getPermissions: (context: HonoContext) => DashboardPermissions;
+  /**
+   * The account a Telegram link acts for, with its current role and instances, or null when it can
+   * no longer be used. Read from the database on every call, like a browser session.
+   */
+  getTelegramSession: (userId: number, kind: TelegramAuthKind) => SessionData | null;
+  /**
+   * An environment for an in-process request that acts as that account. The request passes every
+   * route guard; requests from the network cannot carry one, because it is recognised by identity.
+   */
+  createTelegramRequestEnv: (userId: number, kind: TelegramAuthKind) => object;
+  /** How the signed-in user signed in and what confirms their identity again. */
+  getAccountHolder: (context: HonoContext) => AccountHolder | null;
+  /** Asks for that confirmation: a recent sign-in, or the password and authenticator code. */
+  confirmAccountHolder: (context: HonoContext) => Promise<Response | null>;
+}
+
+export interface AccountHolder {
+  user: AuthUserRow;
+  kind: TelegramAuthKind;
+  reauth: 'none' | 'password' | 'sso';
+  /** Whether the password alone does not confirm the account. */
+  totpEnabled: boolean;
 }
 
 /**
@@ -174,6 +199,8 @@ const TOTP_EPOCH_TOLERANCE_SECONDS = 30;
 const TOTP_CODE_PATTERN = /^\d{6}$/;
 const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_RATE_LIMIT_BLOCK_MS = 15 * 60 * 1000;
+/** A sign-in this recent confirms the account holder for sensitive changes. */
+const RECENT_SIGN_IN_SECONDS = 10 * 60;
 const PASSWORD_MAX_FAILURES = 10;
 const TOTP_MAX_FAILURES = 5;
 const MAX_AUTH_FAILURE_BUCKETS = 10_000;
@@ -1234,6 +1261,8 @@ export function createDashboardAuth(options: {
 
   function getSession(context: HonoContext): SessionData | null {
     if (!enabled) return { userId: 0, username: 'disabled-auth', role: 'admin' };
+    const telegramAccount = context.env && typeof context.env === 'object' ? telegramRequests.get(context.env as object) : undefined;
+    if (telegramAccount) return getTelegramSession(telegramAccount.userId, telegramAccount.kind);
     const token = getCookie(context, SESSION_COOKIE);
     if (!token) return null;
     const session = verifySessionToken(token, sessionSecret);
@@ -1268,6 +1297,63 @@ export function createDashboardAuth(options: {
       ...(linkedSso ? { linkedSso } : {}),
       ...(instanceScope ? { instanceScope } : {}),
     };
+  }
+
+  const telegramRequests = new WeakMap<object, { userId: number; kind: TelegramAuthKind }>();
+
+  function createTelegramRequestEnv(userId: number, kind: TelegramAuthKind): object {
+    const env = {};
+    telegramRequests.set(env, { userId, kind });
+    return env;
+  }
+
+  function getTelegramSession(userId: number, kind: TelegramAuthKind): SessionData | null {
+    if (!enabled) return null;
+    const user = database.getAuthUserById(userId);
+    if (!user || user.disabled) return null;
+    const linked = isLinkedAccount(user);
+    // An account that lost its SSO identity, or whose identity was denied, has no SSO access left.
+    // Neither has one whose identity came from a provider that is no longer the configured one.
+    if (kind === 'sso' && (user.auth_provider !== 'oidc' || (linked && !user.oidc_role) || !isCurrentOidcIssuer(user.oidc_issuer))) return null;
+    if (kind === 'local' && isOidcOnlyAccount(user)) return null;
+    const linkedSso = kind === 'sso' && linked;
+    const role = linkedSso ? normalizeLinkedSsoRole(user.oidc_role) : user.role;
+    const instanceScope = resolveInstanceScope(user, role);
+    return {
+      userId: user.id,
+      username: user.username,
+      role,
+      ...(kind === 'local' && user.password_change_required ? { passwordChangeRequired: true } : {}),
+      ...(linkedSso ? { linkedSso } : {}),
+      ...(instanceScope ? { instanceScope } : {}),
+      source: 'telegram',
+    };
+  }
+
+  function getAccountHolder(context: HonoContext): AccountHolder | null {
+    const session = getSession(context);
+    if (!enabled || !session || session.source) return null;
+    const user = database.getAuthUserById(session.userId);
+    if (!user) return null;
+    const token = verifySessionToken(getCookie(context, SESSION_COOKIE) ?? '', sessionSecret);
+    const age = Math.floor(Date.now() / 1000) - (token?.authenticatedAt ?? 0);
+    const kind = session.authMethod === 'oidc' ? 'sso' : 'local';
+    return {
+      user,
+      kind,
+      reauth: age >= 0 && age <= RECENT_SIGN_IN_SECONDS ? 'none' : kind === 'sso' ? 'sso' : 'password',
+      totpEnabled: isTotpEnabled(user),
+    };
+  }
+
+  async function confirmAccountHolder(context: HonoContext): Promise<Response | null> {
+    const holder = getAccountHolder(context);
+    if (!holder) return context.json({ error: 'Not authenticated' }, 401);
+    if (holder.reauth === 'none') return null;
+    if (holder.reauth === 'sso') {
+      return context.json({ error: 'Sign in again to confirm this change', code: 'REAUTH_REQUIRED' }, 403);
+    }
+    return verifyAccountHolder(context, holder.user);
   }
 
   // Instances removed from the configuration drop out of a stored scope. A stored scope stays a
@@ -1514,7 +1600,11 @@ export function createDashboardAuth(options: {
   }
 
   function serializeUser(user: AuthUserRow & { passkey_count?: number }, session: SessionData) {
+    const telegram = database.getTelegramLink(user.id);
     return {
+      ...(telegram && !telegram.ended_at
+        ? { telegram: { name: telegram.telegram_name, username: telegram.telegram_username, linkedAt: telegram.linked_at } }
+        : {}),
       id: user.id,
       username: user.username,
       role: user.role,
@@ -1726,6 +1816,20 @@ export function createDashboardAuth(options: {
       const { user } = result;
       recordUserAudit(context, 'user.oidc-unlink', user, { issuer: user.oidc_issuer, oidc_username: user.oidc_username });
       return context.json({ status: 'ok', user: serializeUser(database.getAuthUserById(user.id)!, session) });
+    });
+
+    auth.post('/users/:id/telegram-disconnect', async (context) => {
+      const session = requireAdmin(context, true);
+      if (session instanceof Response) return session;
+      const result = await writeDatabase((): UserMutation => {
+        const managed = getManagedUser(Number(context.req.param('id')), session, false, 'Use your profile to disconnect your own Telegram account');
+        if ('error' in managed) return managed;
+        if (!database.endTelegramLink(managed.user.id, 'disconnected')) return { error: 'This account has no connected Telegram account', status: 400 };
+        return managed;
+      });
+      if ('error' in result) return context.json({ error: result.error }, result.status);
+      recordUserAudit(context, 'user.telegram-unlink', result.user);
+      return context.json({ status: 'ok', user: serializeUser(result.user, session) });
     });
 
     auth.delete('/users/:id', async (context) => {
@@ -2593,5 +2697,9 @@ export function createDashboardAuth(options: {
     registerRoutes,
     getSession,
     getPermissions,
+    getTelegramSession,
+    createTelegramRequestEnv,
+    getAccountHolder,
+    confirmAccountHolder,
   };
 }
