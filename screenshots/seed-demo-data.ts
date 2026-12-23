@@ -366,6 +366,7 @@ database.upsertNotificationRule({
   $type: 'alert-spike',
   $enabled: 1,
   $severity: 'critical',
+  $mark_read_on_delivery: 0,
   $channel_ids_json: JSON.stringify(['channel-ntfy']),
   $config_json: JSON.stringify({
     window_minutes: 60,
@@ -383,6 +384,7 @@ database.upsertNotificationRule({
   $type: 'application-update',
   $enabled: 1,
   $severity: 'info',
+  $mark_read_on_delivery: 0,
   $channel_ids_json: JSON.stringify(['channel-ntfy']),
   $config_json: JSON.stringify({}),
 });
