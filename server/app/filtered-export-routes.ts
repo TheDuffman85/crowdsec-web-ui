@@ -174,6 +174,7 @@ export function registerFilteredExportRoutes(options: FilteredExportRouteOptions
       }
 
       return createExportResponse({
+        method: context.req.method,
         content: format === 'csv' ? csv() : json(),
         contentType: format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
         fileName: exportFileName(`crowdsec-${page}`, format, now),

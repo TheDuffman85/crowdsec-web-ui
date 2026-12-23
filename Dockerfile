@@ -5,7 +5,7 @@
 # ==========================================
 # The upstream node image can lag behind trixie-security, so pending Debian
 # updates are applied here for every stage that builds on it.
-FROM node:24.24.0-trixie-slim AS node-base
+FROM node:26.15.1-trixie-slim AS node-base
 
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
@@ -23,7 +23,7 @@ RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-mintimeout 20000 \
     && npm config set fetch-retry-maxtimeout 120000 \
     && npm config set registry https://registry.npmjs.org/ \
-    && npm install -g pnpm@12.28.0
+    && npm install -g pnpm@12.30.1
 
 
 # ==========================================
@@ -50,7 +50,7 @@ RUN pnpm install --frozen-lockfile --prod
 # Everything from here to the build stage runs once, on the platform of the
 # machine that builds the image, because its output is platform independent.
 # Running it under QEMU for linux/arm64 took most of the image build time.
-FROM --platform=$BUILDPLATFORM node:24.24.0-trixie-slim AS build-base
+FROM --platform=$BUILDPLATFORM node:26.15.1-trixie-slim AS build-base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -64,7 +64,7 @@ RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-mintimeout 20000 \
     && npm config set fetch-retry-maxtimeout 120000 \
     && npm config set registry https://registry.npmjs.org/ \
-    && npm install -g pnpm@12.28.0
+    && npm install -g pnpm@12.30.1
 
 WORKDIR /app
 

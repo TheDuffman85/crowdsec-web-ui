@@ -30,7 +30,7 @@ export interface ExportRouteOptions {
  * Exports every cached alert and decision as one JSON document.
  *
  * The document is written while SQLite is read in batches, so its size is not
- * limited by server memory. `HEAD` runs this handler without reading the body,
+ * limited by server memory. `HEAD` runs this handler without reading the cache,
  * which lets the browser check permissions before it starts a download.
  */
 export function registerExportRoutes(options: ExportRouteOptions): void {
@@ -100,6 +100,7 @@ export function registerExportRoutes(options: ExportRouteOptions): void {
     }
 
     return createExportResponse({
+      method: context.req.method,
       content: content(),
       contentType: 'application/json; charset=utf-8',
       fileName: exportFileName('crowdsec-export', 'json', now),

@@ -35,7 +35,9 @@ export function createJsonArrayWriter(): { items: (items: unknown[]) => string; 
 }
 
 export interface ExportResponseOptions {
-  /** The file's text. Only read as fast as the client accepts it, and not at all for `HEAD`. */
+  /** The request method. `HEAD` gets the headers only: nothing is read and `onEnd` is not called. */
+  method: string;
+  /** The file's text. Only read as fast as the client accepts it. */
   content: AsyncGenerator<string, void, void>;
   contentType: string;
   fileName: string;
@@ -54,7 +56,18 @@ export interface ExportResponseOptions {
  * the connection accepts data.
  */
 export function createExportResponse(options: ExportResponseOptions): Response {
-  const { content: generator, contentType, fileName, acceptEncoding, onEnd } = options;
+  const { method, content: generator, contentType, fileName, acceptEncoding, onEnd } = options;
+  const gzip = acceptsGzip(acceptEncoding);
+  const headers = {
+    'Content-Type': contentType,
+    'Content-Disposition': `attachment; filename="${fileName}"`,
+    'Cache-Control': 'private, no-store, no-transform',
+    Vary: 'Accept-Encoding',
+    ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
+  };
+  // Hono cancels the body of a HEAD response, which would be recorded as a cancelled download.
+  if (method === 'HEAD') return new Response(null, { headers });
+
   const encoder = new TextEncoder();
   let ended = false;
   const end = (outcome: 'success' | 'failure', error?: string) => {
@@ -85,8 +98,7 @@ export function createExportResponse(options: ExportResponseOptions): Response {
   }, { highWaterMark: 0 });
 
   // What the client is sent. The compressor is created on the first read, so
-  // a HEAD request, whose body is never read, does not start reading the cache.
-  const gzip = acceptsGzip(acceptEncoding);
+  // the cache is not read before the client asks for data.
   let source: ReadableStreamDefaultReader<Uint8Array> | null = null;
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -113,13 +125,5 @@ export function createExportResponse(options: ExportResponseOptions): Response {
     },
   }, { highWaterMark: 0 });
 
-  return new Response(body, {
-    headers: {
-      'Content-Type': contentType,
-      'Content-Disposition': `attachment; filename="${fileName}"`,
-      'Cache-Control': 'private, no-store, no-transform',
-      Vary: 'Accept-Encoding',
-      ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
-    },
-  });
+  return new Response(body, { headers });
 }
