@@ -86,3 +86,29 @@ export function getBrushSelectionPayload(
         isAtEnd,
     };
 }
+
+/**
+ * Fit a straight trend line through the counts (least squares). An incomplete last
+ * bucket is left out of the fit, as its low count would always tilt the line down;
+ * the line still extends to it.
+ */
+export function getTrendLine(counts: number[], isLastIncomplete: boolean): Array<number | null> {
+    const fitted = isLastIncomplete ? counts.slice(0, -1) : counts;
+    if (fitted.length < 3) {
+        return counts.map(() => null);
+    }
+
+    const center = (fitted.length - 1) / 2;
+    const mean = fitted.reduce((sum, count) => sum + count, 0) / fitted.length;
+    const peak = fitted.reduce((max, count) => Math.max(max, count), 0);
+    let covariance = 0;
+    let variance = 0;
+    fitted.forEach((count, index) => {
+        covariance += (index - center) * (count - mean);
+        variance += (index - center) ** 2;
+    });
+    const slope = covariance / variance;
+
+    // Keep the ends of a steep line inside the chart.
+    return counts.map((_, index) => Math.min(peak, Math.max(0, mean + slope * (index - center))));
+}

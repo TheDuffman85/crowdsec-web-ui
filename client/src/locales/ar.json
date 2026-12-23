@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "تنبيهات المحاكاة",
   "components.dashboardCharts.simulationDecisions": "قرارات المحاكاة",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "الاتجاه",
+  "components.dashboardCharts.trendHelp": "الاتجاه الخطي للتنبيهات. لا يشمل اليوم أو الساعة الحالية غير المكتملة.",
   "components.dashboardCharts.value": "القيمة",
   "components.eventCard.additionalMetadata": "بيانات وصفية إضافية ({count})",
   "components.eventCard.matchedZone": "النطاق المطابق",

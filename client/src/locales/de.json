@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "Simulationsalarme",
   "components.dashboardCharts.simulationDecisions": "Simulationsentscheidungen",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "Trend",
+  "components.dashboardCharts.trendHelp": "Linearer Trend der Alarme. Der aktuelle, noch unvollständige Tag oder die aktuelle Stunde wird nicht berücksichtigt.",
   "components.dashboardCharts.value": "Wert",
   "components.eventCard.additionalMetadata": "Zusätzliche Metadaten ({count})",
   "components.eventCard.matchedZone": "Trefferzone",

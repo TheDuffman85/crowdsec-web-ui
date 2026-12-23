@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "सिमुलेशन अलर्ट",
   "components.dashboardCharts.simulationDecisions": "सिमुलेशन निर्णय",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "रुझान",
+  "components.dashboardCharts.trendHelp": "अलर्ट का रैखिक रुझान। वर्तमान अधूरा दिन या घंटा शामिल नहीं है।",
   "components.dashboardCharts.value": "मान",
   "components.eventCard.additionalMetadata": "अतिरिक्त मेटाडेटा ({count})",
   "components.eventCard.matchedZone": "मिलान क्षेत्र",

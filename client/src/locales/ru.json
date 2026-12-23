@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "Симуляционные оповещения",
   "components.dashboardCharts.simulationDecisions": "Симуляционные решения",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "Тренд",
+  "components.dashboardCharts.trendHelp": "Линейный тренд оповещений. Текущий, ещё не завершённый день или час не учитывается.",
   "components.dashboardCharts.value": "Значение",
   "components.eventCard.additionalMetadata": "Дополнительные метаданные ({count})",
   "components.eventCard.matchedZone": "Совпавшая зона",

@@ -1,6 +1,6 @@
 import { buildDashboardStatsResponse, chartSpy, createDeferred, fetchConfigMock, fetchDashboardStatsMock, mapSpy, setLastUpdatedMock, setRefreshSignalMock } from './harness';
 import { StrictMode } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Dashboard } from '../../Dashboard';
@@ -45,6 +45,29 @@ describe('Dashboard loading and refresh', () => {
       scaleMode?: 'linear' | 'symlog';
     };
     expect(defaultScaleProps.scaleMode).toBe('linear');
+  });
+
+  test('hides the activity chart trend by default and remembers when it is enabled', async () => {
+    localStorage.removeItem('dashboard_show_trend');
+    const latestProps = () => chartSpy.mock.calls.at(-1)?.[0] as {
+      showTrend: boolean;
+      setShowTrend: (value: boolean) => void;
+    };
+    const dashboard = <MemoryRouter><Dashboard /></MemoryRouter>;
+
+    const { unmount } = render(dashboard);
+    await waitFor(() => expect(chartSpy).toHaveBeenCalled());
+    expect(latestProps().showTrend).toBe(false);
+
+    act(() => latestProps().setShowTrend(true));
+    await waitFor(() => expect(latestProps().showTrend).toBe(true));
+    unmount();
+    chartSpy.mockClear();
+
+    render(dashboard);
+    await waitFor(() => expect(chartSpy).toHaveBeenCalled());
+    expect(latestProps().showTrend).toBe(true);
+    localStorage.removeItem('dashboard_show_trend');
   });
 
   test('keeps dashboard cards and visualizations mounted while filter refresh is in flight', async () => {

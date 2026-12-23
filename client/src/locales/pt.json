@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "Alertas de simulação",
   "components.dashboardCharts.simulationDecisions": "Decisões de simulação",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "Tendência",
+  "components.dashboardCharts.trendHelp": "Tendência linear dos alertas. O dia ou a hora atual, ainda incompletos, não são incluídos.",
   "components.dashboardCharts.value": "Valor",
   "components.eventCard.additionalMetadata": "Metadados adicionais ({count})",
   "components.eventCard.matchedZone": "Zona correspondida",

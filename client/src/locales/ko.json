@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "시뮬레이션 경보",
   "components.dashboardCharts.simulationDecisions": "시뮬레이션 결정",
   "components.dashboardCharts.symlog": "대칭 로그",
+  "components.dashboardCharts.trend": "추세",
+  "components.dashboardCharts.trendHelp": "알림의 선형 추세입니다. 아직 끝나지 않은 현재 날짜 또는 시간은 포함되지 않습니다.",
   "components.dashboardCharts.value": "값",
   "components.eventCard.additionalMetadata": "추가 메타데이터 ({count})",
   "components.eventCard.matchedZone": "일치 영역",

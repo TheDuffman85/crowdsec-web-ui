@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "模拟告警",
   "components.dashboardCharts.simulationDecisions": "模拟决策",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "趋势",
+  "components.dashboardCharts.trendHelp": "告警的线性趋势。不包含当前尚未结束的日期或小时。",
   "components.dashboardCharts.value": "值",
   "components.eventCard.additionalMetadata": "附加元数据（{count}）",
   "components.eventCard.matchedZone": "匹配区域",

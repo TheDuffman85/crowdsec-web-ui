@@ -54,6 +54,8 @@
   "components.dashboardCharts.simulationAlerts": "シミュレーションアラート",
   "components.dashboardCharts.simulationDecisions": "シミュレーション決定",
   "components.dashboardCharts.symlog": "Symlog",
+  "components.dashboardCharts.trend": "トレンド",
+  "components.dashboardCharts.trendHelp": "アラートの線形トレンド。まだ終わっていない現在の日または時間は含まれません。",
   "components.dashboardCharts.value": "値",
   "components.eventCard.additionalMetadata": "追加メタデータ ({count})",
   "components.eventCard.matchedZone": "一致したゾーン",

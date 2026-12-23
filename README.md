@@ -167,6 +167,8 @@ Removing someone from an identity provider leaves their local credentials active
 
 Every page header shows LAPI status and the last refresh time. When manual refresh is enabled, **Refresh** fetches changes. Its menu also offers **Latest Window** and **Full**.
 
+Select **Trend** in the dashboard's Activity History to add a trend line for alerts. It is off by default, and the browser remembers the choice.
+
 ### Quick Filters
 
 Dashboard, Alerts, and Decisions share filters, dates, and simulation mode in the current browser. Select a country on the map or open **Filters** to narrow results. The × beside the filter count clears quick filters. Page-specific filters remain under **Unavailable** on other pages.
