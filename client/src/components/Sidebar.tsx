@@ -1,5 +1,5 @@
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { LayoutDashboard, ShieldAlert, Gavel, ListChecks, Bell, X, ArrowUpCircle, BarChart3, ChartLine, ChevronLeft, Settings as SettingsIcon, LogOut, Boxes } from "lucide-react";
+import { LayoutDashboard, ShieldAlert, Gavel, ScanSearch, ListChecks, Bell, X, ArrowUpCircle, BarChart3, ChartLine, ChevronLeft, Settings as SettingsIcon, LogOut, Boxes } from "lucide-react";
 import { Badge } from "./ui/Badge";
 import { useAuth } from "../contexts/AuthContext";
 import { useNotificationUnreadCount } from "../contexts/useNotificationUnreadCount";
@@ -94,7 +94,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
         if (location.pathname === path) {
             return `${location.pathname}${location.search}${location.hash}`;
         }
-        if (!['/', '/alerts', '/decisions', '/allowlists', '/metrics', '/statistics'].includes(path)) return path;
+        if (!['/', '/alerts', '/decisions', '/ip-inspector', '/allowlists', '/metrics', '/statistics'].includes(path)) return path;
 
         const params = new URLSearchParams();
         if (instances.length > 1) {
@@ -167,6 +167,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
         { to: "/", label: "components.sidebar.nav.dashboard", icon: LayoutDashboard },
         { to: "/alerts", label: "components.sidebar.nav.alerts", icon: ShieldAlert },
         { to: "/decisions", label: "components.sidebar.nav.decisions", icon: Gavel },
+        { to: "/ip-inspector", label: "pages.ipInspector.title", icon: ScanSearch },
         ...(showAllowlistsNav ? [{ to: "/allowlists", label: "components.sidebar.nav.allowlists", icon: ListChecks }] : []),
         ...(showStatisticsNav ? [{ to: "/statistics", label: "pages.statistics.title", icon: ChartLine }] : []),
         ...(showMetricsNav ? [{ to: "/metrics", label: "components.sidebar.nav.metrics", icon: BarChart3 }] : []),

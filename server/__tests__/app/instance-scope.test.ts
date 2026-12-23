@@ -129,6 +129,71 @@ function insertNotification(database: CrowdsecDatabase, id: string, metadata: Re
 }
 
 describe('instance scope', () => {
+  test('inspects only authorized instances, including the live allowlist check', async () => {
+    const { controller, clients, cookies } = start();
+    const inspect = (scope: string) => controller.fetch(request('/ip-inspector?ip=1.2.3.4&instance=' + scope, cookies['read-only']));
+    expect((await inspect('beta')).status).toBe(404);
+    const response = await inspect('all');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    expect(await response.json()).toMatchObject({
+      ip: '1.2.3.4',
+      instances: [{
+        instance_id: 'alpha', incomplete: false, synced_through: expect.any(String),
+        allowlist: { status: 'available', allowlisted: false },
+        decisions: [{ id: '10', alert_id: '1', scenario: 'alpha/scan', simulated: false }],
+      }],
+    });
+    expect(clients.alpha.checkAllowlist).toHaveBeenCalledWith('1.2.3.4');
+    expect(clients.beta.checkAllowlist).not.toHaveBeenCalled();
+  });
+
+  test('inspects overlapping active ranges and exact IPs separately from simulations', async () => {
+    const { controller, database, clients, cookies } = start({ CROWDSEC_SIMULATIONS_ENABLED: 'true' });
+    seedAlert(database, sampleAlert({ id: 3, uuid: 'beta-3', decisions: [
+      { id: 10, value: '1.2.3.0/24', type: 'ban', origin: 'CAPI' },
+      { id: 11, value: '1.2.3.4', type: 'captcha', origin: 'crowdsec', simulated: true },
+      { id: 12, value: '1.2.3.45', type: 'ban' },
+      { id: 13, value: '1.2.3.4', type: 'ban', stop_at: '2000-01-01T00:00:00Z' },
+      { id: 14, value: '1.2.3.8/29', type: 'ban' },
+    ] }), 'beta');
+    clients.alpha.checkAllowlist.mockResolvedValue({ allowlisted: true });
+    clients.beta.checkAllowlist.mockRejectedValue(new Error('offline'));
+    const response = await controller.fetch(request('/ip-inspector?ip=1.2.3.4&instance=all', cookies.admin));
+    expect(await response.json()).toMatchObject({
+      instances: [
+        { instance_id: 'alpha', decisions: [{ id: '10', alert_id: '1' }], allowlist: { allowlisted: true } },
+        { instance_id: 'beta', incomplete: true, synced_through: null, decisions: [
+          { id: '10', alert_id: '3', value: '1.2.3.0/24', origin: 'CAPI', simulated: false },
+          { id: '11', type: 'captcha', simulated: true },
+        ], allowlist: { status: 'unavailable' } },
+      ],
+    });
+  });
+
+  test('matches equivalent IPv6 spellings and excludes disabled simulations and invalid inputs', async () => {
+    const { controller, database, clients, cookies } = start();
+    seedAlert(database, sampleAlert({ id: 3, uuid: 'ipv6', decisions: [
+      { id: 30, value: '2001:0DB8:0:0:0:0:0:1', type: 'ban' },
+      { id: 31, value: '2001:db8::/64', type: 'ban' },
+      { id: 32, value: '2001:db8::1', type: 'ban', simulated: true },
+      { id: 33, value: '2001:db8::/129', type: 'ban' },
+      { id: 34, value: '::ffff:192.0.2.1', type: 'ban' },
+    ] }), 'alpha');
+    const inspect = (ip: string) => controller.fetch(request('/ip-inspector?instance=alpha&ip=' + encodeURIComponent(ip), cookies.admin));
+    for (const invalid of ['', 'example.com', '192.0.2.0/24', '1.2.3.456', 'fe80::1%lo']) {
+      expect((await inspect(invalid)).status).toBe(400);
+    }
+    expect(clients.alpha.checkAllowlist).not.toHaveBeenCalled();
+    const result = await (await inspect('2001:db8::1')).json();
+    expect(result).toMatchObject({
+      instances: [{ decisions: expect.arrayContaining([expect.objectContaining({ id: '30' }), expect.objectContaining({ id: '31' })]) }],
+    });
+    expect(result.instances[0].decisions).toHaveLength(2);
+    expect(await (await inspect('::ffff:c000:201')).json()).toMatchObject({ instances: [{ decisions: [{ id: '34' }] }] });
+    expect(await (await inspect('2001:db9::1')).json()).toMatchObject({ instances: [{ decisions: [] }] });
+  });
+
   test('reuses full Combined rows without mixing instances or restricted Combined totals', async () => {
     const { controller, database, cookies } = start();
     // Same upstream IDs and value as alpha. Only the two live bans in beta

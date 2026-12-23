@@ -21,6 +21,7 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 ## Features
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
+- **IP Inspector** shows active decisions for a single IPv4 or IPv6 address, including matching networks, expiry times, linked alerts and live allowlist checks per instance. Open it from the sidebar or select an IP in Alerts or Decisions.
 - **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and JSON exports.
 - **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, or webhooks.
 - **Access control** includes local accounts, TOTP, passkeys, OIDC, and per-user instance restrictions.

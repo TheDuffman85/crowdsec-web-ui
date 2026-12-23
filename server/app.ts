@@ -1570,6 +1570,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });
   registerApiRoutes({
+    acquirePublishedRevisionRead,
     statistics,
     app,
     state: apiRouteState,
