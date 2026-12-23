@@ -1,4 +1,6 @@
 import type { Hono } from 'hono';
+import { isIP } from 'node:net';
+import { inspectDecisions } from './ip-inspector';
 import type {
   AddDecisionRequest,
   AlertRecord,
@@ -10,6 +12,7 @@ import type {
   BulkDeleteRequest,
   CleanupByIpRequest,
   ConfigResponse,
+  IpInspection,
   ManualDecisionLookupRequest,
   ManualDecisionLookupResponse,
   CrowdsecMetricsResponse,
@@ -101,6 +104,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
   const state = dependencies.state;
   const instanceAccess = dependencies.instanceAccess;
   const {
+    acquirePublishedRevisionRead,
     ALERT_FACET_FIELDS,
     DECISION_FACET_FIELDS,
     analyticsQueryWorker,
@@ -1707,6 +1711,51 @@ app.get(`${config.basePath}/api/stats/decisions`, ensureAuth, ensurePublishedRev
     }
     console.error('Error serving stats decisions from database:', error.message);
     return context.json({ error: 'Failed to retrieve decision statistics' }, 500);
+  }
+});
+
+// Read the decision snapshot without holding a publication lock across live LAPI requests.
+app.get(`${config.basePath}/api/ip-inspector`, ensureAuth, async (context) => {
+  const ip = context.req.query('ip')?.trim() || '';
+  if (ip.includes('%') || !isIP(ip)) return context.json({ error: 'A single IPv4 or IPv6 address is required' }, 400);
+  const instances = instanceAccess.resolve(context, context.req.query('instance'));
+  if (!instances?.length) return context.json(UNKNOWN_INSTANCE, 404);
+
+  try {
+    await prepareOnDemandRefresh(context);
+    await prepareReadCache('IP inspector');
+    const readSnapshot = async () => {
+      const release = await acquirePublishedRevisionRead();
+      try {
+        const decisions = await inspectDecisions(analyticsQueryWorker, instances.map(({ id }) => id), ip, config.simulationsEnabled);
+        return instances.map(({ id, name, icon }) => {
+          const syncedThrough = state.instanceCoverage.get(id) ?? null;
+          const sync = instanceSyncStatuses.get(id);
+          return {
+            instance_id: id,
+            instance_name: name,
+            instance_icon: icon,
+            synced_through: syncedThrough,
+            incomplete: !syncedThrough || !state.cache.isInitialized || state.historicalInstanceSyncPending.has(id)
+              || (sync?.state === 'idle' && !state.cache.isComplete) || sync?.isSyncing === true
+              || sync?.state === 'partial' || sync?.state === 'failed' || !lapiClients.get(id)!.getStatus().isConnected,
+            decisions: decisions.get(id) ?? [],
+          };
+        });
+      } finally {
+        release();
+      }
+    };
+    const [snapshot, checks] = await Promise.all([readSnapshot(), allowlistService.checkValue(instances, ip)]);
+    const results = snapshot.map((instance, index) => {
+      const { status, allowlisted, reason } = checks.results[index];
+      return { ...instance, allowlist: { status, allowlisted, reason } };
+    });
+    context.header('Cache-Control', 'private, no-store');
+    return context.json({ ip, instances: results } satisfies IpInspection);
+  } catch (error) {
+    if (error instanceof QueryWorkerTimeoutError) return context.json({ error: 'IP inspection timed out' }, 504);
+    return context.json({ error: 'Failed to inspect IP' }, 500);
   }
 });
 

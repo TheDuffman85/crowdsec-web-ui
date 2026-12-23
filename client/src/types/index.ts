@@ -23,6 +23,7 @@ export type {
   AlertRecord,
   AlertSource,
   ConfigResponse,
+  IpInspection,
   InstanceEntityRef,
   InstanceOperationResult,
   InstanceSummary,

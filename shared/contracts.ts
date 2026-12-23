@@ -1086,6 +1086,30 @@ export interface AllowlistCheckInstanceResult {
   error?: string;
 }
 
+export interface InspectedDecision {
+  id: string;
+  alert_id: string | null;
+  value: string;
+  type: string | null;
+  origin: string | null;
+  scenario: string | null;
+  stop_at: string;
+  simulated: boolean;
+}
+
+export interface IpInspection {
+  ip: string;
+  instances: Array<{
+    instance_id: string;
+    instance_name: string;
+    instance_icon?: string;
+    synced_through: string | null;
+    incomplete: boolean;
+    allowlist: Pick<AllowlistCheckInstanceResult, 'status' | 'allowlisted' | 'reason'>;
+    decisions: InspectedDecision[];
+  }>;
+}
+
 export interface AllowlistCheckResponse {
   value: string;
   allowlisted: boolean;

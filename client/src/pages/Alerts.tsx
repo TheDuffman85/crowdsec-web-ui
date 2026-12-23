@@ -2,6 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useState, useRef, useCallback, us
 import { useSearchParams, useLocation, Link, type SetURLSearchParams } from "react-router-dom";
 import { ApiError, fetchAlertsPaginated, fetchAlertSessionsPaginated, fetchAlert, deleteAlert, bulkDeleteAlerts, cleanupByIp, fetchConfig, fetchDecisionsPaginated, checkAllowlist } from "../lib/api";
 import { isSimulatedAlert, isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
+import { InspectorLink } from "../components/InspectorLink";
 import { useRefresh } from "../contexts/useRefresh";
 import { getAlertInstance, setAlertInstance } from "../lib/alertLocation";
 import { useHistoryBackedOverlay } from "../lib/historyOverlay";
@@ -2179,7 +2180,7 @@ export function Alerts() {
                 }
                 return (
                     <td key={columnId} className="px-6 py-4 text-sm font-mono text-gray-900 dark:text-gray-100 max-w-[200px] truncate" title={sourceValue}>
-                        {sourceValue || "-"}
+                        {sourceValue ? <InspectorLink value={sourceValue} instance={searchParams.get('instance')} /> : "-"}
                     </td>
                 );
             }
@@ -2348,7 +2349,7 @@ export function Alerts() {
                                 <span title={getCountryName(country, language) || country}><CountryFlag code={country} /></span>
                             )}
                             <span className="truncate font-mono">
-                                {sourceValue || (aggregateCount !== null ? t('pages.alerts.aggregateSource', { count: aggregateCount }) : '—')}
+                                {sourceValue ? <InspectorLink value={sourceValue} instance={searchParams.get('instance')} /> : (aggregateCount !== null ? t('pages.alerts.aggregateSource', { count: aggregateCount }) : '—')}
                             </span>
                         </>
                     );

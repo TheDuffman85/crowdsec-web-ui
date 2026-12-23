@@ -3,6 +3,7 @@ import { useSearchParams, Link } from "react-router-dom";
 import { deleteDecision, bulkDeleteDecisions, cleanupByIp, fetchConfig, fetchDecisionsPaginated } from "../lib/api";
 import { setAlertInstance } from "../lib/alertLocation";
 import { isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
+import { InspectorLink } from "../components/InspectorLink";
 import { useRefresh } from "../contexts/useRefresh";
 import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
@@ -390,7 +391,7 @@ export function Decisions() {
                             {country && visibleDecisionColumns.includes('country') && (
                                 <span title={getCountryName(country, language) || country}><CountryFlag code={country} /></span>
                             )}
-                            <span className="wrap-anywhere font-mono font-semibold">{decision.value}</span>
+                            <span className="wrap-anywhere font-mono font-semibold"><InspectorLink value={decision.value} instance={searchParams.get('instance')} /></span>
                         </>
                     );
                 case 'scenario':
@@ -1721,7 +1722,7 @@ export function Decisions() {
                                                     case 'source':
                                                         return (
                                                             <td key={columnId} className="px-6 py-4 text-sm font-mono text-gray-900 dark:text-gray-100 max-w-[200px] truncate" title={decision.value}>
-                                                                {decision.value}
+                                                                <InspectorLink value={decision.value} instance={searchParams.get('instance')} />
                                                             </td>
                                                         );
                                                     case 'action':

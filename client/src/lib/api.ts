@@ -22,6 +22,7 @@ import type {
   DecisionListItem,
   FacetField,
   FacetResponse,
+  IpInspection,
   InstanceEntityRef,
   ManualDecisionScenarioSettings,
   MultiInstanceOperationResponse,
@@ -448,6 +449,14 @@ export async function fetchAllowlistEntries(
         `/api/allowlists/${encodeURIComponent(name)}/entries?${params.toString()}`,
         undefined,
         'Failed to fetch allowlist entries',
+    );
+}
+
+export function inspectIp(ip: string, instance: string, signal: AbortSignal): Promise<IpInspection> {
+    return fetchJson<IpInspection>(
+        `/api/ip-inspector?${new URLSearchParams({ ip, instance })}`,
+        { signal, cache: 'no-store' },
+        'Failed to inspect IP',
     );
 }
 
