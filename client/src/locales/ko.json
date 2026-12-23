@@ -1401,6 +1401,8 @@
   "pages.statistics.hideDetails": "세부 정보 숨기기",
   "pages.statistics.interval": "작업 간격(5m–24h)",
   "pages.statistics.ipCount": "IP {count}개",
+  "pages.statistics.topEndpoints": "상위 엔드포인트",
+  "pages.statistics.endpoint": "엔드포인트",
   "pages.statistics.lastAlert": "마지막 경고",
   "pages.statistics.lastDays": "최근 {count}일",
   "pages.statistics.lastSeen": "마지막 확인",

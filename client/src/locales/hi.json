@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "विवरण छिपाएँ",
   "pages.statistics.interval": "कार्य अंतराल (5m–24h)",
   "pages.statistics.ipCount": "{count} IP",
+  "pages.statistics.topEndpoints": "शीर्ष एंडपॉइंट",
+  "pages.statistics.endpoint": "एंडपॉइंट",
   "pages.statistics.lastAlert": "आख़िरी अलर्ट",
   "pages.statistics.lastDays": "पिछले {count} दिन",
   "pages.statistics.lastSeen": "आख़िरी बार देखा",

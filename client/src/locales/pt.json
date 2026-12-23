@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "Ocultar detalhes",
   "pages.statistics.interval": "Intervalo da tarefa (5m–24h)",
   "pages.statistics.ipCount": "{count} IPs",
+  "pages.statistics.topEndpoints": "Principais endpoints",
+  "pages.statistics.endpoint": "Endpoint",
   "pages.statistics.lastAlert": "Último alerta",
   "pages.statistics.lastDays": "Últimos {count} dias",
   "pages.statistics.lastSeen": "Visto por último",

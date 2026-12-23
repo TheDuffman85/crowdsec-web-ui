@@ -469,7 +469,7 @@ function decisionSummary(decision: DecisionTemplate) {
 }
 
 function buildEvents(alert: AlertTemplate) {
-  return [{
+  return (alert.statisticsShape?.paths ?? [undefined]).map((path) => ({
     timestamp: alert.createdAt,
     meta: [
       { key: 'target_fqdn', value: alert.target },
@@ -477,8 +477,9 @@ function buildEvents(alert: AlertTemplate) {
       { key: 'log_type', value: alert.target === 'ssh' ? 'auth' : 'access' },
       { key: 'method', value: alert.target === 'ssh' ? 'password' : 'GET' },
       { key: 'status', value: alert.target === 'ssh' ? 'failed' : '403' },
+      ...(path ? [{ key: 'http_path', value: path }] : []),
     ],
-  }];
+  }));
 }
 
 function buildEmbeddedDecisions(alert: AlertTemplate, config: LoadTestConfig, nowMs: number) {

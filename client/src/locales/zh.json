@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "隐藏详情",
   "pages.statistics.interval": "任务间隔（5m–24h）",
   "pages.statistics.ipCount": "{count} 个 IP",
+  "pages.statistics.topEndpoints": "热门端点",
+  "pages.statistics.endpoint": "端点",
   "pages.statistics.lastAlert": "最近告警",
   "pages.statistics.lastDays": "最近 {count} 天",
   "pages.statistics.lastSeen": "最近出现",

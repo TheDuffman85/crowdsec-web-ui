@@ -912,7 +912,7 @@ function searchNodePrecedence(node: SearchNode): number {
   return 4;
 }
 
-function formatSearchValue(value: string, forceQuote = false, allowColon = false): string {
+export function formatSearchValue(value: string, forceQuote = false, allowColon = false): string {
   if (
     forceQuote
     || value.length === 0

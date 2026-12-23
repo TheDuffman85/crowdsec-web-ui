@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "Скрыть подробности",
   "pages.statistics.interval": "Интервал задания (5m–24h)",
   "pages.statistics.ipCount": "{count} IP",
+  "pages.statistics.topEndpoints": "Топ эндпоинтов",
+  "pages.statistics.endpoint": "Эндпоинт",
   "pages.statistics.lastAlert": "Последнее оповещение",
   "pages.statistics.lastDays": "Последние {count} дней",
   "pages.statistics.lastSeen": "Последняя активность",

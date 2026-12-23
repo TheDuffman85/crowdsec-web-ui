@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "Details ausblenden",
   "pages.statistics.interval": "Jobintervall (5m–24h)",
   "pages.statistics.ipCount": "{count} IPs",
+  "pages.statistics.topEndpoints": "Top-Endpunkte",
+  "pages.statistics.endpoint": "Endpunkt",
   "pages.statistics.lastAlert": "Letzter Alarm",
   "pages.statistics.lastDays": "Letzte {count} Tage",
   "pages.statistics.lastSeen": "Zuletzt gesehen",

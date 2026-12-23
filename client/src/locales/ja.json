@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "詳細を隠す",
   "pages.statistics.interval": "ジョブ間隔（5m–24h）",
   "pages.statistics.ipCount": "{count} 件の IP",
+  "pages.statistics.topEndpoints": "上位エンドポイント",
+  "pages.statistics.endpoint": "エンドポイント",
   "pages.statistics.lastAlert": "最後のアラート",
   "pages.statistics.lastDays": "過去 {count} 日",
   "pages.statistics.lastSeen": "最終確認",

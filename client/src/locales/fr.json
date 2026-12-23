@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "Masquer les détails",
   "pages.statistics.interval": "Intervalle du traitement (5m–24h)",
   "pages.statistics.ipCount": "{count} IP",
+  "pages.statistics.topEndpoints": "Principaux points de terminaison",
+  "pages.statistics.endpoint": "Point de terminaison",
   "pages.statistics.lastAlert": "Dernière alerte",
   "pages.statistics.lastDays": "{count} derniers jours",
   "pages.statistics.lastSeen": "Vu pour la dernière fois",

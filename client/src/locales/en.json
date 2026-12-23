@@ -1401,6 +1401,8 @@
   "pages.statistics.hideDetails": "Hide details",
   "pages.statistics.interval": "Job interval (5m–24h)",
   "pages.statistics.ipCount": "{count} IPs",
+  "pages.statistics.topEndpoints": "Top Endpoints",
+  "pages.statistics.endpoint": "Endpoint",
   "pages.statistics.lastAlert": "Last alert",
   "pages.statistics.lastDays": "Last {count} days",
   "pages.statistics.lastSeen": "Last seen",

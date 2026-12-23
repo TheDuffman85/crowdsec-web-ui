@@ -4,7 +4,7 @@ import type { StatisticsService } from '../statistics-service';
 import { canonicalStatisticsSource } from '../statistics-store';
 import type { InstanceAccess } from './instance-access';
 import {
-  STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, addStatisticsDays, statisticsDay, type StatisticsDetailRequest, type StatisticsFilters,
+  STATISTICS_DETAIL_MAX, STATISTICS_DETAIL_PAGE, STATISTICS_ENDPOINT_LENGTH, addStatisticsDays, statisticsDay, type StatisticsDetailRequest, type StatisticsFilters,
 } from '../../shared/statistics';
 
 /** Whether `value` is a machine key, `[instance ID, machine ID]`, of a visible instance. */
@@ -39,6 +39,7 @@ export function registerStatisticsRoutes(options: {
       ...(q.scenario ? { scenario: q.scenario } : {}),
       ...(q.country ? { country: q.country.toUpperCase() } : {}),
       ...(q.network ? { network: q.network } : {}), ...(q.target ? { target: q.target } : {}),
+      ...(q.endpoint ? { endpoint: q.endpoint } : {}),
     };
     if (!date(filters.from) || !date(filters.to) || filters.from > filters.to || filters.to > latestTo
       || Date.parse(filters.to) - Date.parse(filters.from) >= 3650 * 86_400_000) return 'Choose a valid date range of at most 3650 days, ending no later than today';
@@ -51,6 +52,7 @@ export function registerStatisticsRoutes(options: {
     for (const field of ['network', 'target'] as const) {
       if (q[field] !== undefined && (!q[field].trim() || q[field].length > 256)) return `Invalid ${field}`;
     }
+    if (q.endpoint !== undefined && (!q.endpoint.startsWith('/') || q.endpoint.length > STATISTICS_ENDPOINT_LENGTH)) return 'Invalid endpoint';
     return filters;
   };
   const unavailable = (context: any, error: unknown) => {

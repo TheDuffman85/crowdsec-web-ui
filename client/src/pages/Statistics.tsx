@@ -5,7 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
   AlertCircle, BotOff, Clock3, Crosshair, Database, Gavel, Globe, Info, ListChecks, Network,
-  RefreshCw, Repeat, RotateCcw, Server, ShieldAlert, ShieldCheck, Target, TrendingUp, TriangleAlert, Users,
+  RefreshCw, Repeat, RotateCcw, Route, Server, ShieldAlert, ShieldCheck, Target, TrendingUp, TriangleAlert, Users,
 } from 'lucide-react';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Card, CardContent, CardSectionHeader } from '../components/ui/Card';
@@ -36,7 +36,7 @@ import { STICKY_ACTIONS_CELL_CLASS_NAME, STICKY_ACTIONS_HEADER_CLASS_NAME } from
 import { DASHBOARD_COLORS } from '../lib/dashboardColors';
 import { formatCustomDate } from '../../../shared/date-format';
 import type { ConfigResponse, FacetField } from '../types';
-import type { SearchDateRange } from '../../../shared/search';
+import { formatSearchValue, type SearchDateRange } from '../../../shared/search';
 import { DEFAULT_MANUAL_DECISION_DURATION, MANUAL_DECISION_LOOKUP_MAX } from '../../../shared/contracts';
 import { atLeastDecisionDuration } from '../lib/decisionDuration';
 import {
@@ -329,6 +329,7 @@ export function Statistics() {
   const country = params.get('country');
   const network = params.get('network');
   const target = params.get('target');
+  const endpoint = params.get('endpoint');
   const query = new URLSearchParams({ from, to, instance, simulation, limit });
   if (ip) query.set('ip', ip);
   if (machine) query.set('machine', machine);
@@ -336,6 +337,7 @@ export function Statistics() {
   if (country) query.set('country', country);
   if (network) query.set('network', network);
   if (target) query.set('target', target);
+  if (endpoint) query.set('endpoint', endpoint);
   const queryString = query.toString();
   const requestKey = `${queryString}:${reload}:${archiveChange}`;
   const current = result?.key === requestKey;
@@ -484,7 +486,9 @@ export function Statistics() {
     simulation: simulationsEnabled ? simulation as QuickFilterSimulationValue : 'all',
   };
   const relatedHref = (page: 'alerts' | 'decisions') => {
-    const params = new URLSearchParams({ instance: relatedInstance, q: mergeStoredQuickFiltersIntoQuery(page, '', relatedQuickFilters) });
+    // Endpoints are no search field; alerts are found by the path in their metadata.
+    const text = page === 'alerts' && endpoint ? formatSearchValue(endpoint, true) : '';
+    const params = new URLSearchParams({ instance: relatedInstance, q: mergeStoredQuickFiltersIntoQuery(page, text, relatedQuickFilters) });
     if (page === 'decisions') params.set('include_expired', 'true');
     return `/${page}?${params}`;
   };
@@ -599,7 +603,7 @@ export function Statistics() {
   };
 
   // Distinct IPs tell one noisy host apart from many hosts, such as a botnet.
-  const breakdown = (title: string, icon: LucideIcon, entries: Array<{ label: string; count: number; uniqueIPs?: number }>, total: number, kind: 'country' | 'network' | 'target') => (
+  const breakdown = (title: string, icon: LucideIcon, entries: Array<{ label: string; count: number; uniqueIPs?: number }>, total: number, kind: 'country' | 'network' | 'target' | 'endpoint') => (
     <StatCard
       key={title}
       title={title}
@@ -621,6 +625,9 @@ export function Statistics() {
       ) : undefined}
     />
   );
+
+  // Installations without HTTP services have no endpoints to rank.
+  const showEndpoints = !!data && (data.endpoints.length > 0 || !!endpoint);
 
   // Machines with unchanged alert counts, or none in either period, are not listed.
   const machineChanges = data ? [
@@ -736,12 +743,12 @@ export function Statistics() {
     }));
     // Rejected challenge submissions block in-band; their IPs are a gap only while no scenario
     // remediated them, and a warning when the too-many scenarios banned nobody at all.
-    // Filters on an alert's IP, machine, scenario, country, network or target also drop bans of the
+    // Filters on an alert's IP, machine, scenario, country, network, target or endpoint also drop bans of the
     // too-many scenarios raised elsewhere, so a count of zero proves nothing under them.
     const rejected = data.botDetection?.rejected;
     if (data.botDetection && rejected && rejected.alerts >= FINDINGS.inBandAlerts && rejected.remediatedIPsAnyScenario < rejected.uniqueIPs) {
-      const { ip, machine, scenario, country, network, target } = data.filters;
-      const noBans = !(ip || machine || scenario || country || network || target) && data.botDetection.bans.remediations === 0;
+      const { ip, machine, scenario, country, network, target, endpoint } = data.filters;
+      const noBans = !(ip || machine || scenario || country || network || target || endpoint) && data.botDetection.bans.remediations === 0;
       findings.push({
         type: noBans ? 'bot-bans-missing' : 'bot-rejected', subject: '', severity: noBans ? 'warning' : 'info',
         text: t(noBans ? 'pages.statistics.findingBotBansMissing' : rejected.remediatedIPsAnyScenario > 0 ? 'pages.statistics.findingBotRejected' : 'pages.statistics.findingBotRejectedNone',
@@ -890,7 +897,7 @@ export function Statistics() {
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {t('pages.statistics.rangeHint', { timeZone })}
           </p>
-          {(ip || machine || scenario || country || network || target) && (
+          {(ip || machine || scenario || country || network || target || endpoint) && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-100 pt-4 text-sm dark:border-gray-700/50">
               <div className="flex flex-wrap gap-2">
                 {ip && <FilterChip label={ip} clearLabel={t('pages.statistics.clearIP')} onClear={() => update({ ip: null })} />}
@@ -899,16 +906,18 @@ export function Statistics() {
                 {country && <FilterChip label={getCountryName(country, language) ?? country} clearLabel={t('components.quickFilters.clearSection', { field: t('tableColumns.country') })} onClear={() => update({ country: null })} />}
                 {network && <FilterChip label={network} clearLabel={t('components.quickFilters.clearSection', { field: t('tableColumns.as') })} onClear={() => update({ network: null })} />}
                 {target && <FilterChip label={target} clearLabel={t('components.quickFilters.clearSection', { field: t('tableColumns.target') })} onClear={() => update({ target: null })} />}
+                {endpoint && <FilterChip label={endpoint} clearLabel={t('components.quickFilters.clearSection', { field: t('pages.statistics.endpoint') })} onClear={() => update({ endpoint: null })} />}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Link className={actionButtonClass} to={relatedHref('alerts')} onClick={applyRelatedQuickFilters}>
                   <ShieldAlert className="h-4 w-4" aria-hidden="true" />
                   {t('pages.dashboard.viewAlerts')}
                 </Link>
-                <Link className={actionButtonClass} to={relatedHref('decisions')} onClick={applyRelatedQuickFilters}>
+                {/* Decisions do not record paths, so they cannot be narrowed to an endpoint. */}
+                {!endpoint && <Link className={actionButtonClass} to={relatedHref('decisions')} onClick={applyRelatedQuickFilters}>
                   <Gavel className="h-4 w-4" aria-hidden="true" />
                   {t('pages.dashboard.viewDecisions')}
-                </Link>
+                </Link>}
               </div>
               <span className="text-xs text-gray-500 dark:text-gray-400">{t('pages.statistics.detailsRetention', { days: config?.lookback_days || 7 })}</span>
             </div>
@@ -1004,8 +1013,9 @@ export function Statistics() {
         {hasMultipleMachines && rankings('machines')}
 
         <div className="space-y-4">
-          <div className="grid min-w-0 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className={`grid min-w-0 items-start gap-4 md:grid-cols-2 ${showEndpoints ? '' : 'xl:grid-cols-3'}`}>
             {breakdown(t('pages.dashboard.topTargets'), Target, data.targets, data.totals.alerts, 'target')}
+            {showEndpoints && breakdown(t('pages.statistics.topEndpoints'), Route, data.endpoints, data.totals.alerts, 'endpoint')}
             {breakdown(t('pages.dashboard.topCountries'), Globe, data.countries, data.totals.alerts, 'country')}
             {breakdown(t('pages.dashboard.topAs'), Network, data.networks, data.totals.alerts, 'network')}
           </div>

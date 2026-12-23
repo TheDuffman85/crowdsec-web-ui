@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CrowdsecDatabase } from '../../database';
-import { StatisticsStore, canonicalStatisticsIP, canonicalStatisticsSource, decodeStatisticsObservation, type ConsolidationContext } from '../../statistics-store';
+import { StatisticsStore, canonicalStatisticsIP, canonicalStatisticsSource, decodeStatisticsObservation, statisticsEndpoints, type ConsolidationContext } from '../../statistics-store';
 import { acknowledgeStatisticsBatch, configureStatisticsCapture, readStatisticsBatch, resetStatisticsCapture } from '../../statistics-capture';
 import { statisticsCutoff, statisticsDay, statisticsDayStart, validateStatisticsSettings, type StatisticsFilters } from '../../../shared/statistics';
 
@@ -154,6 +154,114 @@ describe('long-term statistics capture and aggregation', () => {
     f.source.db.prepare('DELETE FROM alerts').run();
     f.store.consolidate(batch.rows, f.context);
     expect(f.query({ instance: 'default', simulation: 'live' }).targets[0]).toEqual({ label: 'web.example.com', count: 3, uniqueIPs: 2 });
+  });
+
+  describe('endpoints', () => {
+    const event = (...meta: Array<[string, unknown]>) => ({ meta: meta.map(([key, value]) => ({ key, value })) });
+    const at = '2026-01-31T10:00:00.000Z';
+
+    it('normalizes recorded paths', () => {
+      expect(statisticsEndpoints(['/b?token=secret', '/b#x', ' /a ', 'https://example.com/c?d=/e', 'https://example.com', '["/d?1","/d?2",5]', '["/cut', 'admin', '', null, '?q']))
+        .toEqual(['/a', '/b', '/c', '/d']);
+      expect(statisticsEndpoints(['/Admin', '/admin'])).toEqual(['/Admin', '/admin']);
+      expect(statisticsEndpoints([`/${'a'.repeat(300)}`])[0]).toHaveLength(256);
+      expect(statisticsEndpoints(Array.from({ length: 80 }, (_, index) => `/${index}`))).toHaveLength(50);
+      expect(statisticsEndpoints(undefined)).toEqual([]);
+    });
+
+    it('captures the path fields of each parser, and the alert context only without event paths', () => {
+      const f = fixture();
+      // Unexpected shapes must not break the capture.
+      f.alert(7, { created_at: at });
+      f.source.db.prepare('UPDATE alerts SET extra_data = ?').run(JSON.stringify({ events: ['text', null, { meta: 'text' }, { meta: ['text', null, 1] }, { meta: null }], meta: 'text' }));
+      f.alert(8, { created_at: at, events: null });
+      configureStatisticsCapture(f.source.db, true);
+      f.alert(1, { created_at: at, events: [event(['httpUriPath', '/open-appsec'], ['uri', '/ignored'])] });
+      f.alert(2, { created_at: at, events: [event(['target_uri', '/appsec?a=1'])], meta: [{ key: 'target_uri', value: '["/context"]' }] });
+      f.alert(3, { created_at: at, events: [event(['http_path', '/log']), event(['http_path', '/log']), event(['service', 'http'])] });
+      f.alert(4, { created_at: at, events: [event(['httpUriPath', ' '], ['uri', '/in-band'])] });
+      f.alert(5, { created_at: at, events: [event(['service', 'http'])], meta: [{ key: 'target_uri', value: '["/context","/second"]' }] });
+      f.alert(6, { created_at: at, events: [event(['service', 'ssh'])] });
+      f.consolidate();
+      const result = f.query({ instance: 'default' });
+      expect(result.totals.alerts).toBe(8);
+      expect(result.endpoints.map((row) => row.label)).toEqual(['/appsec', '/context', '/in-band', '/log', '/open-appsec', '/second']);
+      expect(result.endpoints.every((row) => row.count === 1 && row.uniqueIPs === 1)).toBe(true);
+    });
+
+    it('keeps the paths of long lists, up to the limit per alert', () => {
+      const f = fixture(); configureStatisticsCapture(f.source.db, true);
+      const list = (count: number, prefix: string) => JSON.stringify(Array.from({ length: count }, (_, index) => `/${prefix}${index}-`.padEnd(224, 'a')));
+      f.alert(1, { created_at: at, scenario: 'context', events: [], meta: [{ key: 'target_uri', value: list(40, 'c') }] });
+      f.alert(2, { created_at: at, scenario: 'event', events: [event(['target_uri', list(80, 'e')])] });
+      f.consolidate();
+      const count = (scenario: string) => f.query({ instance: 'default', scenario, limit: 50 }).endpoints.length;
+      expect([count('context'), count('event')]).toEqual([40, 50]);
+    });
+
+    it('counts exactly the alerts and remediations of one endpoint, apart from otherwise equal alerts', () => {
+      const f = fixture(); configureStatisticsCapture(f.source.db, true);
+      const paths = (...list: string[]) => ({ created_at: at, events: list.map((path) => event(['http_path', path])) });
+      f.alert(1, paths('/.env', '/login')); f.alert(2, paths('/login', '/.env')); f.alert(3, paths('/login'));
+      f.alert(4, { ...paths('/login'), source: { ip: '1.2.3.5' } }); f.alert(5, { created_at: at });
+      f.alert(6, { ...paths('/.env'), created_at: '2026-01-30T10:00:00.000Z' });
+      f.decision(1, 1, { created_at: at }); f.decision(2, 3, { created_at: at });
+      f.consolidate();
+      const range = { from: '2026-01-31', to: '2026-01-31', instance: 'default' };
+      expect(f.query(range).totals.alerts).toBe(5);
+      expect(f.query(range).endpoints).toEqual([{ label: '/login', count: 4, uniqueIPs: 2 }, { label: '/.env', count: 2, uniqueIPs: 1 }]);
+      const filtered = f.query({ ...range, endpoint: '/.env' });
+      expect(filtered.totals).toMatchObject({ alerts: 2, uniqueIPs: 1, remediations: 1, decisions: 1 });
+      expect(filtered.previousTotals).toMatchObject({ alerts: 1 });
+      expect(filtered.granularity).toBe('hour');
+      expect(filtered.series.reduce((sum, row) => sum + (row.alerts ?? 0), 0)).toBe(2);
+      expect(filtered.series.reduce((sum, row) => sum + (row.decisions ?? 0), 0)).toBe(1);
+      expect(filtered.quietMachines).toEqual([]);
+      expect(f.query({ ...range, endpoint: '/login', ip: '1.2.3.5' }).totals.alerts).toBe(1);
+      expect(f.query({ ...range, endpoint: '/missing' }).totals.alerts).toBe(0);
+      const filters = { from: '2026-01-31', to: '2026-01-31', instance: 'default', simulation: 'all', limit: 10, endpoint: '/login' } satisfies StatisticsFilters;
+      const details = f.store.details(filters, { kind: 'ips' }, 365, ['default'], Date.parse(f.context.now));
+      expect(details.kind === 'ips' && details.ips.map((row) => [row.ip, row.alerts])).toEqual([['1.2.3.4', 3], ['1.2.3.5', 1]]);
+    });
+
+    it('links a decision captured after its alert to the endpoints and keeps them while in use', () => {
+      const f = fixture(); configureStatisticsCapture(f.source.db, true);
+      f.alert(1, { created_at: '2026-01-10T10:00:00.000Z', events: [event(['uri', '/old'])] });
+      f.alert(3, { created_at: '2026-01-10T10:00:00.000Z', events: [event(['uri', '/gone'])] });
+      f.consolidate();
+      f.decision(1, 1, { created_at: '2026-01-20T10:00:00.000Z' });
+      f.consolidate();
+      expect(f.query({ endpoint: '/old' }).totals).toMatchObject({ alerts: 1, remediations: 1, decisions: 1 });
+      f.store.prune('2026-01-15');
+      expect(f.store.hasExpired('2026-01-15')).toBe(false);
+      expect(f.store.db.prepare('SELECT path FROM endpoints').all()).toEqual([{ path: '/old' }]);
+      expect(f.query({ endpoint: '/old' }).totals.decisions).toBe(1);
+      f.store.reset();
+      expect(f.store.db.prepare('SELECT COUNT(*) AS n FROM endpoints').get()).toEqual({ n: 0 });
+    });
+
+    it('upgrades an archive without endpoints and charts them by day until hourly data has them', () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'statistics-endpoints-'));
+      const file = path.join(dir, 'statistics.db');
+      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+      const context: ConsolidationContext = { cutoff: '2026-01-01', epoch: 'e', enabled: false, caughtUp: true, coverageFrom: {}, instances: ['default'], now: '2026-01-31T12:00:00.000Z' };
+      const row = (identity: string, ...rest: unknown[]) => ({ seq: 1, identity, day: '2026-01-31', payload: JSON.stringify([1, 'a', at, 'default', '1.2.3.4', '', '', '', '', '', 'http', 0, 20, 'web', ...rest]) });
+      const first = new StatisticsStore(file);
+      first.consolidate([row('legacy')], context);
+      for (const table of ['cells', 'hours']) first.db.exec(`ALTER TABLE ${table} DROP COLUMN endpoint_set`);
+      first.db.exec('DROP TABLE endpoints');
+      first.close();
+      const upgraded = new StatisticsStore(file);
+      cleanups.push(() => upgraded.close());
+      // An observation without endpoints still adds to the cell archived before the upgrade.
+      upgraded.consolidate([row('legacy'), row('same'), row('new', null, ['/.env'])], context);
+      const query = (filters: Partial<StatisticsFilters>) => upgraded.query({ from: '2026-01-31', to: '2026-01-31', instance: 'all', simulation: 'all', limit: 10, ...filters }, 365, ['default'], Date.parse(context.now));
+      expect(query({}).totals.alerts).toBe(3);
+      expect(query({}).granularity).toBe('hour');
+      expect(query({}).endpoints).toEqual([{ label: '/.env', count: 1, uniqueIPs: 1 }]);
+      expect(query({ endpoint: '/.env' })).toMatchObject({ granularity: 'day', totals: { alerts: 1 } });
+      expect(upgraded.db.prepare('SELECT COUNT(*) AS n FROM cells').get()).toEqual({ n: 2 });
+    });
   });
 
   it('upgrades an existing clustered archive without losing historical counts or assuming targets', () => {

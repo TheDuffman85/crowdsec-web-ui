@@ -1400,6 +1400,8 @@
   "pages.statistics.hideDetails": "إخفاء التفاصيل",
   "pages.statistics.interval": "فاصل المهمة (5m–24h)",
   "pages.statistics.ipCount": "{count} عنوان IP",
+  "pages.statistics.topEndpoints": "أهم نقاط النهاية",
+  "pages.statistics.endpoint": "نقطة النهاية",
   "pages.statistics.lastAlert": "آخر تنبيه",
   "pages.statistics.lastDays": "آخر {count} يوم",
   "pages.statistics.lastSeen": "آخر ظهور",

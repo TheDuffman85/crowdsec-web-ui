@@ -22,14 +22,36 @@ const alertIdentity = (row: string) => `json_array('alert', ${row}.instance_id, 
 // whether the parent alert is cached when the decision is captured.
 const decisionIdentity = (row: string) => `json_array('decision', ${row}.instance_id, ${row}.upstream_id, ${row}.alert_upstream_id, ${row}.created_at)`;
 
+// Fields that hold the requested path, by parser: open-appsec, the AppSec
+// component and bot detection, HTTP access logs, and in-band AppSec rules.
+const PATH_FIELDS = ['httpUriPath', 'target_uri', 'http_path', 'uri'];
+// The type check comes first, as reading a key of a value that is no JSON object fails.
+const metaKey = "CASE WHEN m.type = 'object' THEN m.value ->> 'key' END";
+const pathValue = `COALESCE(${PATH_FIELDS.map((field) => `MAX(CASE WHEN ${metaKey} = '${field}' THEN NULLIF(trim(m.value ->> 'value'), '') END)`).join(', ')})`;
+const isPathField = `${metaKey} IN (${PATH_FIELDS.map((field) => `'${field}'`).join(', ')})`;
+// A cut JSON list could no longer be read, so the archive limits its paths instead.
+const boundedPath = "CASE WHEN substr(path, 1, 1) = '[' THEN path ELSE substr(path, 1, 8192) END";
+/**
+ * The distinct request paths of an alert as recorded, from its events or else
+ * from its context, whose values are JSON lists. The archive normalizes them.
+ */
+const requestPaths = (row: string) => `CASE WHEN json_valid(${row}.extra_data) THEN json(COALESCE(
+  NULLIF((SELECT json_group_array(path) FROM (SELECT DISTINCT ${boundedPath} AS path FROM (
+    SELECT ${pathValue} AS path FROM json_each(${row}.extra_data, '$.events') AS e, json_each(${row}.extra_data, e.fullkey || '.meta') AS m
+    WHERE ${isPathField} GROUP BY e.id) WHERE path IS NOT NULL LIMIT 200)), '[]'),
+  (SELECT json_group_array(${boundedPath}) FROM (SELECT ${pathValue} AS path
+    FROM json_each(${row}.extra_data, '$.meta') AS m WHERE ${isPathField}) WHERE path IS NOT NULL))) END`;
+
 // Versioned tuples avoid repeating field names in the transient journal. Fields
 // are only appended, so tuples already in the journal stay readable.
-// The last alert field is when copied source enrichment was observed (see
-// server/source-enrichment.ts), so the archive ranks a copy by its origin.
+// Alerts end with when copied source enrichment was observed (see
+// server/source-enrichment.ts), so the archive ranks a copy by its origin, and
+// with their request paths. Decisions take the paths of their archived alert.
 const alertPayload = (row: string) => `json_array(1, 'a',
   ${row}.created_at, ${row}.instance_id, ${row}.source_ip, ${row}.country, ${row}.source_as_number,
   ${row}.as_name, ${row}.machine_id, ${row}.machine, ${row}.scenario, ${row}.simulated, ${row}.events_count, ${row}.target,
-  CASE WHEN json_valid(${row}.source_extra_data) THEN json_extract(${row}.source_extra_data, '$.${COPIED_ENRICHMENT_AT}') END
+  CASE WHEN json_valid(${row}.source_extra_data) THEN json_extract(${row}.source_extra_data, '$.${COPIED_ENRICHMENT_AT}') END,
+  ${requestPaths(row)}
 )`;
 
 const decisionPayload = (row: string) => `json_array(1, 'd',
