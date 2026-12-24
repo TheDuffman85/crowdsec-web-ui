@@ -25,12 +25,14 @@ describe('utils', () => {
   test('getCountryName resolves display names and falls back safely', () => {
     expect(getCountryName('de')).toBe('Germany');
     expect(getCountryName('DE', 'zh')).toBe('德国');
+    expect(getCountryName('DE', 'zh-TW')).toBe('德國');
     expect(getCountryName(null)).toBeNull();
   });
 
   test('finds raw country codes from localized display names', () => {
     expect(getCountryCodesMatchingName('Germany')).toContain('DE');
     expect(getCountryCodesMatchingName('德国', 'zh')).toContain('DE');
+    expect(getCountryCodesMatchingName('德國', 'zh-TW')).toContain('DE');
     expect(getCountryCodesMatchingName('')).toEqual([]);
   });
 

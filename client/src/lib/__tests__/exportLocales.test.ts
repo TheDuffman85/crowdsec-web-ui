@@ -11,9 +11,10 @@ import pt from '../../locales/pt.json';
 import ptPT from '../../locales/pt-PT.json';
 import ru from '../../locales/ru.json';
 import zh from '../../locales/zh.json';
+import zhTW from '../../locales/zh-TW.json';
 import { EXPORT_FIELDS } from '../../../../shared/export';
 
-const locales = { ar, de, es, fr, hi, ja, ko, pt, 'pt-PT': ptPT, ru, zh };
+const locales = { ar, de, es, fr, hi, ja, ko, pt, 'pt-PT': ptPT, ru, zh, 'zh-TW': zhTW };
 
 const EXPORT_KEY_PATTERN = /^(?:pages\.settings\.export\w*|components\.export\.\w+)$/;
 
