@@ -1354,7 +1354,9 @@ const controller = createApp({
       headers: { 'content-type': 'text/plain; version=0.0.4' },
     });
   },
-  mqttPublishImpl: async () => {},
+  mqttOpen: async () => ({
+    publish: async () => {}, subscribe: async () => () => {}, closed: new Promise(() => {}), close: async () => {},
+  }),
 });
 
 function formatElapsed(ms: number): string {

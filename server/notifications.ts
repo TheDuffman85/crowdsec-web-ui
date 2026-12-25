@@ -29,9 +29,9 @@ import type {
   UpsertNotificationRuleRequest,
 } from '../shared/contracts';
 import { CrowdsecDatabase } from './database';
-import type { MqttPublishConfig } from './notifications/mqtt-client';
 import { lapiAvailabilityIncidentPrefix } from './notifications/incident-keys';
 import {
+  UNMIGRATED_MQTT_DESTINATION,
   getNotificationProvider,
   type NotificationProviderContext,
   type NotificationProviderPayload,
@@ -67,7 +67,9 @@ export interface NotificationServiceOptions {
   queryWorker?: Pick<DatabaseQueryWorker, 'all' | 'get'>;
   writeDatabase?: DatabaseWrite;
   fetchImpl?: FetchLike;
-  mqttPublishImpl?: (config: MqttPublishConfig, payload: string) => Promise<void>;
+  publishMqtt?: NotificationProviderContext['publishMqtt'];
+  /** Why an MQTT topic cannot be used by a destination, or null if it can. */
+  checkMqttTopic?: (topic: string) => string | null;
   sendTelegram?: NotificationProviderContext['sendTelegram'];
   updateChecker?: UpdateChecker;
   crowdsecUpdateChecker?: CrowdsecUpdateChecker;
@@ -145,7 +147,6 @@ export function createNotificationService(options: NotificationServiceOptions): 
     get: async <T>(sql: string, params: unknown[] = []) => database.db.prepare(sql).get(...params) as T,
   };
   const fetchImpl = options.fetchImpl || fetch;
-  const mqttPublishImpl = options.mqttPublishImpl;
   const updateChecker = options.updateChecker;
   const crowdsecUpdateChecker = options.crowdsecUpdateChecker;
   const getLapiStatus = options.getLapiStatus;
@@ -685,8 +686,14 @@ export function createNotificationService(options: NotificationServiceOptions): 
       throw new Error('Channel name is required');
     }
 
+    if (type === 'mqtt' && input.config && 'brokerUrl' in input.config) {
+      // Ignoring it would send the notifications to another broker than the one asked for.
+      throw new Error('The MQTT broker is set up under Settings → Integrations and not in a destination');
+    }
+    if (type === 'mqtt' && existing?.config.brokerUrl) throw new Error(UNMIGRATED_MQTT_DESTINATION);
     const config = provider.normalizeConfig(input.config, existing?.config);
-    const validationError = provider.validateConfig(config);
+    const validationError = provider.validateConfig(config)
+      ?? (type === 'mqtt' ? options.checkMqttTopic?.(String(config.topic)) : null);
     if (validationError) {
       throw new Error(validationError);
     }
@@ -1336,7 +1343,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       };
       await provider.send(channel, payload, {
         fetchImpl: options.fetchImpl || outboundGuard.fetch,
-        mqttPublishImpl,
+        publishMqtt: options.publishMqtt,
         sendTelegram: options.sendTelegram,
         assertHostAllowed: outboundGuard.assertHostAllowed,
         assertUrlAllowed: outboundGuard.assertUrlAllowed,

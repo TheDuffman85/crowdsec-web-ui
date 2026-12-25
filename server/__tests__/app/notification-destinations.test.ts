@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import path from 'path';
 import { CrowdsecDatabase } from '../../database';
-import type { MqttPublishConfig } from '../../notifications/mqtt-client';
+import { createFakeBroker } from '../mqtt/harness';
 import {
   createController,
   destroyTempDir,
@@ -228,7 +228,7 @@ describe('createApp notification destinations', () => {
       created_at: new Date().toISOString(),
     });
 
-    const mqttPublishes: Array<{ config: MqttPublishConfig; payload: string }> = [];
+    const broker = createFakeBroker();
     const { controller, database } = createController({
       env: {
         CROWDSEC_REFRESH_INTERVAL: '0',
@@ -243,10 +243,14 @@ describe('createApp notification destinations', () => {
         }
         return undefined;
       },
-      mqttPublishResolver: (config, payload) => {
-        mqttPublishes.push({ config, payload });
-      },
+      mqttOpen: broker.open,
     });
+    const saveBroker = await controller.fetch(new Request('http://localhost/crowdsec/api/mqtt/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection: { url: 'mqtt://broker.example.com:1883', username: 'ops', password: 'secret' } }),
+    }));
+    expect(saveBroker.status).toBe(200);
 
     const createChannel = await controller.fetch(
       new Request('http://localhost/crowdsec/api/notification-channels', {
@@ -256,14 +260,7 @@ describe('createApp notification destinations', () => {
           name: 'Primary MQTT',
           type: 'mqtt',
           enabled: true,
-          config: {
-            brokerUrl: 'mqtt://broker.example.com:1883',
-            topic: 'crowdsec/notifications',
-            keepaliveSeconds: 45,
-            connectTimeoutMs: 5000,
-            qos: 1,
-            retainEvents: true,
-          },
+          config: { topic: 'crowdsec/notifications', retainEvents: true },
         }),
       }),
     );
@@ -293,14 +290,11 @@ describe('createApp notification destinations', () => {
     const alerts = await controller.fetch(new Request('http://localhost/crowdsec/api/alerts'));
     expect(alerts.status).toBe(200);
 
-    expect(mqttPublishes).toHaveLength(1);
-    expect(mqttPublishes[0]?.config).toEqual(expect.objectContaining({
-      brokerUrl: 'mqtt://broker.example.com:1883',
-      topic: 'crowdsec/notifications',
-      qos: 1,
-      retainEvents: true,
-    }));
-    expect(JSON.parse(mqttPublishes[0]?.payload || '{}')).toEqual(expect.objectContaining({
+    expect(broker.connections).toEqual([
+      expect.objectContaining({ url: 'mqtt://broker.example.com:1883', username: 'ops', password: 'secret' }),
+    ]);
+    expect(broker.messages).toEqual([expect.objectContaining({ topic: 'crowdsec/notifications', retain: true })]);
+    expect(JSON.parse(broker.messages[0]!.payload)).toEqual(expect.objectContaining({
       title: 'MQTT threshold: threshold exceeded',
       severity: 'critical',
       channel_name: 'Primary MQTT',
@@ -309,8 +303,8 @@ describe('createApp notification destinations', () => {
 
     const testChannel = await controller.fetch(new Request(`http://localhost/crowdsec/api/notification-channels/${channelPayload.id}/test`, { method: 'POST' }));
     expect(testChannel.status).toBe(200);
-    expect(mqttPublishes).toHaveLength(2);
-    expect(JSON.parse(mqttPublishes[1]?.payload || '{}')).toEqual(expect.objectContaining({
+    expect(broker.messages).toHaveLength(2);
+    expect(JSON.parse(broker.messages[1]!.payload)).toEqual(expect.objectContaining({
       rule_name: 'Test notification',
       rule_type: 'test',
       severity: 'info',

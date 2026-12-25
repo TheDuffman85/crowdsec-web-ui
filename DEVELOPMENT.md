@@ -235,7 +235,7 @@ CrowdSec Web UI keeps normalized alert and decision history in SQLite.
 - SQLite reads and sync writes run in persistent subprocesses. Native SQLite statements cannot be interrupted reliably by terminating a JavaScript worker thread. On timeout, kill the owning subprocess and wait for its exit before admitting another writer; retiring read processes still count toward pool capacity until exit.
 - Keep transaction ownership and atomic publication intact. Never recover by clearing the refresh promise while its transaction is still running. Reconciliation metadata and data commit together, and failed refreshes retain their previous cursor.
 - Publication waits expire after the larger of `storage.queryTimeout` and `storage.analyticsQueryTimeout`, plus 30 seconds. Expired writers are removed from the lock queue before rollback, so they cannot later acquire and leak the publication lock.
-- GeoNames initialization and lookups fall back to coordinates after 30 seconds. A late successful initialization remains usable by future requests. MQTT delivery has a deadline covering connect, publish acknowledgement, and forced teardown.
+- GeoNames initialization and lookups fall back to coordinates after 30 seconds. A late successful initialization remains usable by future requests. Connecting to the MQTT broker, each publish acknowledgement, and closing the connection have their own deadlines.
 - Recovery tests must interrupt executing SQL as well as drop acknowledgements. Cover subsequent successful refreshes, queued writes, stale callbacks, startup/shutdown, and reader/writer ordering. Do not replace these checks with tests that only assert a timeout error.
 
 ### Memory

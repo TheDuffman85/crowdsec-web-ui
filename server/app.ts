@@ -57,7 +57,6 @@ import { createDashboardAuth } from './app-auth';
 import { createAuditLogger } from './audit-log';
 import { createNotificationService } from './notifications';
 import { LEGACY_LAPI_OUTAGE_INCIDENT_KEY, lapiOutageIncidentKey } from './notifications/incident-keys';
-import type { MqttPublishConfig } from './notifications/mqtt-client';
 import { createNotificationOutboundGuard } from './notifications/outbound-guard';
 import { createNotificationSecretStore } from './notifications/secret-store';
 import { createUpdateChecker, type UpdateCheckOverrides, type UpdateChecker } from './update-check';
@@ -85,6 +84,9 @@ import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
 import { createTelegramService } from './telegram/service';
 import { registerTelegramRoutes } from './telegram/routes';
+import type { MqttOpen } from './mqtt/client';
+import { registerMqttRoutes } from './mqtt/routes';
+import { createMqttService } from './mqtt/service';
 import { registerExportRoutes } from './app/export-routes';
 import { registerFilteredExportRoutes } from './app/filtered-export-routes';
 import { createAllowlistService, registerAllowlistRoutes, type AllowlistService } from './app/allowlists';
@@ -234,7 +236,7 @@ export interface CreateAppOptions {
   crowdsecUpdateChecker?: CrowdsecUpdateChecker;
   notificationFetchImpl?: FetchLike;
   metricsFetchImpl?: FetchLike;
-  mqttPublishImpl?: (config: MqttPublishConfig, payload: string) => Promise<void>;
+  mqttOpen?: MqttOpen;
   initialCacheState?: Partial<CacheState>;
   rootRedirectPath?: string;
   queryWorker?: DatabaseQueryWorker;
@@ -545,11 +547,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   const notificationService = createNotificationService({
     sendTelegram: (notification) => telegramService.sendNotification(notification),
+    publishMqtt: (message) => mqttService.publish(message),
+    checkMqttTopic: (topic) => mqttService.checkNotificationTopic(topic),
     database,
     queryWorker,
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
     fetchImpl: options.notificationFetchImpl,
-    mqttPublishImpl: options.mqttPublishImpl,
     updateChecker: checkForUpdates,
     crowdsecUpdateChecker: checkCrowdsecUpdates,
     getLapiStatus: () => lapiClient.getStatus(),
@@ -598,6 +601,18 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
     handleRequest: (request, env) => app.fetch(request, env),
     isValidIpOrRange: (value) => isValidIpOrRange(value),
+  });
+  const mqttService = createMqttService({
+    config,
+    database,
+    secretStore: notificationSecretStore,
+    outboundGuard: notificationOutboundGuard,
+    queryWorker: analyticsQueryWorker,
+    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    isComplete: (instanceIds) => cache.isInitialized
+      && instanceIds.every((id) => !historicalInstanceSyncPending.has(id) && syncService.isHistoryComplete(id)),
+    acquireRead: () => acquirePublishedRevisionRead(),
+    open: options.mqttOpen,
   });
 
   const app = new Hono();
@@ -1490,6 +1505,15 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     writeDatabase: (operation) => syncWorker.runExclusive(operation),
   });
 
+  registerMqttRoutes({
+    app,
+    basePath: config.basePath,
+    service: mqttService,
+    auth: dashboardAuth,
+    auditLog,
+    ensureCanManageSettings,
+  });
+
   registerExternalLinkRoutes({
     app,
     basePath: config.basePath,
@@ -2068,6 +2092,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       stopRefreshScheduler();
       stopHeartbeatScheduler();
       telegramService.stop();
+      void mqttService.stop();
       clearPendingAlertDeletionTimeout();
       for (const timer of instanceRefreshTimers.values()) clearTimeout(timer);
       instanceRefreshTimers.clear();
@@ -2092,6 +2117,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     if (stopped) return;
     statistics.start();
     telegramService.start();
+    cacheUpdateListeners.add(mqttService.refresh);
+    mqttService.start();
     if (!lapiClient.hasAuthConfig()) {
       console.warn('Cache initialization skipped - CrowdSec LAPI authentication not configured');
       return;

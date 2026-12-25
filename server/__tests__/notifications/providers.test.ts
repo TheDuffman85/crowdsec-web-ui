@@ -1,7 +1,8 @@
 import net from 'node:net';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import type { NotificationChannel } from '../../../shared/contracts';
 import { getNotificationProvider, STORED_SECRET_SENTINEL, type NotificationProviderPayload } from '../../notifications/providers';
+import type { MqttMessage } from '../../mqtt/client';
 
 const basePayload: NotificationProviderPayload = {
   title: 'Alert threshold exceeded',
@@ -379,44 +380,31 @@ describe('notification providers', () => {
     });
   });
 
-  test('mqtt provider validates config and publishes the expected payload', async () => {
+  test('mqtt provider holds only a topic and publishes the expected payload', async () => {
     const provider = getNotificationProvider('mqtt');
-    const config = provider.normalizeConfig({
-      brokerUrl: 'mqtt://broker.example.com:1883',
-      username: 'ops',
-      password: 'secret',
-      clientId: 'crowdsec-web-ui',
-      keepaliveSeconds: 45,
-      connectTimeoutMs: 5000,
-      qos: 1,
-      topic: 'crowdsec/notifications',
-      retainEvents: true,
-    });
-
+    const config = provider.normalizeConfig({ password: 'secret', topic: 'crowdsec/notifications', retainEvents: true });
+    expect(config).toEqual({ topic: 'crowdsec/notifications', retainEvents: true });
     expect(provider.validateConfig(config)).toBeNull();
+    expect(provider.validateConfig({ topic: 'crowdsec/#' })).toBe('MQTT topic must not contain MQTT wildcards');
+    expect(provider.validateConfig({})).toBe('MQTT topic is required');
 
-    const published: Array<{ config: unknown; payload: string }> = [];
-    await provider.send(createChannel('mqtt', config), basePayload, {
-      fetchImpl: async () => Response.json({}),
-      assertHostAllowed: async () => {},
-      assertUrlAllowed: async () => {},
-      mqttPublishImpl: async (publishConfig, payload) => {
-        published.push({ config: publishConfig, payload });
-      },
-    });
+    const publishMqtt = vi.fn(async (_message: MqttMessage) => {});
+    const context = { fetchImpl: async () => Response.json({}), assertHostAllowed: async () => {}, assertUrlAllowed: async () => {} };
+    await provider.send(createChannel('mqtt', config), basePayload, { ...context, publishMqtt });
 
-    expect(published).toHaveLength(1);
-    expect(published[0]?.config).toEqual(expect.objectContaining({
-      brokerUrl: 'mqtt://broker.example.com:1883',
-      topic: 'crowdsec/notifications',
-      retainEvents: true,
-      qos: 1,
-    }));
-    expect(JSON.parse(published[0]?.payload || '{}')).toEqual(expect.objectContaining({
+    expect(publishMqtt).toHaveBeenCalledExactlyOnceWith({ topic: 'crowdsec/notifications', payload: expect.any(String), retain: true });
+    expect(JSON.parse(publishMqtt.mock.calls[0]![0].payload)).toEqual(expect.objectContaining({
       severity: 'warning',
       channel_name: 'Ops',
       rule_name: 'Alert threshold',
       metadata: { matched_alerts: 25 },
     }));
+    await expect(provider.send(createChannel('mqtt', config), basePayload, context)).rejects.toThrow('MQTT is not available');
+
+    // The migration to the common broker failed, which can be another one.
+    const old = provider.normalizeConfig({ brokerUrl: 'mqtt://user:secret@old', topic: 'crowdsec/notifications' });
+    await expect(provider.send(createChannel('mqtt', old), basePayload, { ...context, publishMqtt })).rejects.toThrow('still has its own MQTT broker');
+    expect(publishMqtt).toHaveBeenCalledOnce();
+    expect(provider.maskConfig(old)).toEqual({ topic: 'crowdsec/notifications', retainEvents: false });
   });
 });

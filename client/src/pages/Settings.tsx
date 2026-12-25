@@ -27,6 +27,7 @@ import { ExternalLinksSettings } from "../components/ExternalLinksSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
 import { TelegramLinkSettings } from "../components/TelegramLinkSettings";
 import { TelegramSettings } from "../components/TelegramSettings";
+import { MqttSettings } from "../components/MqttSettings";
 import { THEME_MODES, type BrandingTheme } from "../../../shared/branding-theme";
 import {
     ACCEPTED_APP_LOGO_TYPES,
@@ -1709,11 +1710,17 @@ export function Settings() {
             )}
 
             {activeTab === 'integrations' && (
-                <TabPanel idPrefix="settings" id="integrations">
+                <TabPanel idPrefix="settings" id="integrations" className="space-y-6">
                     <TelegramSettings
                         inputClass={inputClass}
                         labelClass={labelClass}
                         renderManagedLock={renderManagedLock}
+                        showToast={showToast}
+                    />
+                    <MqttSettings
+                        instances={config?.instances ?? []}
+                        inputClass={inputClass}
+                        labelClass={labelClass}
                         showToast={showToast}
                     />
                 </TabPanel>

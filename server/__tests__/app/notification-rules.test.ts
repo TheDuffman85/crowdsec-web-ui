@@ -1,7 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import path from 'path';
 import { CrowdsecDatabase } from '../../database';
-import type { MqttPublishConfig } from '../../notifications/mqtt-client';
 import {
   createController,
   destroyTempDir,

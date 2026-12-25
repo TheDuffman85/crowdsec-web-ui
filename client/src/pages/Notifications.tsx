@@ -214,7 +214,7 @@ function generateChannelName(form: ChannelFormState, t: (key: string) => string)
   if (form.type === 'apprise') detail = setting('appriseMode') === 'urls' ? hostAndPath(setting('appriseUrl')) : setting('appriseKey');
   if (form.type === 'gotify') detail = hostAndPath(setting('gotifyUrl'));
   if (form.type === 'email') detail = setting('emailTo').split(/[;,]/)[0].trim();
-  if (form.type === 'mqtt') detail = setting('topic') || hostAndPath(setting('brokerUrl'));
+  if (form.type === 'mqtt') detail = setting('topic');
   if (form.type === 'telegram') detail = setting('telegramChatId');
   if (form.type === 'webhook') detail = hostAndPath(setting('url'));
   return formatGeneratedName(fallback, [detail]);
@@ -2172,26 +2172,8 @@ function MqttChannelFields({ config, onSetForm }: { config: MqttConfig; onSetFor
 
   return (
     <div className="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700">
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="md:col-span-2">
-          <LabeledInput label={t('pages.notifications.brokerUrl')} value={config.brokerUrl} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), brokerUrl: value }))} placeholder="mqtt://broker.example.com:1883" />
-        </div>
-        <LabeledInput label={t('pages.notifications.username')} value={config.username} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), username: value }))} />
-        <SecretInput label={t('pages.notifications.password')} value={config.password} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), password: value || current.password }))} />
-        <LabeledInput label={t('pages.notifications.clientId')} value={config.clientId} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), clientId: value }))} />
-        <label className="space-y-2 text-sm">
-          <span className="font-medium">QoS</span>
-          <select value={String(config.qos)} onChange={(event) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), qos: event.target.value === '0' ? 0 : 1 }))} className="w-full rounded-lg border border-gray-300 px-3 py-2 dark:border-gray-700 dark:bg-gray-900">
-            <option value="0">0</option>
-            <option value="1">1</option>
-          </select>
-        </label>
-        <LabeledInput label={t('pages.notifications.keepaliveSeconds')} type="number" value={config.keepaliveSeconds} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), keepaliveSeconds: Number(value || '0') }))} />
-        <LabeledInput label={t('pages.notifications.connectTimeoutMs')} type="number" value={config.connectTimeoutMs} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), connectTimeoutMs: Number(value || '0') }))} />
-        <div className="md:col-span-2">
-          <LabeledInput label={t('pages.notifications.topic')} value={config.topic} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), topic: value }))} placeholder="crowdsec/notifications" />
-        </div>
-      </div>
+      <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.mqttHelp')}</p>
+      <LabeledInput label={t('pages.notifications.topic')} value={config.topic} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), topic: value }))} placeholder="crowdsec/notifications" />
       <label className="flex items-center gap-3 rounded-lg border border-gray-200 p-3 text-sm dark:border-gray-700">
         <Switch id="mqtt-retain-events" checked={config.retainEvents} onCheckedChange={(checked) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), retainEvents: checked }))} />
         <span className="font-medium">{t('pages.notifications.retainMqttPayloads')}</span>

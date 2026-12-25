@@ -20,7 +20,8 @@ export type AuditAction =
   | 'user.telegram-update'
   | 'user.telegram-unlink'
   | 'user.delete'
-  | 'telegram.settings-update';
+  | 'telegram.settings-update'
+  | 'mqtt.settings-update';
 export type AuditOutcome = 'success' | 'partial' | 'failure' | 'queued';
 
 export interface AuditActor {

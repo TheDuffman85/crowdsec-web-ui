@@ -1,4 +1,5 @@
 import type { AlertMetaValue, NotificationChannelType } from '../types';
+import { checkMqttTopic } from '../../../shared/mqtt';
 import { TELEGRAM_CHAT_ID_PATTERN } from '../../../shared/telegram';
 
 export const STORED_SECRET_SENTINEL = '(stored)';
@@ -59,13 +60,6 @@ export interface NtfyConfig {
 }
 
 export interface MqttConfig {
-  brokerUrl: string;
-  username: string;
-  password: string;
-  clientId: string;
-  keepaliveSeconds: number;
-  connectTimeoutMs: number;
-  qos: 0 | 1;
   topic: string;
   retainEvents: boolean;
 }
@@ -195,17 +189,7 @@ export function defaultNtfyConfig(): NtfyConfig {
 }
 
 export function defaultMqttConfig(): MqttConfig {
-  return {
-    brokerUrl: '',
-    username: '',
-    password: '',
-    clientId: '',
-    keepaliveSeconds: 60,
-    connectTimeoutMs: 10000,
-    qos: 1,
-    topic: '',
-    retainEvents: false,
-  };
+  return { topic: '', retainEvents: false };
 }
 
 export function defaultWebhookConfig(): WebhookConfig {
@@ -304,17 +288,7 @@ export function coerceNtfyConfig(config: unknown): NtfyConfig {
 
 export function coerceMqttConfig(config: unknown): MqttConfig {
   const raw = asRecord(config);
-  return {
-    brokerUrl: stringValue(raw.brokerUrl),
-    username: stringValue(raw.username),
-    password: stringValue(raw.password),
-    clientId: stringValue(raw.clientId),
-    keepaliveSeconds: numberValue(raw.keepaliveSeconds, 60),
-    connectTimeoutMs: numberValue(raw.connectTimeoutMs, 10000),
-    qos: numberValue(raw.qos, 1) === 0 ? 0 : 1,
-    topic: stringValue(raw.topic),
-    retainEvents: booleanValue(raw.retainEvents),
-  };
+  return { topic: stringValue(raw.topic), retainEvents: booleanValue(raw.retainEvents) };
 }
 
 function normalizeWebhookField(value: unknown): WebhookField {
@@ -467,28 +441,7 @@ export function validateNotificationChannelConfig(type: NotificationChannelType,
     return null;
   }
 
-  if (type === 'mqtt') {
-    const mqtt = coerceMqttConfig(config);
-    if (!mqtt.brokerUrl.trim()) return 'MQTT broker URL is required';
-    try {
-      const parsed = new URL(mqtt.brokerUrl);
-      if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(parsed.protocol)) {
-        return 'MQTT broker URL must use mqtt://, mqtts://, ws://, or wss://';
-      }
-      if (!parsed.hostname) {
-        return 'MQTT broker URL must include a hostname';
-      }
-    } catch {
-      return 'Invalid MQTT broker URL';
-    }
-    if (!mqtt.topic.trim()) return 'MQTT topic is required';
-    if (mqtt.topic.includes('#') || mqtt.topic.includes('+')) return 'MQTT topic must not contain MQTT wildcards';
-    if (mqtt.topic.startsWith('/') || mqtt.topic.endsWith('/')) return 'MQTT topic must not start or end with a slash';
-    if (mqtt.topic.includes('//')) return 'MQTT topic must not contain empty topic levels';
-    if (mqtt.keepaliveSeconds < 1 || mqtt.keepaliveSeconds > 3600) return 'Keepalive must be between 1 and 3600 seconds';
-    if (mqtt.connectTimeoutMs < 1000 || mqtt.connectTimeoutMs > 120000) return 'Connect timeout must be between 1000 and 120000 ms';
-    return null;
-  }
+  if (type === 'mqtt') return checkMqttTopic(coerceMqttConfig(config).topic, 'MQTT topic');
 
   const webhook = coerceWebhookConfig(config);
   if (!webhook.url.trim()) return 'Webhook URL is required';

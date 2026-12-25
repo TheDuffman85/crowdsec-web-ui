@@ -498,6 +498,8 @@ Channel create/update body:
 
 Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `webhook`.
 
+An `mqtt` channel has the config `topic` and `retainEvents`. It uses the broker from `/api/mqtt/settings`; a `brokerUrl` is refused, and so is a topic of the published dashboard data.
+
 A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 
 Rule create/update body:
@@ -519,6 +521,47 @@ Rule create/update body:
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 
 Supported severities: `info`, `warning`, `critical`.
+
+## MQTT
+
+Only administrators can use these endpoints. All of them are blocked in read-only mode.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/mqtt/settings` | `connection` (`null` without a broker, and otherwise with `passwordStored` instead of the password), `publishing`, `homeAssistant`, `status` (`connected`, `disconnected`, or `idle` while nothing is published), and `error`. |
+| PUT | `/api/mqtt/settings` | Save `connection` and, if given, `publishing` and `homeAssistant`. Returns the same as `GET`, before a changed connection is established. |
+| DELETE | `/api/mqtt/settings` | Remove the broker, stop publishing, and remove the published data from the broker. |
+| POST | `/api/mqtt/test` | Try the connection in the body, which has the fields of `connection`, without saving it. Returns `success` and, if it failed, `error`. |
+
+```json
+{
+  "connection": {
+    "url": "mqtt://broker.example.com:1883",
+    "username": "crowdsec",
+    "password": "secret",
+    "clientId": "",
+    "keepaliveSeconds": 60,
+    "connectTimeoutMs": 10000,
+    "qos": 1
+  },
+  "publishing": {
+    "enabled": true,
+    "baseTopic": "crowdsec",
+    "alerts": true,
+    "decisions": true,
+    "topLists": ["countries", "scenarios", "as", "ips", "targets", "machines"],
+    "instanceIds": null,
+    "perInstance": false
+  },
+  "homeAssistant": {
+    "enabled": true,
+    "name": "CrowdSec Web UI",
+    "discoveryPrefix": "homeassistant"
+  }
+}
+```
+
+Without `password`, the stored one is kept; an empty one removes it. When `url` differs from the stored one, `password` is required, also for a test, so that the stored password is never sent to another broker. `instanceIds` is `null` for all instances. `homeAssistant.enabled` needs `publishing.enabled`.
 
 ## Telegram
 

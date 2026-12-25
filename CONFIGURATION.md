@@ -128,7 +128,7 @@ All of these except `telegram.serverUrl` can also be set under **Settings → In
 
 ### Audit log
 
-User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to the Telegram bot settings (`telegram.settings-update`, without the token) are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
+User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to the Telegram bot (`telegram.settings-update`) and MQTT settings (`mqtt.settings-update`), without the token or password, are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
 
 ```
 [audit] {"time":"2026-08-17T01:30:00.000Z","user":"tommy","role":"admin","action":"decision.add","ip":"192.0.2.10","type":"ban","scenario":"manual/web-ui","duration":"4h","reason":"manual","instances":["CrowdSec"],"outcome":"success"}
@@ -777,7 +777,7 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 | Gotify | Gotify URL, app token, and priority (`auto` or explicit integer). Auto priority maps `info` to `5`, `warning` to `7`, and `critical` to `10`. |
 | ntfy | Server URL, topic, optional access token, and priority (`auto`, `min`, `low`, `default`, `high`, `urgent`). Auto priority maps `info` to `default`, `warning` to `high`, and `critical` to `urgent`. |
 | Telegram | Chat ID or public `@name`, optional topic ID, and silent delivery. Messages are sent by the bot set up under **Settings → Integrations**, so there is no token per destination. **Connect chat** fills in the IDs of a private chat, group, or topic. For a channel, make the bot an administrator and enter the channel's ID or `@name`. |
-| MQTT | Generic publish-only output with broker URL, optional username/password/client ID, QoS `0` or `1`, keepalive, connect timeout, topic, and retain flag. It does not include Home Assistant discovery, entity sync, or command handling. |
+| MQTT | Topic and retain flag. Messages are sent to the broker set up under **Settings → Integrations**; see [MQTT and Home Assistant](#mqtt-and-home-assistant). |
 | Webhook | Custom HTTP delivery with method (`POST`, `PUT`, `PATCH`), URL, optional query parameters/headers, auth (none, bearer token, or basic auth), body mode (`JSON`, `Text`, `Form`), timeout, retries, retry delay, and optional insecure TLS for trusted self-signed HTTPS endpoints. |
 
 #### Payloads and security
@@ -789,7 +789,46 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 - `notifications.allowPrivateAddresses: false` blocks private, loopback, and link-local destinations; default: `true`. Hostnames are checked when the connection is made, so a DNS change cannot point a destination at a blocked address. IPv4 addresses embedded in IPv6 forms (for example `::ffff:7f00:1`) are blocked like their IPv4 equivalents.
 - Apprise, Gotify, and ntfy follow only same-origin `307`/`308` redirects, and each redirect target is checked again.
 - Telegram messages are plain text with a bold title, cut at 4,096 characters. If Telegram asks to slow down for up to 60 seconds, the message is sent again after that time, at most twice.
-- Home Assistant discovery/state and inbound MQTT commands are not supported.
+
+## MQTT and Home Assistant
+
+The web UI connects to one MQTT broker. It sends [notifications](#destinations) there and can publish the numbers of the dashboard, which Home Assistant can add as sensors. It only publishes: nobody can change anything in CrowdSec through MQTT.
+
+### Connect a broker
+
+1. Enter the broker under **Settings → Integrations** and choose **Test connection**. The URL starts with `mqtt://`, `mqtts://`, `ws://`, or `wss://`; username and password have their own fields. The password is stored encrypted.
+2. For notifications, add an **MQTT** destination under **Notifications** and enter a topic.
+3. Turn on **Publish dashboard data** and choose what to publish.
+4. Turn on **Add to Home Assistant**. Home Assistant needs its [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) connected to the same broker.
+
+The web UI connects for each notification, and stays connected while it publishes dashboard data. `notifications.allowPrivateAddresses` also applies to the broker.
+
+Older versions stored a broker with every MQTT destination. The first start of this version moves the broker of the first enabled destination to **Settings → Integrations**. Destinations with another broker or login are turned off, because there is only one broker now, and the log names them. If a destination cannot be moved, for example because the encryption key has changed, it sends nothing until the broker is saved under **Settings → Integrations**.
+
+### Published data
+
+All topics start with the base topic, by default `crowdsec`. Every installation on a broker needs its own base topic.
+
+| Topic | Content |
+| --- | --- |
+| `crowdsec/status` | `online`, or `offline` when the web UI is stopped or has lost its connection |
+| `crowdsec/alerts` | `{"count": 42, "simulated": 2, "period": "168h"}` |
+| `crowdsec/decisions` | `{"count": 7, "simulated": 0}` |
+| `crowdsec/top/<list>` | `{"entries": [{"label": "Germany", "value": "DE", "count": 12}], "period": "168h"}` with up to ten entries. Lists: `countries`, `scenarios`, `as`, `ips`, `targets`, and `machines`. |
+| `crowdsec/instances/<id>/…` | The same topics for a single instance, with **Also publish each instance on its own** |
+
+- `count` includes simulated entries; `simulated` says how many. Decisions are counted without duplicates, once per instance.
+- `period` is [`crowdsec.sync.lookback`](#global-synchronization), the time the alerts are from.
+- Messages are retained and sent when a value changes. Expired decisions are noticed within a minute.
+- As long as the history of a counted instance is not completely synchronized, for example after the first start, the last published values stay. Data of other instances published on their own is not affected.
+- MQTT notification destinations cannot use these topics.
+- Everyone who can read these topics sees the data, whatever [instances](#instance-access) their account in the web UI has. The top lists contain IP addresses and the names of your machines. Limit access on the broker or leave lists out.
+
+### Home Assistant
+
+Home Assistant adds one device with a sensor for each chosen value, and one more device per instance if instances are published on their own. The state of a top list is its first entry; the attribute `entries` contains the whole list. The sensors become unavailable when the web UI is offline.
+
+Turning off a value, publishing, or the broker removes its topics and sensors. If the old broker cannot be reached at that moment, the web UI tries again every hour for up to 30 days.
 
 ## Telegram bot
 
