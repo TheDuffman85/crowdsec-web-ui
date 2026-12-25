@@ -29,13 +29,15 @@ export function createFakeTelegram() {
     const ok = (result: unknown) => Response.json({ ok: true, result }, { headers: { date: new Date().toUTCString() } });
     if (method === 'getMe') return ok({ id: 1, is_bot: true, first_name: 'Test', username: 'csw_test_bot' });
     if (method === 'getUpdates') {
+      // Like Telegram, delivers an update again until a request with a higher offset confirms it.
+      while (body.offset !== undefined && updates.length > 0 && updates[0].update_id < body.offset) updates.shift();
       if (updates.length === 0 && body.timeout > 0) {
         await new Promise<void>((resolve, reject) => {
           release = resolve;
           init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
         });
       }
-      return ok(updates.splice(0));
+      return ok(updates.slice(0, 100));
     }
     if (method === 'sendMessage') return ok({ message_id: messageId += 1 });
     return ok(true);
@@ -63,13 +65,16 @@ export function cleanUp(): void {
 
 export function start(options: { env?: Record<string, string | undefined> } & Omit<ControllerOptions, 'env'> = {}) {
   const telegram = createFakeTelegram();
-  started = createController({
+  const create = (overrides: ControllerOptions = {}) => createController({
     ...options,
-    env: { AUTH_ENABLED: 'true', ...options.env },
+    ...overrides,
+    env: { AUTH_ENABLED: 'true', ...options.env, ...overrides.env },
     initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
     notificationFetchResolver: telegram.resolver,
   });
-  const { controller, database } = started;
+  started = create();
+  const { database } = started;
+  let { controller } = started;
   seedAlert(database, sampleAlert());
   const users = {} as Record<Role, { id: number; cookie: string }>;
   for (const role of ['admin', 'operator', 'read-only'] as const) {
@@ -77,6 +82,13 @@ export function start(options: { env?: Record<string, string | undefined> } & Om
     users[role] = { id, cookie: createAuthSessionCookie(database, { userId: id, username: role, role, authMethod: 'password' }) };
   }
   controller.startBackgroundTasks();
+  /** Starts the application again with the same database, optionally with another configuration. */
+  const restart = (env: Record<string, string | undefined> = {}) => {
+    controller.stopBackgroundTasks();
+    started = create({ database, env });
+    ({ controller } = started);
+    controller.startBackgroundTasks();
+  };
 
   const api = async (role: Role, path: string, method = 'GET', body?: unknown) => {
     const response = await controller.fetch(new Request(`${API}${path}`, {
@@ -119,7 +131,7 @@ export function start(options: { env?: Record<string, string | undefined> } & Om
     sendTap(telegramId, buttonOf(answer, label));
     return nextAnswer(before);
   };
-  return { ...started, telegram, users, api, setUp, link, say, tap, sendTap, answers };
+  return { ...started, restart, telegram, users, api, setUp, link, say, tap, sendTap, answers };
 }
 
 export function buttonsOf(answer: any): string[] {

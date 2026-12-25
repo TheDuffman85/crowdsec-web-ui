@@ -58,6 +58,8 @@ import type { DatabaseQueryWorker } from './query-worker-client';
 import type { DatabaseWrite } from './sync-worker-client';
 
 const NOTIFICATION_WRITE_BATCH_SIZE = 100;
+/** Destinations that send through an integration, which can be turned off in Settings. */
+const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram'];
 
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type RuleConfigInput = NotificationRuleConfig | Record<string, AlertMetaValue>;
@@ -71,6 +73,8 @@ export interface NotificationServiceOptions {
   /** Why an MQTT topic cannot be used by a destination, or null if it can. */
   checkMqttTopic?: (topic: string) => string | null;
   sendTelegram?: NotificationProviderContext['sendTelegram'];
+  /** Why nothing is sent to destinations of a type, because their integration is turned off, or null if it is on. */
+  describeTurnedOff?: (type: NotificationChannelType) => string | null;
   updateChecker?: UpdateChecker;
   crowdsecUpdateChecker?: CrowdsecUpdateChecker;
   getLapiStatus?: () => LapiStatus;
@@ -181,7 +185,11 @@ export function createNotificationService(options: NotificationServiceOptions): 
   };
 
   function listSettings(): NotificationSettingsResponse {
-    return { channels: loadChannels(true), rules: loadRules() };
+    return {
+      channels: loadChannels(true),
+      turned_off_types: INTEGRATION_CHANNEL_TYPES.filter((type) => options.describeTurnedOff?.(type)),
+      rules: loadRules(),
+    };
   }
 
   function visibleNotificationIds(ids: string[], instanceIds: string[]): string[] {
@@ -437,7 +445,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
       return;
     }
 
-    const activeChannels = loadChannels(false).filter((channel) => channel.enabled);
+    // What is found now is not sent through an integration that is off now, even if it is turned on again before its turn comes.
+    const activeChannels = loadChannels(false).filter((channel) => channel.enabled && !options.describeTurnedOff?.(channel.type));
     const timestamp = now.toISOString();
     const t = getServerTranslator(database);
     for (const rule of rules) {
@@ -483,7 +492,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
         const deliveries: NotificationDeliveryResult[] = [];
         const candidateSeverity = candidate.severity || rule.severity;
         for (const channel of activeChannels.filter((item) => rule.channel_ids.includes(item.id))) {
-          deliveries.push(await sendToChannel(channel, candidate, candidateSeverity, rule));
+          const delivery = await sendToChannel(channel, candidate, candidateSeverity, rule);
+          // Like a destination that is disabled itself, one whose integration is turned off does not count.
+          if (delivery.status !== 'skipped') deliveries.push(delivery);
         }
 
         // Later evaluations do not resend, so a failed or missing delivery has to stay unread in the app.
@@ -1325,6 +1336,14 @@ export function createNotificationService(options: NotificationServiceOptions): 
     rule?: NotificationDeliveryRuleContext,
   ): Promise<NotificationDeliveryResult> {
     const attemptedAt = new Date().toISOString();
+    const skipIfTurnedOff = (): NotificationDeliveryResult | null => {
+      const error = options.describeTurnedOff?.(channel.type);
+      return error
+        ? { channel_id: channel.id, channel_name: channel.name, channel_type: channel.type, status: 'skipped', attempted_at: attemptedAt, error }
+        : null;
+    };
+    const skipped = skipIfTurnedOff();
+    if (skipped) return skipped;
     try {
       const provider = getNotificationProvider(channel.type);
       const payload: NotificationProviderPayload = {
@@ -1359,6 +1378,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
         attempted_at: attemptedAt,
       };
     } catch (error) {
+      // It may have been turned off while this was sent.
+      const stopped = skipIfTurnedOff();
+      if (stopped) return stopped;
       logNotificationDeliveryFailure(channel, rule, error);
       return {
         channel_id: channel.id,

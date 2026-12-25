@@ -3,6 +3,7 @@ import {
   TELEGRAM_ACTIONS,
   type TelegramAccount, type TelegramAuthKind, type TelegramBotProblem, type TelegramConnectStart, type TelegramConnectStatus,
   type TelegramConnectedChat, type TelegramLinkAttempt, type TelegramLinkStart, type TelegramLinkSummary, type TelegramSettings,
+  type UpdateTelegramSettingsRequest,
 } from '../../shared/telegram';
 import type { DashboardAuth } from '../app-auth';
 import type { AuditLogger } from '../audit-log';
@@ -15,11 +16,13 @@ import { TelegramApiError, createTelegramApi, telegramDisplayName, type Telegram
 import { createTelegramBot, type TelegramBot } from './bot';
 import { createTelegramGateway } from './gateway';
 import { sendTelegramNotification, type TelegramNotification } from './notification';
-import { TelegramSettingsError, createTelegramSettingsStore } from './settings';
+import { TELEGRAM_TURNED_OFF, TelegramSettingsError, createTelegramSettingsStore } from './settings';
 
 const CODE_LIFETIME_MS = 5 * 60_000;
 const MAX_CODES = 200;
 const POLL_SECONDS = 50;
+/** How many updates Telegram returns at most at once. */
+const UPDATE_BATCH_SIZE = 100;
 const MAX_BACKOFF_MS = 60_000;
 const REMINDER_INTERVAL_MS = 60 * 60_000;
 const REMINDER_DAYS = [1, 7];
@@ -63,6 +66,8 @@ export interface TelegramService {
   managed: ReturnType<typeof createTelegramSettingsStore>['managed'];
   status: () => { tokenConfigured: boolean; botUsername: string | null; problem: TelegramBotProblem | null };
   updateSettings: (input: unknown) => Promise<{ changed: string[] }>;
+  /** Why nothing is sent although a bot is set up, or null while Telegram is turned on. */
+  describeTurnedOff: () => string | null;
   sendNotification: (notification: TelegramNotification) => Promise<void>;
   startChatConnect: (userId: number) => Promise<TelegramConnectStart>;
   getChatConnect: (userId: number, id: string) => TelegramConnectStatus;
@@ -121,7 +126,7 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
     api: TelegramApi;
     bot: TelegramBot;
     username: string | null;
-    /** Set once the bot was removed or replaced. Nothing runs or is sent through it after that. */
+    /** Set once the bot was removed, replaced, or turned off. Nothing runs or is sent through it after that. */
     closed: boolean;
   }
   let connection: Connection | null = null;
@@ -131,14 +136,16 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
   let reminderTimer: ReturnType<typeof setInterval> | null = null;
 
   const settings = () => store.get();
-  const botActionsOn = () => auth.enabled && settings().actions.view;
+  const describeTurnedOff = () => (!settings().enabled && store.token() ? TELEGRAM_TURNED_OFF : null);
+  const botActionsOn = () => auth.enabled && settings().enabled && settings().actions.view;
 
   function connect(token: string): Connection {
     const client = createTelegramApi({ token, serverUrl: config.telegram.serverUrl, fetchImpl: options.fetchImpl });
     const api: TelegramApi = {
       now: client.now,
+      maxClockOffset: client.maxClockOffset,
       call: async (...args) => {
-        if (created.closed) throw new TelegramApiError('The bot was removed or replaced', 0);
+        if (created.closed) throw new TelegramApiError(describeTurnedOff() ?? 'The bot was removed or replaced', 0);
         return client.call(...args);
       },
     };
@@ -167,9 +174,9 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
     return created;
   }
 
-  /** The connection for the configured token; a changed token gets a new one. */
+  /** The connection for the configured token; a changed token gets a new one. None while Telegram is turned off. */
   function current(): Connection | null {
-    const token = store.token();
+    const token = settings().enabled ? store.token() : null;
     if (!token) return null;
     if (connection?.token !== token) connection = connect(token);
     return connection;
@@ -227,20 +234,42 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
     const { signal } = controller;
     let offset: number | undefined;
     let failures = 0;
+    // After Telegram was turned on again, what was sent before that is dropped. That is stored until
+    // Telegram has been told so, because until then it delivers those messages again, also after a restart.
+    let isCaughtUp = false;
+    let isFresh = false;
+    let isDropConfirmed = false;
+    const confirmDropped = () => {
+      const resumedAt = store.resumedAt();
+      isDropConfirmed = true;
+      // If this cannot be saved, the next answer tries again.
+      if (resumedAt !== null) void writeDatabase(() => store.finishResuming(resumedAt)).catch(() => {});
+    };
     while (!signal.aborted && isListeningNeeded()) {
       try {
         await identify(target, signal);
+        const resumedAt = store.resumedAt();
+        const isConfirming = isCaughtUp;
         const updates = await target.api.call<TelegramUpdate[]>('getUpdates', {
           ...(offset === undefined ? {} : { offset }),
-          timeout: POLL_SECONDS,
+          // What is waiting comes at once, and must not be mixed with what is sent from now on.
+          timeout: resumedAt !== null && !isDropConfirmed ? 0 : POLL_SECONDS,
           allowed_updates: ['message', 'callback_query'],
         }, { timeoutMs: (POLL_SECONDS + 15) * 1_000, signal });
+        // Turned off or replaced in the meantime. Telegram delivers these again if the bot is still in use.
+        if (signal.aborted) return;
         failures = 0;
         problem = null;
-        for (const update of Array.isArray(updates) ? updates : []) {
+        const received = Array.isArray(updates) ? updates : [];
+        for (const update of received) {
           offset = update.update_id + 1;
-          void target.bot.handleUpdate(update);
+          // Updates come in order, so everything after a new one is new as well.
+          isFresh ||= resumedAt === null || isCaughtUp || isSentAfter(update, resumedAt, target.api);
+          // Connect codes cannot be from the time it was turned off, because that removes them.
+          if (isFresh || hasOpenCode(update)) void target.bot.handleUpdate(update);
         }
+        if (isConfirming || received.length === 0) confirmDropped();
+        if (received.length < UPDATE_BATCH_SIZE) isCaughtUp = true;
       } catch (error) {
         if (signal.aborted) return;
         failures += 1;
@@ -256,11 +285,31 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
     }
     // Tells Telegram what was handled, so that it is not delivered again when the bot listens next.
     if (!signal.aborted && offset !== undefined) {
-      await target.api.call('getUpdates', { offset, timeout: 0, limit: 1 }).catch(() => {});
+      await target.api.call('getUpdates', { offset, timeout: 0, limit: 1 }).then(() => { if (isCaughtUp) confirmDropped(); }).catch(() => {});
     }
   }
 
+  /**
+   * Whether an update was certainly sent after a moment on this server's clock. Telegram's times are
+   * whole seconds and its clock is only known as exactly as it answers fast, so what was sent within
+   * about two seconds after that moment, plus the time the answer took, does not count. A pressed
+   * button has no time of its own, only that of its message.
+   */
+  function isSentAfter({ message, callback_query: query }: TelegramUpdate, moment: number, api: TelegramApi): boolean {
+    const date = (message ?? query?.message)?.date;
+    const clockOffset = api.maxClockOffset();
+    return date !== undefined && clockOffset !== null && date * 1_000 >= moment + clockOffset;
+  }
+
   // --- Connect codes -----------------------------------------------------------------------------
+
+  function hasOpenCode({ message }: TelegramUpdate): boolean {
+    const code = /^\/(?:start|connect)(?:@\w+)?\s+(\S+)$/i.exec(message?.text?.trim() ?? '')?.[1];
+    if (!code) return false;
+    prune(chatCodes);
+    prune(linkCodes);
+    return [...chatCodes.values(), ...linkCodes.values()].some((entry) => sameCode(entry.code, code));
+  }
 
   function redeemCode(bot: TelegramBot, code: string, message: TelegramMessage, language?: string): string | null {
     prune(chatCodes);
@@ -302,11 +351,16 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
   }
 
   async function requireUsername(): Promise<string> {
+    const turnedOff = describeTurnedOff();
+    if (turnedOff) throw new TelegramSettingsError(turnedOff, 409, 'TURNED_OFF');
     const target = current();
     if (!target) throw new TelegramSettingsError('No Telegram bot is set up. Add one under Settings → Integrations.', 409, 'NO_BOT');
     try {
-      return await identify(target);
+      const username = await identify(target);
+      // Asking Telegram took time, in which the bot may have been turned off, removed, or replaced.
+      return target.closed ? await requireUsername() : username;
     } catch (error) {
+      if (error instanceof TelegramSettingsError) throw error;
       const kind = classifyProblem(error);
       throw new TelegramSettingsError(
         kind === 'token' ? 'Telegram rejected the bot token. Check it under Settings → Integrations.' : 'Telegram cannot be reached right now. Try again in a moment.',
@@ -395,7 +449,9 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
     status: () => ({ tokenConfigured: store.token() !== null, botUsername: current()?.username ?? null, problem }),
     async updateSettings(input) {
       const requested = store.prepare(input);
-      if (requested.token && requested.token !== store.token()) {
+      // Only a token that is being entered: a saved one that the application config overrides is not used.
+      const isTokenEntered = (input as UpdateTelegramSettingsRequest).botToken !== undefined;
+      if (isTokenEntered && requested.token && requested.token !== store.token()) {
         const candidate = connect(requested.token);
         try {
           await identify(candidate);
@@ -405,7 +461,7 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
             : new TelegramSettingsError(`Telegram could not be reached to check the token. Nothing was saved. ${error instanceof Error ? error.message : ''}`.trim(), 409, 'TELEGRAM_UNREACHABLE');
         }
       }
-      const { changed, tokenChanged } = await writeDatabase(() => {
+      const { changed, isReplaced } = await writeDatabase(() => {
         const before = settings();
         const tokenBefore = store.token();
         // Applied to the settings as they are now: checking the token took time, in which another
@@ -413,20 +469,23 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
         store.save(store.prepare(input));
         const after = settings();
         const newToken = store.token() !== tokenBefore;
-        if (newToken && connection) {
+        // Turned off, it stops at once like a removed bot, and what was going on does not continue later.
+        const isSwitched = after.enabled !== before.enabled;
+        if ((newToken || isSwitched) && connection) {
           connection.closed = true;
           connection = null;
         }
         return {
-          tokenChanged: newToken,
+          isReplaced: newToken || isSwitched,
           changed: [
+            ...(isSwitched ? ['enabled'] : []),
             ...(newToken ? ['botToken'] : []),
             ...TELEGRAM_ACTIONS.filter((action) => after.actions[action] !== before.actions[action]),
             ...(['localExpiryDays', 'ssoExpiryDays', 'webUiUrl'] as const).filter((key) => after[key] !== before[key]),
           ],
         };
       });
-      if (tokenChanged) {
+      if (isReplaced) {
         polling?.abort();
         polling = null;
         problem = null;
@@ -440,7 +499,10 @@ export function createTelegramService(options: TelegramServiceOptions): Telegram
       if (changed.length > 0) void syncAllCommands();
       return { changed };
     },
+    describeTurnedOff,
     async sendNotification(notification) {
+      const turnedOff = describeTurnedOff();
+      if (turnedOff) throw new Error(turnedOff);
       const target = current();
       if (!target) throw new Error('No Telegram bot is set up. Add one under Settings → Integrations.');
       await sendTelegramNotification(target.api, notification, options.wait);

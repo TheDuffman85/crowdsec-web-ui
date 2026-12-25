@@ -428,3 +428,121 @@ test('keeps the destinations when the settings cannot be read', async () => {
     one: { enabled: 0, topic: 'one', retainEvents: false }, same: { enabled: 1, topic: 'same', retainEvents: false },
   });
 });
+
+test('turning MQTT off removes the published data, sends nothing, and keeps the settings', async () => {
+  const broker = createFakeBroker();
+  seedAlert(database, sampleAlert());
+  const service = await startPublishing(broker, { homeAssistant: homeAssistant({ enabled: true }) });
+  const before = service.settings();
+  const topics = [...broker.retained().keys()].sort();
+  expect(before).toMatchObject({ enabled: true, status: 'connected' });
+
+  await service.setEnabled(false);
+  await settle();
+  expect(service.settings()).toEqual({ ...before, enabled: false, status: 'idle' });
+  expect(broker.retained().size).toBe(0);
+  expect(broker.openCount()).toBe(0);
+  const { length } = broker.connections;
+  await expect(service.publish({ topic: 'alerts', payload: 'x', retain: false })).rejects.toThrow('MQTT is turned off');
+  await vi.advanceTimersByTimeAsync(2 * HOUR);
+  expect(broker.connections).toHaveLength(length);
+
+  // Saving other settings does not turn it on, and neither does a restart.
+  await service.updateSettings({ connection: connection() });
+  await service.stop();
+  const restarted = create(broker);
+  restarted.start();
+  await settle();
+  expect(restarted.settings().enabled).toBe(false);
+  expect(broker.connections).toHaveLength(length);
+
+  // Home Assistant finds the same entities again.
+  await restarted.setEnabled(true);
+  await settle();
+  expect(restarted.settings()).toMatchObject({ enabled: true, status: 'connected' });
+  expect([...broker.retained().keys()].sort()).toEqual(topics);
+});
+
+test('turning MQTT off also removes the data from the topic of a destination that is turned off', async () => {
+  const broker = createFakeBroker();
+  addDestination('Off', { topic: 'crowdsec/alerts', retainEvents: true }, 0);
+  const service = await startPublishing(broker);
+  expect(broker.retained().has('crowdsec/alerts')).toBe(true);
+  await service.setEnabled(false);
+  await settle();
+  expect(broker.retained().size).toBe(0);
+});
+
+test('turning MQTT off stops an update between two messages', async () => {
+  const broker = createFakeBroker();
+  const service = create(broker, { open: async (...args) => {
+    const link = await broker.open(...args);
+    return { ...link, publish: async (messages) => {
+      await link.publish(messages);
+      if (messages[0]?.topic === 'crowdsec/alerts' && messages[0].payload) await service.setEnabled(false);
+    } };
+  } });
+  service.start();
+  await service.updateSettings({ connection: connection(), publishing: publishing() });
+  await settle();
+  expect(broker.messages.filter(({ payload }) => payload).map(({ topic, payload }) => [topic, payload === 'offline'])).toEqual([
+    ['crowdsec/alerts', false], ['crowdsec/status', true],
+  ]);
+  expect(broker.retained().size).toBe(0);
+});
+
+test('does not send a notification that was still connecting when MQTT was turned off', async () => {
+  const broker = createFakeBroker();
+  const service = create(broker);
+  await service.updateSettings({ connection: connection() });
+  const sending = service.publish({ topic: 'alerts', payload: 'x', retain: false });
+  await service.setEnabled(false);
+  await expect(sending).rejects.toThrow('MQTT is turned off');
+  expect(broker.connections).toHaveLength(1);
+  expect(broker.messages).toEqual([]);
+  expect(broker.openCount()).toBe(0);
+});
+
+test.each([
+  ['replaced', async (service: MqttService) => service.updateSettings({ connection: connection('mqtt://new') })],
+  ['turned off, replaced, and turned on again', async (service: MqttService) => {
+    await service.setEnabled(false);
+    await service.updateSettings({ connection: connection('mqtt://new') });
+    await service.setEnabled(true);
+  }],
+  ['turned off and on again', async (service: MqttService) => {
+    await service.setEnabled(false);
+    await service.setEnabled(true);
+  }],
+])('does not send a notification through a connection that was %s while it was established', async (_, reconfigure) => {
+  const broker = createFakeBroker();
+  let connected = () => {};
+  const isConnected = new Promise<void>((resolve) => { connected = resolve; });
+  const service = create(broker, { open: async (...args) => {
+    await isConnected;
+    return broker.open(...args);
+  } });
+  await service.updateSettings({ connection: connection('mqtt://old') });
+  const sending = service.publish({ topic: 'alerts', payload: 'x', retain: false });
+  const failure = expect(sending).rejects.toThrow('settings were changed');
+  await reconfigure(service);
+  connected();
+  await failure;
+  expect(broker.messages).toEqual([]);
+  // The next one uses the current settings.
+  await service.publish({ topic: 'alerts', payload: 'y', retain: false });
+  expect(broker.messages.map(({ payload }) => payload)).toEqual(['y']);
+  expect(broker.openCount()).toBe(0);
+});
+
+test('a broker set up after removing one that was turned off is used right away', async () => {
+  const service = create(createFakeBroker());
+  await expect(service.setEnabled(false)).rejects.toThrow('not set up');
+  await service.updateSettings({ connection: connection() });
+  await expect(service.setEnabled('no')).rejects.toThrow('must be a boolean');
+  await service.setEnabled(false);
+  await service.removeSettings();
+  expect(service.describeTurnedOff()).toBeNull();
+  await service.updateSettings({ connection: connection() });
+  expect(service.settings().enabled).toBe(true);
+});

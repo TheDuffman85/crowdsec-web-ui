@@ -21,6 +21,8 @@ export const TELEGRAM_MAX_SSO_EXPIRY_DAYS = 365;
 export const TELEGRAM_DEFAULT_SERVER_URL = 'https://api.telegram.org';
 
 export interface TelegramSettings {
+  /** Turned off, nothing is sent or received through Telegram, but everything stays set up. */
+  enabled: boolean;
   actions: TelegramActions;
   /** Days a link of a local account lasts after the last web sign-in; null for no limit. */
   localExpiryDays: number | null;
@@ -30,6 +32,7 @@ export interface TelegramSettings {
 }
 
 export const DEFAULT_TELEGRAM_SETTINGS: Readonly<TelegramSettings> = {
+  enabled: true,
   actions: { view: false, deleteDecisions: false, addDecisions: false, deleteAlerts: false },
   localExpiryDays: TELEGRAM_DEFAULT_EXPIRY_DAYS,
   ssoExpiryDays: TELEGRAM_DEFAULT_EXPIRY_DAYS,
@@ -63,6 +66,7 @@ export interface TelegramSettingsResponse {
 }
 
 export interface UpdateTelegramSettingsRequest {
+  enabled?: boolean;
   /** A new token, or an empty string to remove the bot. Omitted keeps the saved one. */
   botToken?: string;
   webUiUrl?: string;

@@ -47,8 +47,8 @@ export function registerTelegramRoutes(options: {
     try {
       const { changed } = await service.updateSettings(await readBody(context));
       if (changed.length > 0) {
-        const { actions, localExpiryDays, ssoExpiryDays } = service.settings();
-        auditLog.record(context, { action: 'telegram.settings-update', outcome: 'success', changed, actions, local_expiry_days: localExpiryDays, sso_expiry_days: ssoExpiryDays });
+        const { enabled, actions, localExpiryDays, ssoExpiryDays } = service.settings();
+        auditLog.record(context, { action: 'telegram.settings-update', outcome: 'success', changed, enabled, actions, local_expiry_days: localExpiryDays, sso_expiry_days: ssoExpiryDays });
       }
       return context.json(settingsResponse());
     } catch (error) {

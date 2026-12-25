@@ -46,8 +46,12 @@ export interface MqttService {
   stop: () => Promise<void>;
   settings: () => MqttSettingsResponse;
   updateSettings: (input: unknown) => Promise<void>;
+  /** Turns MQTT off without losing its settings, and on again. */
+  setEnabled: (enabled: unknown) => Promise<void>;
   removeSettings: () => Promise<void>;
   test: (input: unknown) => Promise<MqttTestResponse>;
+  /** Why nothing is sent although a broker is set up, or null while MQTT is turned on. */
+  describeTurnedOff: () => string | null;
   /** Why notifications cannot be sent to a topic, or null if they can. */
   checkNotificationTopic: (topic: string) => string | null;
   /** Publishes a notification. */
@@ -117,7 +121,14 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
     return queue;
   }
 
-  const change = (update: (document: MqttDocument) => MqttDocument) => writeDatabase(() => store.save(update(store.get())));
+  /** Counts up when MQTT is turned off or on or gets another connection. What was connecting before that must not send. */
+  let connectionVersion = 0;
+  const change = (update: (document: MqttDocument) => MqttDocument) => writeDatabase(() => {
+    const before = store.get();
+    store.save(update(before));
+    const after = store.get();
+    if (after.enabled !== before.enabled || JSON.stringify(after.connection) !== JSON.stringify(before.connection)) connectionVersion += 1;
+  });
 
   async function open(connection: MqttConnectionConfig, openOptions: MqttOpenOptions = {}): Promise<MqttLink> {
     await outboundGuard.assertUrlAllowed(connection.url, 'MQTT broker URL');
@@ -146,8 +157,8 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
 
   // --- What is published ---
 
-  function signatureOf({ connection, publishing }: MqttDocument): string | null {
-    return connection && publishing.enabled ? JSON.stringify([connection, publishing.baseTopic]) : null;
+  function signatureOf({ enabled, connection, publishing }: MqttDocument): string | null {
+    return enabled && connection && publishing.enabled ? JSON.stringify([connection, publishing.baseTopic]) : null;
   }
 
   function buildAll(document: MqttDocument, dataOf: (index: number) => DashboardData | null) {
@@ -198,9 +209,9 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
     });
   }
 
-  /** Removes old dashboard data, but not from a topic that a destination has taken over since. */
+  /** Removes old dashboard data, but not from a topic that a destination has taken over since. One that is turned off sends nothing there. */
   async function removeRetained(link: MqttLink, topics: string[]): Promise<void> {
-    const taken = new Set(listDestinations().filter(({ isRetained }) => isRetained).map(({ topic }) => topic));
+    const taken = new Set(listDestinations().filter(({ isOn, isRetained }) => isOn && isRetained).map(({ topic }) => topic));
     await link.publish(topics.filter((topic) => !taken.has(topic)).map((topic) => ({ topic, payload: '', retain: true })));
   }
 
@@ -239,6 +250,8 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
     const status = { topic: current.statusTopic, payload: 'online', retain: true };
     for (const message of [...messages, status]) {
       if (current.sent.get(message.topic) === message.payload) continue;
+      // Each one waits for the broker, and MQTT or publishing may have been turned off by now.
+      if (current.abort.signal.aborted || current.signature !== signatureOf(store.get())) return;
       await link.publish([message]);
       current.sent.set(message.topic, message.payload);
     }
@@ -254,6 +267,20 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
   }
 
   const TOPIC_IN_USE = 'is used for the published dashboard data. Choose another one.';
+
+  const describeTurnedOff = () => {
+    const { enabled, connection } = store.get();
+    return connection && !enabled ? 'MQTT is turned off. Turn it on under Settings → Integrations.' : null;
+  };
+
+  /** The connection to send with. Throws if there is none, or MQTT is turned off. */
+  function requireConnection(): MqttConnectionConfig {
+    const { connection } = store.get();
+    if (!connection) throw new Error('MQTT is not set up. Do that under Settings → Integrations.');
+    const turnedOff = describeTurnedOff();
+    if (turnedOff) throw new Error(turnedOff);
+    return connection;
+  }
 
   /** The name of a destination that is turned on and would overwrite dashboard data. */
   function findOverlappingDestination(document: MqttDocument): string | null {
@@ -437,6 +464,8 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
     cleanupTimer = null;
     for (const cleanup of store.get().cleanups) {
       if (!started) return;
+      // The settings have changed since. Applying them cleans up as well, and only then is it known what is still used.
+      if ((session?.signature ?? null) !== signatureOf(store.get())) return;
       const address = loggableAddress(cleanup.connection.url);
       let isDone = !(Date.now() - Date.parse(cleanup.createdAt) < CLEANUP_MAX_AGE_MS);
       if (isDone) {
@@ -472,15 +501,16 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
     },
     settings() {
       const document = store.get();
-      const { connection, publishing, homeAssistant } = document;
+      const { enabled, connection, publishing, homeAssistant } = document;
       // Until a change is applied, the connection is still the previous one.
       const current = session?.signature === signatureOf(document) ? session : null;
       const { password, ...visible } = connection ?? { password: '' };
       return {
+        enabled,
         connection: connection ? { ...(visible as Omit<MqttConnectionConfig, 'password'>), passwordStored: Boolean(password) } : null,
         publishing,
         homeAssistant: { ...homeAssistant, name: homeAssistant.name || getAppName(database) },
-        status: !publishing.enabled || !connection ? 'idle' : current?.link ? 'connected' : 'disconnected',
+        status: !enabled || !publishing.enabled || !connection ? 'idle' : current?.link ? 'connected' : 'disconnected',
         error: current?.error ?? null,
       };
     },
@@ -496,13 +526,23 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
           throw new MqttSettingsError('Home Assistant needs publishing to be turned on');
         }
         const isLeft = connection.url !== document.connection?.url || !publishing.enabled;
-        const next = { ...(isLeft ? withLeftovers(document) : document), connection, publishing, homeAssistant };
+        // The first broker is used right away, even if an earlier one was turned off before it was removed.
+        const enabled = document.connection ? document.enabled : true;
+        const next = { ...(isLeft ? withLeftovers(document) : document), enabled, connection, publishing, homeAssistant };
         const overlapping = findOverlappingDestination(next);
         if (overlapping !== null) throw new MqttSettingsError(`The topic of the notification destination "${overlapping}" ${TOPIC_IN_USE}`);
         return next;
       });
       // Destinations that could not be moved before can be compared with this broker now.
       await writeDatabase(migrate);
+      void enqueue(apply);
+    },
+    async setEnabled(enabled) {
+      if (typeof enabled !== 'boolean') throw new MqttSettingsError('enabled must be a boolean');
+      await change((document) => {
+        if (!document.connection) throw new MqttSettingsError('MQTT is not set up');
+        return { ...(enabled ? document : withLeftovers(document)), enabled };
+      });
       void enqueue(apply);
     },
     async removeSettings() {
@@ -523,17 +563,23 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
         return { success: false, error: describeMqttError(error) };
       }
     },
+    describeTurnedOff,
     checkNotificationTopic: (topic) => (isDashboardTopic(store.get(), topic) ? `The topic "${topic}" ${TOPIC_IN_USE}` : null),
     async publish(message) {
-      const { connection } = store.get();
       const problem = this.checkNotificationTopic(message.topic);
       if (problem) throw new Error(problem);
-      if (!connection) throw new Error('MQTT is not set up. Do that under Settings → Integrations.');
+      const connection = requireConnection();
       if (session?.link && JSON.stringify(session.connection) === JSON.stringify(connection)) {
         await session.link.publish([message]);
         return;
       }
-      await withLink(connection, (link) => link.publish([message]));
+      const version = connectionVersion;
+      await withLink(connection, (link) => {
+        // It may have been turned off, removed, or replaced while this connected, even if it is on again by now.
+        requireConnection();
+        if (version !== connectionVersion) throw new Error('The MQTT settings were changed before this was sent.');
+        return link.publish([message]);
+      });
     },
     refresh,
   };

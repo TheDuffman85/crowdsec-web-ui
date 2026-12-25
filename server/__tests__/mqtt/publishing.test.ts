@@ -78,7 +78,7 @@ const INSTANCES = [{ id: 'alpha', name: 'Customer A' }, { id: 'edge-2', name: 'E
 
 function createDocument(overrides: Partial<MqttDocument> = {}): MqttDocument {
   return {
-    id: '0a1b2c3d',
+    id: '0a1b2c3d', enabled: true,
     connection: { ...DEFAULT_MQTT_CONNECTION, url: 'mqtt://broker', password: '' },
     publishing: { ...DEFAULT_MQTT_PUBLISHING, enabled: true },
     homeAssistant: { enabled: true, name: 'CrowdSec', discoveryPrefix: 'homeassistant' },

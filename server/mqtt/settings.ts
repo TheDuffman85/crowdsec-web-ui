@@ -25,6 +25,8 @@ export interface MqttCleanup {
 export interface MqttDocument {
   /** Tells installations on the same broker apart in Home Assistant. */
   id: string;
+  /** Turned off, the broker is only used to remove what was published there. */
+  enabled: boolean;
   connection: MqttConnectionConfig | null;
   publishing: MqttPublishing;
   /** An empty name stands for the name of the application. */
@@ -155,6 +157,8 @@ function readSaved(raw: Record<string, unknown>): MqttDocument {
   const savedInstanceIds = isRecord(raw.publishing) ? strings(raw.publishing.instanceIds) : [];
   return {
     id: typeof raw.id === 'string' && /^[0-9a-f]{8}$/.test(raw.id) ? raw.id : crypto.randomBytes(4).toString('hex'),
+    // Settings from before there was a switch are on.
+    enabled: raw.enabled !== false,
     connection: orDefault(() => readConnectionInput(raw.connection, null), null),
     // An instance can be gone from the configuration by now; it is ignored when publishing.
     publishing: orDefault(() => readPublishingInput(raw.publishing, savedInstanceIds), { ...DEFAULT_MQTT_PUBLISHING }),

@@ -103,7 +103,7 @@ interface Conversation {
 
 export interface TelegramBotOptions {
   api: TelegramApi;
-  /** False once the bot was removed or replaced; it then does nothing any more. */
+  /** False once the bot was removed, replaced, or turned off; it then does nothing any more. */
   isActive: () => boolean;
   botUsername: () => string | null;
   settings: () => TelegramSettings;
@@ -863,8 +863,8 @@ export function createTelegramBot(options: TelegramBotOptions): TelegramBot {
     const next = (queues.get(from.id) ?? Promise.resolve())
       .then(() => processUpdate(update, from))
       .catch((error: unknown) => {
-        // A person who blocked the bot is not a fault. API errors never contain the token.
-        if (error instanceof TelegramApiError && error.code === 403) return;
+        // A person who blocked the bot is not a fault, and neither is a bot that was turned off or removed. API errors never contain the token.
+        if (!options.isActive() || (error instanceof TelegramApiError && error.code === 403)) return;
         console.warn(`[telegram] A bot message could not be handled: ${error instanceof Error ? error.message : String(error)}`);
       })
       .finally(() => {

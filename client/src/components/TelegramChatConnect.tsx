@@ -10,7 +10,7 @@ const POLL_INTERVAL_MS = 2_000;
 const buttonClass = "inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 px-4 text-sm font-medium hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:hover:bg-gray-800";
 
 /** Finds the ID of a chat: the bot reads it from the message the administrator sends there. */
-export function TelegramChatConnect({ onConnected }: { onConnected: (chat: TelegramConnectedChat) => void }) {
+export function TelegramChatConnect({ onConnected, disabled = false }: { onConnected: (chat: TelegramConnectedChat) => void; disabled?: boolean }) {
     const { t } = useI18n();
     const [attempt, setAttempt] = useState<TelegramConnectStart | null>(null);
     const [status, setStatus] = useState<TelegramConnectStatus>({ status: 'waiting', problem: null });
@@ -69,7 +69,7 @@ export function TelegramChatConnect({ onConnected }: { onConnected: (chat: Teleg
     return (
         <div className="space-y-3 text-sm" aria-live="polite">
             {(!attempt || status.status !== 'waiting') && (
-                <button type="button" onClick={() => void start()} disabled={isStarting} className={buttonClass}>
+                <button type="button" onClick={() => void start()} disabled={disabled || isStarting} className={buttonClass}>
                     <Link2 className="h-4 w-4" aria-hidden="true" />
                     {t("pages.notifications.telegram.connect")}
                 </button>

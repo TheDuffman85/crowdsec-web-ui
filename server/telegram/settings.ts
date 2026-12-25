@@ -9,6 +9,7 @@ import type { CrowdsecDatabase } from '../database';
 import type { NotificationSecretStore } from '../notifications/secret-store';
 
 const SETTINGS_KEY = 'telegram_settings';
+export const TELEGRAM_TURNED_OFF = 'Telegram is turned off. Turn it on under Settings → Integrations.';
 
 export class TelegramSettingsError extends Error {
   constructor(message: string, readonly status: 400 | 409 = 400, readonly code?: string) {
@@ -16,13 +17,25 @@ export class TelegramSettingsError extends Error {
   }
 }
 
+/** What is stored. `resumedAt` is internal: it is never part of the settings that are shown. */
+interface TelegramDocument {
+  settings: TelegramSettings;
+  token: string | null;
+  /** When Telegram was turned on again (in ms), until everything sent before that has been dropped. */
+  resumedAt: number | null;
+}
+
 export interface TelegramSettingsStore {
   get: () => TelegramSettings;
   token: () => string | null;
   managed: () => Partial<Record<TelegramManagedKey, ManagedSettingSource>>;
   /** Checks an update and returns what to store, without storing it. */
-  prepare: (input: unknown) => { settings: TelegramSettings; token: string | null };
-  save: (next: { settings: TelegramSettings; token: string | null }) => void;
+  prepare: (input: unknown) => TelegramDocument;
+  save: (next: TelegramDocument) => void;
+  /** When Telegram was turned on again, while messages from before that may still be waiting. Otherwise null. */
+  resumedAt: () => number | null;
+  /** Notes that nothing from before `resumedAt` is waiting any more. */
+  finishResuming: (resumedAt: number) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -33,11 +46,12 @@ function isDays(value: unknown, maximum: number): value is number {
   return Number.isInteger(value) && Number(value) >= 1 && Number(value) <= maximum;
 }
 
-/** Reads saved settings. Anything missing or damaged falls back to its default, so to "off" for actions. */
-function readSaved(raw: Record<string, unknown>): { settings: TelegramSettings; token: string | null } {
+/** Reads saved settings. Anything missing or damaged falls back to its default, so to "off" for actions. Settings from before there was a switch are on. */
+function readSaved(raw: Record<string, unknown>): TelegramDocument {
   const actions = isRecord(raw.actions) ? raw.actions : {};
   return {
     settings: {
+      enabled: raw.enabled !== false,
       actions: {
         view: actions.view === true,
         deleteDecisions: actions.deleteDecisions === true,
@@ -51,6 +65,7 @@ function readSaved(raw: Record<string, unknown>): { settings: TelegramSettings; 
       webUiUrl: typeof raw.webUiUrl === 'string' ? normalizeHttpBaseUrl(raw.webUiUrl) ?? '' : '',
     },
     token: typeof raw.botToken === 'string' && TELEGRAM_BOT_TOKEN_PATTERN.test(raw.botToken) ? raw.botToken : null,
+    resumedAt: typeof raw.resumedAt === 'number' && Number.isFinite(raw.resumedAt) ? raw.resumedAt : null,
   };
 }
 
@@ -62,7 +77,7 @@ export function createTelegramSettingsStore(options: {
   const { database, secretStore } = options;
   const configured = options.config.telegram;
 
-  function load(): { settings: TelegramSettings; token: string | null } {
+  function load(): TelegramDocument {
     const raw = database.getMeta(SETTINGS_KEY)?.value;
     if (!raw) return readSaved({});
     try {
@@ -88,6 +103,7 @@ export function createTelegramSettingsStore(options: {
   function get(): TelegramSettings {
     const actions = { ...saved.settings.actions, ...configured.actions };
     return {
+      enabled: saved.settings.enabled,
       // Every other action starts from a list, so none works while viewing is off.
       actions: {
         view: actions.view,
@@ -101,13 +117,17 @@ export function createTelegramSettingsStore(options: {
     };
   }
 
-  function prepare(input: unknown): { settings: TelegramSettings; token: string | null } {
+  function prepare(input: unknown): TelegramDocument {
     if (!isRecord(input)) throw new TelegramSettingsError('Invalid request body');
     const body = input as UpdateTelegramSettingsRequest;
     const refuseManaged = (key: TelegramManagedKey) => {
       if (managed[key]) throw new TelegramSettingsError(`${managed[key].path} is managed by the application configuration`, 409, 'MANAGED_BY_CONFIG');
     };
     const next = structuredClone(saved);
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== 'boolean') throw new TelegramSettingsError('enabled must be a boolean');
+      next.settings.enabled = body.enabled;
+    }
     if (body.botToken !== undefined) {
       refuseManaged('botToken');
       if (typeof body.botToken !== 'string') throw new TelegramSettingsError('Invalid bot token');
@@ -116,6 +136,8 @@ export function createTelegramSettingsStore(options: {
         throw new TelegramSettingsError('This is not a bot token. Copy it from @BotFather; it looks like 123456789:ABC…', 400, 'INVALID_TOKEN');
       }
       next.token = token || null;
+      // The first bot works right away, even if an earlier one was turned off before it was removed.
+      if (token && !saved.token && body.enabled === undefined) next.settings.enabled = true;
     }
     if (body.webUiUrl !== undefined) {
       refuseManaged('webUiUrl');
@@ -147,7 +169,18 @@ export function createTelegramSettingsStore(options: {
       }
       next.settings.ssoExpiryDays = body.ssoExpiryDays;
     }
+    if (next.settings.enabled !== saved.settings.enabled) next.resumedAt = next.settings.enabled ? Date.now() : null;
     return next;
+  }
+
+  function save(next: TelegramDocument): void {
+    const document = {
+      ...next.settings,
+      ...(next.token ? { botToken: next.token } : {}),
+      ...(next.resumedAt === null ? {} : { resumedAt: next.resumedAt }),
+    };
+    database.setMeta(SETTINGS_KEY, secretStore.serializeConfig(document, Boolean(next.token)));
+    saved = next;
   }
 
   return {
@@ -155,10 +188,11 @@ export function createTelegramSettingsStore(options: {
     token: () => configured.botToken ?? saved.token,
     managed: () => managed,
     prepare,
-    save(next) {
-      const document = { ...next.settings, ...(next.token ? { botToken: next.token } : {}) };
-      database.setMeta(SETTINGS_KEY, secretStore.serializeConfig(document, Boolean(next.token)));
-      saved = next;
+    save,
+    resumedAt: () => saved.resumedAt,
+    finishResuming(resumedAt) {
+      // It may have been turned off, or off and on, in the meantime.
+      if (saved.resumedAt === resumedAt) save({ ...saved, resumedAt: null });
     },
   };
 }

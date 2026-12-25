@@ -700,6 +700,8 @@ export interface NotificationListResponse extends PaginatedResponse<Notification
 
 export interface NotificationSettingsResponse {
   channels: NotificationChannel[];
+  /** Destination types whose integration is turned off in Settings, so that nothing is sent to them. */
+  turned_off_types: NotificationChannelType[];
   rules: NotificationRule[];
 }
 

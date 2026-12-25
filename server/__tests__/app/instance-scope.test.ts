@@ -466,7 +466,7 @@ describe('instance scope', () => {
     insertNotification(database, 'n-global', {});
 
     const settings = await (await controller.fetch(request('/notifications/settings', cookies['read-only']))).json();
-    expect(settings).toEqual({ channels: [], rules: [] });
+    expect(settings).toEqual({ channels: [], turned_off_types: [], rules: [] });
     const list = await (await controller.fetch(request('/notifications?page=1&page_size=50', cookies['read-only']))).json() as { data: unknown[] };
     expect(list.data).toEqual([]);
     const config = await (await controller.fetch(request('/config', cookies['read-only']))).json() as { instances: Array<{ id: string }> };
@@ -532,7 +532,7 @@ describe('instance scope', () => {
     expect(unread.unread_count).toBe(4);
 
     const settings = await (await controller.fetch(request('/notifications/settings', cookies['read-only']))).json();
-    expect(settings).toEqual({ channels: [], rules: [] });
+    expect(settings).toEqual({ channels: [], turned_off_types: [], rules: [] });
   });
 
   test('refuses accounts left without any configured instance', async () => {
@@ -570,7 +570,7 @@ describe('instance scope', () => {
     expect(await scopeOf()).toEqual(['alpha', 'beta']);
     config = await (await controller.fetch(request('/config', cookies['read-only']))).json() as { instances: Array<{ id: string }> };
     expect(config.instances.map((instance) => instance.id)).toEqual(['alpha', 'beta']);
-    expect(await (await controller.fetch(request('/notifications/settings', cookies['read-only']))).json()).toEqual({ channels: [], rules: [] });
+    expect(await (await controller.fetch(request('/notifications/settings', cookies['read-only']))).json()).toEqual({ channels: [], turned_off_types: [], rules: [] });
 
     expect((await patch({ instanceScope: null })).status).toBe(200);
     expect(await scopeOf()).toBeNull();

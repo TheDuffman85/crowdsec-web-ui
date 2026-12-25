@@ -30,9 +30,9 @@ export function registerMqttRoutes(options: {
   };
   const readBody = (context: HonoContext): Promise<unknown> => context.req.json().catch(() => null);
   const record = (context: HonoContext) => {
-    const { connection, publishing, homeAssistant } = service.settings();
+    const { enabled, connection, publishing, homeAssistant } = service.settings();
     auditLog.record(context, {
-      action: 'mqtt.settings-update', outcome: 'success',
+      action: 'mqtt.settings-update', outcome: 'success', enabled,
       connected_broker: connection !== null, publishing: publishing.enabled, home_assistant: homeAssistant.enabled,
     });
   };
@@ -40,6 +40,13 @@ export function registerMqttRoutes(options: {
   app.get(`${root}/settings`, auth.ensureAuth, handle(async () => service.settings()));
   app.put(`${root}/settings`, auth.ensureAuth, handle(async (context) => {
     await service.updateSettings(await readBody(context));
+    record(context);
+    return service.settings();
+  }));
+  // Turns everything off or on without changing how it is set up.
+  app.patch(`${root}/settings`, auth.ensureAuth, handle(async (context) => {
+    const body = await readBody(context) as { enabled?: unknown } | null;
+    await service.setEnabled(body?.enabled);
     record(context);
     return service.settings();
   }));

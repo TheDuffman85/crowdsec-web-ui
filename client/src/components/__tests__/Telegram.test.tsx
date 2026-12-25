@@ -12,7 +12,7 @@ vi.mock('../../lib/i18n', () => ({
 vi.mock('qrcode', () => ({ default: { toDataURL: async () => 'data:image/png;base64,x' } }));
 
 const SETTINGS = {
-  settings: { actions: { view: false, deleteDecisions: false, addDecisions: false, deleteAlerts: false }, localExpiryDays: 90, ssoExpiryDays: 90, webUiUrl: 'https://ui.example.com' },
+  settings: { enabled: true, actions: { view: false, deleteDecisions: false, addDecisions: false, deleteAlerts: false }, localExpiryDays: 90, ssoExpiryDays: 90, webUiUrl: 'https://ui.example.com' },
   managed: {}, tokenConfigured: false, botUsername: null, problem: null, authEnabled: true,
 };
 const UNLINKED = { available: true, botUsername: 'bot', link: null, limitDays: 90, signIn: 'local', changesAvailable: true, reauth: 'none', totpEnabled: false };
@@ -41,6 +41,7 @@ afterEach(() => {
 });
 
 const classes = { inputClass: '', labelClass: '' };
+const mainSwitch = () => screen.findByRole('switch', { name: 'pages.settings.telegram.title' });
 const action = (name: string) => screen.getByRole('switch', { name: `pages.settings.telegram.action.${name}` });
 
 describe('Telegram settings', () => {
@@ -53,7 +54,12 @@ describe('Telegram settings', () => {
     const user = userEvent.setup();
     const requests = stubFetch((method, _path, body) => method === 'PUT' ? { ...SETTINGS, settings: { ...SETTINGS.settings, actions: body.actions }, tokenConfigured: true, botUsername: 'my_bot' } : SETTINGS);
     const showToast = renderSettings();
-    await screen.findByText('pages.settings.telegram.actions');
+    // Without a bot there is nothing to turn on, but everything to enter is shown.
+    const main = await mainSwitch();
+    expect(main).toHaveAttribute('aria-checked', 'false');
+    expect(main).toBeDisabled();
+    expect(screen.getByText('pages.settings.telegram.notSetUp')).toBeInTheDocument();
+    expect(screen.getByText('pages.settings.telegram.actions')).toBeInTheDocument();
     for (const name of ['view', 'deleteDecisions', 'addDecisions', 'deleteAlerts']) expect(action(name)).toHaveAttribute('aria-checked', 'false');
     expect(action('view')).toBeEnabled();
     expect(action('addDecisions')).toBeDisabled();
@@ -70,6 +76,33 @@ describe('Telegram settings', () => {
     expect(Object.keys(requests.at(-1)!.body.actions as object)).toEqual(['view', 'addDecisions']);
     // The saved token does not come back.
     expect(screen.getByLabelText('pages.settings.telegram.token')).toHaveValue('');
+    expect(main).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText('pages.settings.telegram.notSetUp')).not.toBeInTheDocument();
+  });
+
+  test('turns off and on without losing what is being edited', async () => {
+    const user = userEvent.setup();
+    let saved = { ...SETTINGS, tokenConfigured: true, botUsername: 'my_bot' };
+    const requests = stubFetch((_method, _path, body) => {
+      saved = { ...saved, settings: { ...saved.settings, ...body } };
+      return saved;
+    });
+    renderSettings();
+    const main = await mainSwitch();
+    expect(main).toHaveAttribute('aria-checked', 'true');
+    const url = screen.getByLabelText('pages.settings.telegram.webUiUrl');
+    await user.type(url, '/ui');
+    await user.click(main);
+    expect(await screen.findByText('pages.settings.telegram.off')).toBeInTheDocument();
+    expect(main).toHaveAttribute('aria-checked', 'false');
+    expect(requests.at(-1)).toMatchObject({ method: 'PUT', body: { enabled: false } });
+    expect(url).toHaveValue('https://ui.example.com/ui');
+
+    await user.click(screen.getByRole('button', { name: 'common.save' }));
+    await waitFor(() => expect(requests.at(-1)?.body).toEqual({ webUiUrl: 'https://ui.example.com/ui' }));
+    await user.click(main);
+    await waitFor(() => expect(main).toHaveAttribute('aria-checked', 'true'));
+    expect(screen.queryByText('pages.settings.telegram.off')).not.toBeInTheDocument();
   });
 
   test('locks settings from the config and leaves them out when saving', async () => {
@@ -89,10 +122,10 @@ describe('Telegram settings', () => {
   test('offers no actions without dashboard authentication, and shows why saving failed', async () => {
     const user = userEvent.setup();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    stubFetch((method) => method === 'PUT' ? Response.json({ error: 'Telegram rejected this token.' }, { status: 400 }) : { ...SETTINGS, authEnabled: false });
+    stubFetch((method) => method === 'PUT' ? Response.json({ error: 'Telegram rejected this token.' }, { status: 400 }) : { ...SETTINGS, tokenConfigured: true, authEnabled: false });
     const showToast = renderSettings();
     expect(await screen.findByText('pages.settings.telegram.authRequired')).toBeInTheDocument();
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('switch')).toEqual([await mainSwitch()]);
     await user.click(screen.getByRole('button', { name: 'common.save' }));
     await waitFor(() => expect(showToast).toHaveBeenCalledWith('Telegram rejected this token.', 'danger'));
   });

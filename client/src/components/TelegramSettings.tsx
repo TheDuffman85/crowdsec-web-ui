@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Save, TriangleAlert } from "lucide-react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/Card";
 import { Switch } from "./ui/Switch";
 import { Notice } from "./ui/Notice";
+import { IntegrationCard } from "./IntegrationCard";
 import { apiUrl, withBasePath } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
 import { useI18n } from "../lib/i18n";
@@ -68,7 +68,7 @@ export function TelegramSettings({ inputClass, labelClass, renderManagedLock, sh
     }
 
     const { managed } = saved;
-    const send = async (body: UpdateTelegramSettingsRequest) => {
+    const send = async (body: UpdateTelegramSettingsRequest, accept = apply) => {
         setIsSaving(true);
         try {
             const response = await sessionFetch(apiUrl('/api/telegram/settings'), {
@@ -78,7 +78,7 @@ export function TelegramSettings({ inputClass, labelClass, renderManagedLock, sh
             });
             const payload = await response.json().catch(() => ({})) as TelegramSettingsResponse & { error?: string };
             if (!response.ok) throw new Error(payload.error || t("pages.settings.telegram.saveFailed"));
-            apply(payload);
+            accept(payload);
             showToast(t("pages.settings.settingsSaved"), "success");
         } catch (error) {
             console.error("Failed to save the Telegram settings", error);
@@ -87,6 +87,10 @@ export function TelegramSettings({ inputClass, labelClass, renderManagedLock, sh
             setIsSaving(false);
         }
     };
+    const switchAll = (enabled: boolean) => send({ enabled }, ({ settings: { enabled: isOn }, botUsername, problem }) => {
+        // The rest stays as it is, so that nothing being edited is lost.
+        setSaved({ ...saved, settings: { ...saved.settings, enabled: isOn }, botUsername, problem });
+    });
     // Only what was changed here, so that a page opened earlier does not undo what someone else changed since.
     const save = () => {
         const changedActions = TELEGRAM_ACTIONS.filter((action) => settings.actions[action] !== saved.settings.actions[action]);
@@ -126,133 +130,137 @@ export function TelegramSettings({ inputClass, labelClass, renderManagedLock, sh
     };
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle>{t("pages.settings.telegram.title")}</CardTitle>
-                <CardDescription>{t("pages.settings.telegram.description")}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-8">
-                {saved.problem && (
-                    <Notice variant="warning" title={t("pages.settings.telegram.problemTitle")}>
-                        {t(`pages.settings.telegram.problem.${saved.problem}`)}
-                    </Notice>
-                )}
+        <IntegrationCard
+            id="telegram"
+            title={t("pages.settings.telegram.title")}
+            description={t("pages.settings.telegram.description")}
+            isConfigured={saved.tokenConfigured}
+            enabled={saved.settings.enabled}
+            disabled={isSaving}
+            onToggle={(enabled) => void switchAll(enabled)}
+            offNotice={t("pages.settings.telegram.off")}
+            setUpNotice={t("pages.settings.telegram.notSetUp")}
+        >
+            {saved.problem && (
+                <Notice variant="warning" title={t("pages.settings.telegram.problemTitle")}>
+                    {t(`pages.settings.telegram.problem.${saved.problem}`)}
+                </Notice>
+            )}
 
-                <section className="grid gap-6 xl:grid-cols-2">
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label htmlFor="telegram-token" className={labelClass}>{t("pages.settings.telegram.token")}</label>
-                            {renderManagedLock(managed.botToken)}
-                        </div>
-                        <div className="flex gap-2">
-                            <input
-                                id="telegram-token"
-                                type="password"
-                                className={inputClass}
-                                value={token}
-                                autoComplete="off"
-                                placeholder={saved.tokenConfigured ? t("pages.settings.telegram.tokenStored") : "123456789:ABC…"}
-                                disabled={isSaving || Boolean(managed.botToken)}
-                                onChange={(event) => setToken(event.target.value)}
-                            />
-                            {saved.tokenConfigured && !managed.botToken && (
-                                <button
-                                    type="button"
-                                    onClick={() => void send({ botToken: '' })}
-                                    disabled={isSaving}
-                                    className="shrink-0 rounded-lg border border-gray-300 px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
-                                >
-                                    {t("common.remove")}
-                                </button>
-                            )}
-                        </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">
-                            {saved.botUsername ? t("pages.settings.telegram.connectedAs", { name: `@${saved.botUsername}` }) : t("pages.settings.telegram.tokenHelp")}
-                        </p>
+            <section className="grid gap-6 xl:grid-cols-2">
+                <div className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                        <label htmlFor="telegram-token" className={labelClass}>{t("pages.settings.telegram.token")}</label>
+                        {renderManagedLock(managed.botToken)}
                     </div>
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label htmlFor="telegram-web-ui-url" className={labelClass}>{t("pages.settings.telegram.webUiUrl")}</label>
-                            {renderManagedLock(managed.webUiUrl)}
-                        </div>
+                    <div className="flex gap-2">
                         <input
-                            id="telegram-web-ui-url"
-                            type="url"
+                            id="telegram-token"
+                            type="password"
                             className={inputClass}
-                            value={settings.webUiUrl}
-                            placeholder="https://crowdsec.example.com"
-                            disabled={isSaving || Boolean(managed.webUiUrl)}
-                            onChange={(event) => setSettings({ ...settings, webUiUrl: event.target.value })}
+                            value={token}
+                            autoComplete="off"
+                            placeholder={saved.tokenConfigured ? t("pages.settings.telegram.tokenStored") : "123456789:ABC…"}
+                            disabled={isSaving || Boolean(managed.botToken)}
+                            onChange={(event) => setToken(event.target.value)}
                         />
-                        <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.telegram.webUiUrlHelp")}</p>
+                        {saved.tokenConfigured && !managed.botToken && (
+                            <button
+                                type="button"
+                                onClick={() => void send({ botToken: '' })}
+                                disabled={isSaving}
+                                className="shrink-0 rounded-lg border border-gray-300 px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800"
+                            >
+                                {t("common.remove")}
+                            </button>
+                        )}
                     </div>
-                </section>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                        {saved.botUsername ? t("pages.settings.telegram.connectedAs", { name: `@${saved.botUsername}` }) : t("pages.settings.telegram.tokenHelp")}
+                    </p>
+                </div>
+                <div className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                        <label htmlFor="telegram-web-ui-url" className={labelClass}>{t("pages.settings.telegram.webUiUrl")}</label>
+                        {renderManagedLock(managed.webUiUrl)}
+                    </div>
+                    <input
+                        id="telegram-web-ui-url"
+                        type="url"
+                        className={inputClass}
+                        value={settings.webUiUrl}
+                        placeholder="https://crowdsec.example.com"
+                        disabled={isSaving || Boolean(managed.webUiUrl)}
+                        onChange={(event) => setSettings({ ...settings, webUiUrl: event.target.value })}
+                    />
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.telegram.webUiUrlHelp")}</p>
+                </div>
+            </section>
 
-                <section className="space-y-3" aria-labelledby="telegram-actions-title">
-                    <div>
-                        <h4 id="telegram-actions-title" className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t("pages.settings.telegram.actions")}</h4>
-                        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.telegram.actionsHelp")}</p>
-                    </div>
-                    {!saved.authEnabled ? (
-                        <Notice variant="info">{t("pages.settings.telegram.authRequired")}</Notice>
-                    ) : TELEGRAM_ACTIONS.map((action) => {
-                        const blocked = action !== 'view' && !settings.actions.view;
-                        return (
-                            <div key={action} className="flex items-center gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-                                <Switch
-                                    id={`telegram-action-${action}`}
-                                    ariaLabelledBy={`telegram-action-${action}-label`}
-                                    checked={settings.actions[action] && !blocked}
-                                    disabled={isSaving || blocked || Boolean(managed[action])}
-                                    onCheckedChange={(enabled) => setAction(action, enabled)}
-                                />
-                                <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                        <label id={`telegram-action-${action}-label`} htmlFor={`telegram-action-${action}`} className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                                            {t(`pages.settings.telegram.action.${action}`)}
-                                        </label>
-                                        {renderManagedLock(managed[action])}
-                                    </div>
-                                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t(`pages.settings.telegram.actionHelp.${action}`)}</p>
+            <section className="space-y-3" aria-labelledby="telegram-actions-title">
+                <div>
+                    <h4 id="telegram-actions-title" className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t("pages.settings.telegram.actions")}</h4>
+                    <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.telegram.actionsHelp")}</p>
+                </div>
+                {!saved.authEnabled ? (
+                    <Notice variant="info">{t("pages.settings.telegram.authRequired")}</Notice>
+                ) : TELEGRAM_ACTIONS.map((action) => {
+                    const blocked = action !== 'view' && !settings.actions.view;
+                    return (
+                        <div key={action} className="flex items-center gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+                            <Switch
+                                id={`telegram-action-${action}`}
+                                ariaLabelledBy={`telegram-action-${action}-label`}
+                                checked={settings.actions[action] && !blocked}
+                                disabled={isSaving || blocked || Boolean(managed[action])}
+                                onCheckedChange={(enabled) => setAction(action, enabled)}
+                            />
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                    <label id={`telegram-action-${action}-label`} htmlFor={`telegram-action-${action}`} className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                                        {t(`pages.settings.telegram.action.${action}`)}
+                                    </label>
+                                    {renderManagedLock(managed[action])}
                                 </div>
+                                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t(`pages.settings.telegram.actionHelp.${action}`)}</p>
                             </div>
-                        );
-                    })}
-                </section>
-
-                {saved.authEnabled && (
-                    <section className="space-y-3">
-                        <div>
-                            <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t("pages.settings.telegram.expiry")}</h4>
-                            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.telegram.expiryHelp")}</p>
                         </div>
-                        <div className="grid gap-6 xl:grid-cols-2">
-                            {expiryField('localExpiryDays', t("pages.settings.telegram.expiryLocal"), true)}
-                            {expiryField('ssoExpiryDays', t("pages.settings.telegram.expirySso"), false)}
-                        </div>
-                    </section>
-                )}
+                    );
+                })}
+            </section>
 
-                <section className="rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-900/50">
-                    <h4 className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-gray-100">
-                        <TriangleAlert className="h-4 w-4" aria-hidden="true" />
-                        {t("pages.settings.telegram.risks")}
-                    </h4>
-                    <ul className="mt-2 list-disc space-y-1 pl-6 text-sm text-gray-600 dark:text-gray-300">
-                        {RISKS.map((risk) => <li key={risk}>{t(`pages.settings.telegram.risk.${risk}`)}</li>)}
-                    </ul>
+            {saved.authEnabled && (
+                <section className="space-y-3">
+                    <div>
+                        <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t("pages.settings.telegram.expiry")}</h4>
+                        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t("pages.settings.telegram.expiryHelp")}</p>
+                    </div>
+                    <div className="grid gap-6 xl:grid-cols-2">
+                        {expiryField('localExpiryDays', t("pages.settings.telegram.expiryLocal"), true)}
+                        {expiryField('ssoExpiryDays', t("pages.settings.telegram.expirySso"), false)}
+                    </div>
                 </section>
+            )}
 
-                <button
-                    type="button"
-                    onClick={() => void save()}
-                    disabled={isSaving}
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                    <Save className="h-4 w-4" aria-hidden="true" />
-                    {t(isSaving ? "common.saving" : "common.save")}
-                </button>
-            </CardContent>
-        </Card>
+            <section className="rounded-lg border border-gray-200 bg-gray-50 p-4 dark:border-gray-700 dark:bg-gray-900/50">
+                <h4 className="flex items-center gap-2 text-sm font-semibold text-gray-900 dark:text-gray-100">
+                    <TriangleAlert className="h-4 w-4" aria-hidden="true" />
+                    {t("pages.settings.telegram.risks")}
+                </h4>
+                <ul className="mt-2 list-disc space-y-1 pl-6 text-sm text-gray-600 dark:text-gray-300">
+                    {RISKS.map((risk) => <li key={risk}>{t(`pages.settings.telegram.risk.${risk}`)}</li>)}
+                </ul>
+            </section>
+
+            <button
+                type="button"
+                onClick={() => void save()}
+                disabled={isSaving}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+                <Save className="h-4 w-4" aria-hidden="true" />
+                {t(isSaving ? "common.saving" : "common.save")}
+            </button>
+        </IntegrationCard>
     );
 }

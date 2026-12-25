@@ -26,7 +26,7 @@ With several CrowdSec instances, an operator or read-only account can be limited
 - List, facet, session, statistics, dashboard, map, allowlist, metrics, and manual-lookup routes return only rows of its instances, including for `instance=all`.
 - A request naming another instance, by query parameter or in the path, returns `404` with the same body as an unknown instance (`400` `Unknown instance` for `/api/statistics`).
 - The public `/api/health/lapi` is not scoped: it lists every configured instance, with its ID, name, and connection status, to any caller.
-- `/api/notifications` lists only notifications about its instances (`metadata.instance_id`, or `metadata.instance_ids` when all of them are its own); notifications without an instance are left out. Marking others as read returns `404`, and `bulk-read` skips them. `/api/notifications/settings` returns no channels or rules.
+- `/api/notifications` lists only notifications about its instances (`metadata.instance_id`, or `metadata.instance_ids` when all of them are its own); notifications without an instance are left out. Marking others as read returns `404`, and `bulk-read` skips them. `/api/notifications/settings` returns no channels, rules, or turned-off types.
 - The cache-update WebSocket sends only updates that concern its instances, with `instance_ids` reduced to them. The scope is read when the socket connects.
 
 An account whose scope names only instances that are no longer configured receives `403` from every protected API, and `/api/auth/status` reports `noInstanceAccess: true`:
@@ -516,6 +516,8 @@ Rule create/update body:
 }
 ```
 
+`GET /api/notifications/settings` also lists in `turned_off_types` the types (`mqtt`, `telegram`) whose integration is turned off. Their channels are treated like disabled ones, and tests report why nothing is sent.
+
 `mark_read_on_delivery` is optional. When `true`, notifications are saved as read if every enabled destination accepted them; they stay unread when a delivery fails or no destination is enabled. If omitted, new rules use `false` and updates keep the saved value.
 
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
@@ -528,8 +530,9 @@ Only administrators can use these endpoints. All of them are blocked in read-onl
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/mqtt/settings` | `connection` (`null` without a broker, and otherwise with `passwordStored` instead of the password), `publishing`, `homeAssistant`, `status` (`connected`, `disconnected`, or `idle` while nothing is published), and `error`. |
-| PUT | `/api/mqtt/settings` | Save `connection` and, if given, `publishing` and `homeAssistant`. Returns the same as `GET`, before a changed connection is established. |
+| GET | `/api/mqtt/settings` | `enabled`, `connection` (`null` without a broker, and otherwise with `passwordStored` instead of the password), `publishing`, `homeAssistant`, `status` (`connected`, `disconnected`, or `idle` while MQTT is turned off or nothing is published), and `error`. |
+| PUT | `/api/mqtt/settings` | Save `connection` and, if given, `publishing` and `homeAssistant`. Returns the same as `GET`, before a changed connection is established. Does not change `enabled`. |
+| PATCH | `/api/mqtt/settings` | Turn MQTT off or on with `{ "enabled": false }`. Everything stays set up, but nothing is sent while it is off, and the published data is removed from the broker. Returns `400` without a broker. |
 | DELETE | `/api/mqtt/settings` | Remove the broker, stop publishing, and remove the published data from the broker. |
 | POST | `/api/mqtt/test` | Try the connection in the body, which has the fields of `connection`, without saving it. Returns `success` and, if it failed, `error`. |
 
@@ -569,8 +572,8 @@ Bot settings are admin-only. Users manage their own connection.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/telegram/settings` | `settings` (`actions`, `localExpiryDays`, `ssoExpiryDays`, `webUiUrl`), `managed` (fields the application config locks), `tokenConfigured`, `botUsername`, `authEnabled`, and `problem`: `token`, `conflict`, `webhook`, `network`, or `null`. Never returns the token. |
-| PUT | `/api/telegram/settings` | Change any of `botToken` (an empty string removes the bot), `webUiUrl`, `actions`, `localExpiryDays` (`null` for no limit), and `ssoExpiryDays`. A new token is checked with Telegram first. Returns `409` with `code: "MANAGED_BY_CONFIG"` for a locked field. Blocked in read-only mode. |
+| GET | `/api/telegram/settings` | `settings` (`enabled`, `actions`, `localExpiryDays`, `ssoExpiryDays`, `webUiUrl`), `managed` (fields the application config locks), `tokenConfigured`, `botUsername`, `authEnabled`, and `problem`: `token`, `conflict`, `webhook`, `network`, or `null`. Never returns the token. |
+| PUT | `/api/telegram/settings` | Change any of `enabled` (while `false`, nothing is sent or received through Telegram, but everything stays set up), `botToken` (an empty string removes the bot), `webUiUrl`, `actions`, `localExpiryDays` (`null` for no limit), and `ssoExpiryDays`. A new token is checked with Telegram first. Returns `409` with `code: "MANAGED_BY_CONFIG"` for a locked field. Blocked in read-only mode. |
 | POST | `/api/telegram/chats/connect` | Start finding a chat for a destination. Returns `id`, `expiresAt`, `privateUrl`, `groupUrl`, and the `command` to send in a chat or topic. |
 | GET | `/api/telegram/chats/connect/:id` | `status`: `waiting`, `connected` (with `chat.id`, `chat.title`, and `chat.topicId`), or `expired`. |
 | DELETE | `/api/telegram/chats/connect/:id` | Stop waiting for the chat. |

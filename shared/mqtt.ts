@@ -36,10 +36,12 @@ export interface HomeAssistantSettings {
   discoveryPrefix: string;
 }
 
-/** `idle` while nothing is published: notifications connect only when they are sent. */
+/** `idle` while MQTT is turned off or nothing is published: notifications connect only when they are sent. */
 export type MqttStatus = 'connected' | 'disconnected' | 'idle';
 
 export interface MqttSettingsResponse {
+  /** Turned off, the broker is not used, but everything stays set up. */
+  enabled: boolean;
   /** Null until a broker is set up. */
   connection: (MqttConnectionSettings & { passwordStored: boolean }) | null;
   publishing: MqttPublishing;

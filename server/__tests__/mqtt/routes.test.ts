@@ -55,7 +55,7 @@ test('lets administrators set up, test and remove the broker', async () => {
 
 test('keeps everybody else out', async () => {
   const { api } = start('operator');
-  for (const [path, method] of [['/mqtt/settings', 'GET'], ['/mqtt/settings', 'PUT'], ['/mqtt/settings', 'DELETE'], ['/mqtt/test', 'POST']]) {
+  for (const [path, method] of [['/mqtt/settings', 'GET'], ['/mqtt/settings', 'PUT'], ['/mqtt/settings', 'PATCH'], ['/mqtt/settings', 'DELETE'], ['/mqtt/test', 'POST']]) {
     expect((await api(path, method, method === 'GET' ? undefined : { connection })).status).toBe(403);
     expect((await api(path, method, method === 'GET' ? undefined : { connection }, {})).status).toBe(401);
   }
@@ -98,4 +98,22 @@ test('does not turn a destination that still has its own broker into one of the 
   // Saving the settings tries to move it again, and turns it off because its broker is another one.
   await api('/mqtt/settings', 'PUT', { connection });
   expect((await api('/notifications/settings')).body.channels).toEqual([expect.objectContaining({ name: 'Old', enabled: false, config: { topic: 'alerts', retainEvents: false } })]);
+});
+
+test('turns MQTT off and on, and says so for its destinations', async () => {
+  const { api, broker } = start();
+  expect(await api('/mqtt/settings', 'PATCH', { enabled: false })).toEqual({ status: 400, body: { error: 'MQTT is not set up' } });
+  await api('/mqtt/settings', 'PUT', { connection });
+  expect((await api('/mqtt/settings', 'PATCH', {})).status).toBe(400);
+  const { body: channel } = await api('/notification-channels', 'POST', { name: 'MQTT', type: 'mqtt', enabled: true, config: { topic: 'alerts' } });
+
+  expect((await api('/mqtt/settings', 'PATCH', { enabled: false })).body).toMatchObject({ enabled: false, connection: { url: 'mqtt://broker' } });
+  expect((await api('/notifications/settings')).body).toMatchObject({ turned_off_types: ['mqtt'], channels: [{ enabled: true }] });
+  expect((await api(`/notification-channels/${channel.id}/test`, 'POST')).body.error).toContain('MQTT is turned off');
+  expect(broker.messages).toEqual([]);
+
+  expect((await api('/mqtt/settings', 'PATCH', { enabled: true })).body.enabled).toBe(true);
+  expect((await api('/notifications/settings')).body.turned_off_types).toEqual([]);
+  expect((await api(`/notification-channels/${channel.id}/test`, 'POST')).status).toBe(200);
+  expect(broker.messages).toHaveLength(1);
 });

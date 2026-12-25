@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PlugZap, Save, Trash2 } from "lucide-react";
 import { Badge } from "./ui/Badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/Card";
 import { Collapsible } from "./ui/Collapsible";
 import { Modal } from "./ui/Modal";
 import { Notice } from "./ui/Notice";
 import { Switch } from "./ui/Switch";
+import { IntegrationCard } from "./IntegrationCard";
 import { InstanceScopeFields } from "./UsersSettings";
 import { apiUrl } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
@@ -59,11 +59,13 @@ export function MqttSettings({ instances, inputClass, labelClass, showToast }: M
     const [saved, setSaved] = useState<MqttSettingsResponse | null>(null);
     const [form, setForm] = useState<Form | null>(null);
     const [password, setPassword] = useState('');
-    const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null);
+    const [busy, setBusy] = useState<'save' | 'test' | 'remove' | 'toggle' | null>(null);
     const [failed, setFailed] = useState(false);
     const [isRemoving, setIsRemoving] = useState(false);
     const isMounted = useRef(true);
 
+    /** Takes over what changes without saving the form, so that nothing being edited is lost. */
+    const applyStatus = ({ enabled, status, error }: MqttSettingsResponse) => setSaved((current) => current && { ...current, enabled, status, error });
     const apply = (payload: MqttSettingsResponse) => {
         setSaved(payload);
         setPassword('');
@@ -89,8 +91,7 @@ export function MqttSettings({ instances, inputClass, labelClass, showToast }: M
         let cancelled = false;
         const timer = setInterval(() => {
             request<MqttSettingsResponse>('/settings', 'GET')
-                // Only the status, so that nothing being edited is lost.
-                .then(({ status, error }) => { if (!cancelled) setSaved((current) => current && { ...current, status, error }); })
+                .then((payload) => { if (!cancelled) applyStatus(payload); })
                 .catch(() => {});
         }, STATUS_POLL_MS);
         return () => {
@@ -146,6 +147,10 @@ export function MqttSettings({ instances, inputClass, labelClass, showToast }: M
         if (result.success) showToast(t("pages.settings.mqtt.testOk"), "success");
         else showToast(t("pages.settings.mqtt.testFailed", { error: result.error ?? '' }), "danger");
     });
+    const switchAll = (enabled: boolean) => run('toggle', t("pages.settings.mqtt.saveFailed"), async () => {
+        applyStatus(await request<MqttSettingsResponse>('/settings', 'PATCH', { enabled }));
+        showToast(t("pages.settings.settingsSaved"), "success");
+    });
     const remove = () => run('remove', t("pages.settings.mqtt.saveFailed"), async () => {
         setIsRemoving(false);
         apply(await request<MqttSettingsResponse>('/settings', 'DELETE'));
@@ -196,119 +201,121 @@ export function MqttSettings({ instances, inputClass, labelClass, showToast }: M
     const sectionClass = "space-y-6 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800";
 
     return (
-        <Card>
-            <CardHeader>
-                <CardTitle className="flex flex-wrap items-center gap-3">
-                    {t("pages.settings.mqtt.title")}
-                    {isPublishing && (
-                        <Badge variant={saved.status === 'connected' ? 'success' : 'warning'}>
-                            {t(`pages.settings.mqtt.${saved.status === 'connected' ? 'connected' : 'disconnected'}`)}
-                        </Badge>
-                    )}
-                </CardTitle>
-                <CardDescription>{t("pages.settings.mqtt.description")}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-8">
-                {saved.status === 'disconnected' && saved.error && (
-                    <Notice variant="warning" title={t("pages.settings.mqtt.disconnected")}>{saved.error}</Notice>
-                )}
+        <IntegrationCard
+            id="mqtt"
+            title={t("pages.settings.mqtt.title")}
+            description={t("pages.settings.mqtt.description")}
+            badge={isPublishing && (
+                <Badge variant={saved.status === 'connected' ? 'success' : 'warning'}>
+                    {t(`pages.settings.mqtt.${saved.status === 'connected' ? 'connected' : 'disconnected'}`)}
+                </Badge>
+            )}
+            isConfigured={saved.connection !== null}
+            enabled={saved.enabled}
+            disabled={busy !== null}
+            onToggle={(enabled) => void switchAll(enabled)}
+            offNotice={t("pages.settings.mqtt.off")}
+            setUpNotice={t("pages.settings.mqtt.notSetUp")}
+        >
+            {saved.status === 'disconnected' && saved.error && (
+                <Notice variant="warning" title={t("pages.settings.mqtt.disconnected")}>{saved.error}</Notice>
+            )}
 
-                <section className="space-y-6">
-                    <div className="grid gap-6 xl:grid-cols-3">
-                        {field('url', t("pages.settings.mqtt.brokerUrl"), textInput('url', connection.url, (url) => setConnection({ url }), { placeholder: "mqtt://broker.example.com:1883" }))}
-                        {field('username', t("pages.notifications.username"), textInput('username', connection.username, (username) => setConnection({ username })))}
-                        {field('password', t("pages.notifications.password"), (
-                            <input
-                                id="mqtt-password" type="password" className={inputClass} value={password} autoComplete="new-password" disabled={busy !== null}
-                                placeholder={isPasswordStored && connection.username.trim() && !needsPassword ? t("pages.settings.mqtt.passwordStored") : undefined}
-                                onChange={(event) => setPassword(event.target.value)}
-                            />
-                        ), needsPassword ? t("pages.settings.mqtt.passwordAgain") : undefined)}
-                    </div>
-                    <Collapsible mountOnOpen trigger={<span className={labelClass}>{t("pages.settings.mqtt.advanced")}</span>}>
-                        <div className="grid gap-6 p-1 pt-4 md:grid-cols-2 xl:grid-cols-4">
-                            {field('client-id', t("pages.settings.mqtt.clientId"), textInput('client-id', connection.clientId, (clientId) => setConnection({ clientId })))}
-                            {field('qos', 'QoS', (
-                                <select
-                                    id="mqtt-qos" className={inputClass} value={String(connection.qos)} disabled={busy !== null}
-                                    onChange={(event) => setConnection({ qos: event.target.value === '0' ? 0 : 1 })}
-                                >
-                                    <option value="0">0</option>
-                                    <option value="1">1</option>
-                                </select>
-                            ))}
-                            {field('keepalive', t("pages.settings.mqtt.keepaliveSeconds"), numberInput('keepalive', connection.keepaliveSeconds, MQTT_KEEPALIVE_RANGE, (keepaliveSeconds) => setConnection({ keepaliveSeconds })))}
-                            {field('timeout', t("pages.settings.mqtt.connectTimeoutMs"), numberInput('timeout', connection.connectTimeoutMs, MQTT_CONNECT_TIMEOUT_RANGE, (connectTimeoutMs) => setConnection({ connectTimeoutMs })))}
-                        </div>
-                    </Collapsible>
-                </section>
-
-                <section className={sectionClass}>
-                    {toggle('publish', t("pages.settings.mqtt.publish"), t("pages.settings.mqtt.publishHelp"), publishing.enabled, false, (enabled) => setPublishing({ enabled }))}
-                    {publishing.enabled && (
-                        <>
-                            {field('base-topic', t("pages.settings.mqtt.baseTopic"), textInput('base-topic', publishing.baseTopic, (baseTopic) => setPublishing({ baseTopic })), t("pages.settings.mqtt.baseTopicHelp"))}
-                            <fieldset className="space-y-3">
-                                <legend className={labelClass}>{t("pages.settings.mqtt.content")}</legend>
-                                <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.mqtt.contentHelp")}</p>
-                                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                                    {checkbox('alerts', t("pages.settings.mqtt.alerts"), publishing.alerts, (alerts) => setPublishing({ alerts }))}
-                                    {checkbox('decisions', t("pages.settings.mqtt.decisions"), publishing.decisions, (decisions) => setPublishing({ decisions }))}
-                                    {MQTT_TOP_LISTS.map((list) => checkbox(`top-${list}`, t(TOP_LIST_LABELS[list]), publishing.topLists.includes(list), (checked) => setPublishing({
-                                        topLists: MQTT_TOP_LISTS.filter((candidate) => (candidate === list ? checked : publishing.topLists.includes(candidate))),
-                                    })))}
-                                </div>
-                            </fieldset>
-                            {(instances.length > 1 || instanceIds !== null) && (
-                                <>
-                                    <InstanceScopeFields
-                                        idPrefix="mqtt-instances" label={t("pages.settings.mqtt.instances")} legendClass={labelClass}
-                                        description={t("pages.settings.mqtt.instancesHelp")} instances={instances} value={instanceIds}
-                                        onChange={(next) => setPublishing({ instanceIds: next })} disabled={busy !== null}
-                                    />
-                                    {instances.length > 1 && toggle('per-instance', t("pages.settings.mqtt.perInstance"), t("pages.settings.mqtt.perInstanceHelp"), publishing.perInstance, false, (perInstance) => setPublishing({ perInstance }))}
-                                </>
-                            )}
-                        </>
-                    )}
-                </section>
-
-                <section className={sectionClass}>
-                    {toggle(
-                        'home-assistant', t("pages.settings.mqtt.homeAssistant"),
-                        publishing.enabled ? t("pages.settings.mqtt.homeAssistantHelp") : t("pages.settings.mqtt.homeAssistantNeedsPublishing", { option: t("pages.settings.mqtt.publish") }),
-                        isHomeAssistantOn, !publishing.enabled, (enabled) => setHomeAssistant({ enabled }),
-                    )}
-                    {isHomeAssistantOn && (
-                        <div className="grid gap-6 xl:grid-cols-2">
-                            {field('device-name', t("pages.settings.mqtt.deviceName"), textInput('device-name', homeAssistant.name, (name) => setHomeAssistant({ name }), { maxLength: MAX_HOME_ASSISTANT_NAME_LENGTH }))}
-                            {field('discovery-prefix', t("pages.settings.mqtt.discoveryPrefix"), textInput('discovery-prefix', homeAssistant.discoveryPrefix, (discoveryPrefix) => setHomeAssistant({ discoveryPrefix })), t("pages.settings.mqtt.discoveryPrefixHelp"))}
-                        </div>
-                    )}
-                </section>
-
-                <div className="flex flex-wrap gap-3">
-                    <button
-                        type="button"
-                        onClick={() => void save()}
-                        disabled={busy !== null || !connection.url.trim() || needsPassword || (publishing.enabled && instanceIds?.length === 0)}
-                        className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                        <Save className="h-4 w-4" aria-hidden="true" />
-                        {t(busy === 'save' ? "common.saving" : "common.save")}
-                    </button>
-                    <button type="button" onClick={() => void test()} disabled={busy !== null || !connection.url.trim() || needsPassword} className={SECONDARY_BUTTON}>
-                        <PlugZap className="h-4 w-4" aria-hidden="true" />
-                        {t("pages.settings.mqtt.test")}
-                    </button>
-                    {saved.connection && (
-                        <button type="button" onClick={() => setIsRemoving(true)} disabled={busy !== null} className={SECONDARY_BUTTON}>
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            {t("pages.settings.mqtt.remove")}
-                        </button>
-                    )}
+            <section className="space-y-6">
+                <div className="grid gap-6 xl:grid-cols-3">
+                    {field('url', t("pages.settings.mqtt.brokerUrl"), textInput('url', connection.url, (url) => setConnection({ url }), { placeholder: "mqtt://broker.example.com:1883" }))}
+                    {field('username', t("pages.notifications.username"), textInput('username', connection.username, (username) => setConnection({ username })))}
+                    {field('password', t("pages.notifications.password"), (
+                        <input
+                            id="mqtt-password" type="password" className={inputClass} value={password} autoComplete="new-password" disabled={busy !== null}
+                            placeholder={isPasswordStored && connection.username.trim() && !needsPassword ? t("pages.settings.mqtt.passwordStored") : undefined}
+                            onChange={(event) => setPassword(event.target.value)}
+                        />
+                    ), needsPassword ? t("pages.settings.mqtt.passwordAgain") : undefined)}
                 </div>
-            </CardContent>
+                <Collapsible mountOnOpen trigger={<span className={labelClass}>{t("pages.settings.mqtt.advanced")}</span>}>
+                    <div className="grid gap-6 p-1 pt-4 md:grid-cols-2 xl:grid-cols-4">
+                        {field('client-id', t("pages.settings.mqtt.clientId"), textInput('client-id', connection.clientId, (clientId) => setConnection({ clientId })))}
+                        {field('qos', 'QoS', (
+                            <select
+                                id="mqtt-qos" className={inputClass} value={String(connection.qos)} disabled={busy !== null}
+                                onChange={(event) => setConnection({ qos: event.target.value === '0' ? 0 : 1 })}
+                            >
+                                <option value="0">0</option>
+                                <option value="1">1</option>
+                            </select>
+                        ))}
+                        {field('keepalive', t("pages.settings.mqtt.keepaliveSeconds"), numberInput('keepalive', connection.keepaliveSeconds, MQTT_KEEPALIVE_RANGE, (keepaliveSeconds) => setConnection({ keepaliveSeconds })))}
+                        {field('timeout', t("pages.settings.mqtt.connectTimeoutMs"), numberInput('timeout', connection.connectTimeoutMs, MQTT_CONNECT_TIMEOUT_RANGE, (connectTimeoutMs) => setConnection({ connectTimeoutMs })))}
+                    </div>
+                </Collapsible>
+            </section>
+
+            <section className={sectionClass}>
+                {toggle('publish', t("pages.settings.mqtt.publish"), t("pages.settings.mqtt.publishHelp"), publishing.enabled, false, (enabled) => setPublishing({ enabled }))}
+                {publishing.enabled && (
+                    <>
+                        {field('base-topic', t("pages.settings.mqtt.baseTopic"), textInput('base-topic', publishing.baseTopic, (baseTopic) => setPublishing({ baseTopic })), t("pages.settings.mqtt.baseTopicHelp"))}
+                        <fieldset className="space-y-3">
+                            <legend className={labelClass}>{t("pages.settings.mqtt.content")}</legend>
+                            <p className="text-xs text-gray-500 dark:text-gray-400">{t("pages.settings.mqtt.contentHelp")}</p>
+                            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                                {checkbox('alerts', t("pages.settings.mqtt.alerts"), publishing.alerts, (alerts) => setPublishing({ alerts }))}
+                                {checkbox('decisions', t("pages.settings.mqtt.decisions"), publishing.decisions, (decisions) => setPublishing({ decisions }))}
+                                {MQTT_TOP_LISTS.map((list) => checkbox(`top-${list}`, t(TOP_LIST_LABELS[list]), publishing.topLists.includes(list), (checked) => setPublishing({
+                                    topLists: MQTT_TOP_LISTS.filter((candidate) => (candidate === list ? checked : publishing.topLists.includes(candidate))),
+                                })))}
+                            </div>
+                        </fieldset>
+                        {(instances.length > 1 || instanceIds !== null) && (
+                            <>
+                                <InstanceScopeFields
+                                    idPrefix="mqtt-instances" label={t("pages.settings.mqtt.instances")} legendClass={labelClass}
+                                    description={t("pages.settings.mqtt.instancesHelp")} instances={instances} value={instanceIds}
+                                    onChange={(next) => setPublishing({ instanceIds: next })} disabled={busy !== null}
+                                />
+                                {instances.length > 1 && toggle('per-instance', t("pages.settings.mqtt.perInstance"), t("pages.settings.mqtt.perInstanceHelp"), publishing.perInstance, false, (perInstance) => setPublishing({ perInstance }))}
+                            </>
+                        )}
+                    </>
+                )}
+            </section>
+
+            <section className={sectionClass}>
+                {toggle(
+                    'home-assistant', t("pages.settings.mqtt.homeAssistant"),
+                    publishing.enabled ? t("pages.settings.mqtt.homeAssistantHelp") : t("pages.settings.mqtt.homeAssistantNeedsPublishing", { option: t("pages.settings.mqtt.publish") }),
+                    isHomeAssistantOn, !publishing.enabled, (enabled) => setHomeAssistant({ enabled }),
+                )}
+                {isHomeAssistantOn && (
+                    <div className="grid gap-6 xl:grid-cols-2">
+                        {field('device-name', t("pages.settings.mqtt.deviceName"), textInput('device-name', homeAssistant.name, (name) => setHomeAssistant({ name }), { maxLength: MAX_HOME_ASSISTANT_NAME_LENGTH }))}
+                        {field('discovery-prefix', t("pages.settings.mqtt.discoveryPrefix"), textInput('discovery-prefix', homeAssistant.discoveryPrefix, (discoveryPrefix) => setHomeAssistant({ discoveryPrefix })), t("pages.settings.mqtt.discoveryPrefixHelp"))}
+                    </div>
+                )}
+            </section>
+
+            <div className="flex flex-wrap gap-3">
+                <button
+                    type="button"
+                    onClick={() => void save()}
+                    disabled={busy !== null || !connection.url.trim() || needsPassword || (publishing.enabled && instanceIds?.length === 0)}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                    <Save className="h-4 w-4" aria-hidden="true" />
+                    {t(busy === 'save' ? "common.saving" : "common.save")}
+                </button>
+                <button type="button" onClick={() => void test()} disabled={busy !== null || !connection.url.trim() || needsPassword} className={SECONDARY_BUTTON}>
+                    <PlugZap className="h-4 w-4" aria-hidden="true" />
+                    {t("pages.settings.mqtt.test")}
+                </button>
+                {saved.connection && (
+                    <button type="button" onClick={() => setIsRemoving(true)} disabled={busy !== null} className={SECONDARY_BUTTON}>
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        {t("pages.settings.mqtt.remove")}
+                    </button>
+                )}
+            </div>
 
             <Modal isOpen={isRemoving} onClose={() => setIsRemoving(false)} title={t("pages.settings.mqtt.remove")}>
                 <p className="text-sm text-gray-600 dark:text-gray-300">{t("pages.settings.mqtt.removeMessage")}</p>
@@ -323,6 +330,6 @@ export function MqttSettings({ instances, inputClass, labelClass, showToast }: M
                     </button>
                 </div>
             </Modal>
-        </Card>
+        </IntegrationCard>
     );
 }

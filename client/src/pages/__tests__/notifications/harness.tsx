@@ -48,7 +48,9 @@ const refreshUnreadCountMock = vi.fn();
 const buildSettings = (overrides?: {
   channels?: NotificationChannel[];
   rules?: NotificationRule[];
+  turned_off_types?: NotificationSettingsResponse['turned_off_types'];
 }): NotificationSettingsResponse => ({
+  turned_off_types: overrides?.turned_off_types ?? [],
   channels: overrides?.channels ?? [
     {
       id: 'channel-1',

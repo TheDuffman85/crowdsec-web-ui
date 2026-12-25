@@ -53,6 +53,7 @@ import { useBranding } from '../contexts/useBranding';
 import { Badge } from '../components/ui/Badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
 import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
 import { Switch } from '../components/ui/Switch';
 import { TelegramChatConnect } from '../components/TelegramChatConnect';
 import { useI18n } from '../lib/i18n';
@@ -602,6 +603,7 @@ export function Notifications() {
   const { unreadCount, setUnreadCount } = useNotificationUnreadCount();
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [rules, setRules] = useState<NotificationRule[]>([]);
+  const [turnedOffTypes, setTurnedOffTypes] = useState<NotificationChannelType[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [channelOrder, setChannelOrder] = useState<string[]>(() => readStoredOrder(CHANNEL_ORDER_STORAGE_KEY));
   const [ruleOrder, setRuleOrder] = useState<string[]>(() => readStoredOrder(RULE_ORDER_STORAGE_KEY));
@@ -659,6 +661,7 @@ export function Notifications() {
     const settings = await fetchNotificationSettings();
     setChannels(settings.channels);
     setRules(settings.rules);
+    setTurnedOffTypes(settings.turned_off_types);
   }, []);
 
   const loadPermissions = useCallback(async () => {
@@ -1158,6 +1161,7 @@ export function Notifications() {
                     channel={channel}
                     dragHandle={canManageSettings ? <DragHandle label={t('pages.notifications.reorderDestination', { name: channel.name })} /> : undefined}
                     hasAttachedRule={linkedChannelIds.has(channel.id)}
+                    isTurnedOff={turnedOffTypes.includes(channel.type)}
                     onEdit={() => openEditChannel(channel)}
                     onTest={() => void sendTestNotification(channel)}
                     testing={testingChannelId === channel.id}
@@ -1240,6 +1244,7 @@ export function Notifications() {
         open={channelModalOpen}
         editingChannel={editingChannel}
         form={channelForm}
+        isTurnedOff={turnedOffTypes.includes(channelForm.type)}
         saving={saving}
         onClose={() => setChannelModalOpen(false)}
         onSave={() => void saveChannel()}
@@ -1459,6 +1464,7 @@ function ChannelRow({
   channel,
   dragHandle,
   hasAttachedRule,
+  isTurnedOff,
   onEdit,
   onTest,
   testing,
@@ -1468,6 +1474,8 @@ function ChannelRow({
   channel: NotificationChannel;
   dragHandle?: ReactNode;
   hasAttachedRule: boolean;
+  /** Whether the integration it sends through is turned off in Settings. */
+  isTurnedOff: boolean;
   onEdit: () => void;
   onTest: () => void;
   testing: boolean;
@@ -1489,6 +1497,7 @@ function ChannelRow({
             <Badge variant="outline">{channel.type}</Badge>
             {!hasAttachedRule && <Badge variant="warning">{t('pages.notifications.noRuleAttached')}</Badge>}
           </div>
+          {channel.enabled && isTurnedOff && <p className="text-xs text-amber-700 dark:text-amber-300">{t('pages.notifications.integrationOff')}</p>}
           <p className="text-xs text-gray-500 dark:text-gray-400">{t('pages.notifications.updatedAt', { time: formatDateTime(channel.updated_at) })}</p>
           {channel.configured_secrets.length > 0 && (
             <p className="text-xs text-gray-500 dark:text-gray-400">{t('pages.notifications.savedSecrets', { secrets: channel.configured_secrets.join(', ') })}</p>
@@ -1664,6 +1673,7 @@ function ChannelModal({
   open,
   editingChannel,
   form,
+  isTurnedOff,
   saving,
   onClose,
   onSave,
@@ -1672,6 +1682,7 @@ function ChannelModal({
   open: boolean;
   editingChannel: NotificationChannel | null;
   form: ChannelFormState;
+  isTurnedOff: boolean;
   saving: boolean;
   onClose: () => void;
   onSave: () => void;
@@ -1715,7 +1726,8 @@ function ChannelModal({
           <label htmlFor="channel-enabled" className="text-sm font-medium">{t('common.enabled')}</label>
         </div>
 
-        <ChannelConfigFields form={form} onSetForm={onSetForm} />
+        {isTurnedOff && <Notice variant="warning">{t('pages.notifications.integrationOff')}</Notice>}
+        <ChannelConfigFields form={form} isTurnedOff={isTurnedOff} onSetForm={onSetForm} />
 
         <div className="flex justify-end gap-3">
           <button onClick={onClose} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-700">{t('common.cancel')}</button>
@@ -1996,9 +2008,11 @@ function updateChannelConfig<T>(
 
 function ChannelConfigFields({
   form,
+  isTurnedOff,
   onSetForm,
 }: {
   form: ChannelFormState;
+  isTurnedOff: boolean;
   onSetForm: Dispatch<SetStateAction<ChannelFormState>>;
 }) {
   if (form.type === 'email') {
@@ -2018,7 +2032,7 @@ function ChannelConfigFields({
     return <MqttChannelFields config={mqtt} onSetForm={onSetForm} />;
   }
   if (form.type === 'telegram') {
-    return <TelegramChannelFields config={coerceTelegramConfig(form.config)} onSetForm={onSetForm} />;
+    return <TelegramChannelFields config={coerceTelegramConfig(form.config)} isTurnedOff={isTurnedOff} onSetForm={onSetForm} />;
   }
   if (form.type === 'webhook') {
     const webhook = coerceWebhookConfig(form.config);
@@ -2028,7 +2042,7 @@ function ChannelConfigFields({
   return <NtfyChannelFields config={ntfy} onSetForm={onSetForm} />;
 }
 
-function TelegramChannelFields({ config, onSetForm }: { config: TelegramConfig; onSetForm: Dispatch<SetStateAction<ChannelFormState>> }) {
+function TelegramChannelFields({ config, isTurnedOff, onSetForm }: { config: TelegramConfig; isTurnedOff: boolean; onSetForm: Dispatch<SetStateAction<ChannelFormState>> }) {
   const { t } = useI18n();
   const set = (changes: Partial<TelegramConfig>) =>
     updateChannelConfig<TelegramConfig>(onSetForm, (current) => ({ ...coerceTelegramConfig(current), ...changes }));
@@ -2036,7 +2050,7 @@ function TelegramChannelFields({ config, onSetForm }: { config: TelegramConfig; 
   return (
     <div className="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700">
       <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.telegram.help')}</p>
-      <TelegramChatConnect onConnected={(chat) => set({ telegramChatId: chat.id, telegramTopicId: chat.topicId ?? '' })} />
+      <TelegramChatConnect disabled={isTurnedOff} onConnected={(chat) => set({ telegramChatId: chat.id, telegramTopicId: chat.topicId ?? '' })} />
       <div className="grid gap-4 md:grid-cols-2">
         <LabeledInput label={t('pages.notifications.telegram.chatId')} value={config.telegramChatId} onChange={(telegramChatId) => set({ telegramChatId })} placeholder="-1001234567890" />
         <LabeledInput label={t('pages.notifications.telegram.topicId')} value={config.telegramTopicId} onChange={(telegramTopicId) => set({ telegramTopicId })} />

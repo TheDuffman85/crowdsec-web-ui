@@ -790,6 +790,16 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 - Apprise, Gotify, and ntfy follow only same-origin `307`/`308` redirects, and each redirect target is checked again.
 - Telegram messages are plain text with a bold title, cut at 4,096 characters. If Telegram asks to slow down for up to 60 seconds, the message is sent again after that time, at most twice.
 
+### Turning an integration off
+
+[MQTT](#mqtt-and-home-assistant) and [Telegram](#telegram-bot) each have a switch under **Settings → Integrations** that turns everything about them off and on again. Everything stays set up in the meantime:
+
+- Their notifications are not sent, as if the destinations were disabled, and are not sent later either. The notifications still appear in the web UI.
+- The Telegram bot answers nobody. Connected users stay connected, and commands sent during that time are not run later. If Telegram answers slowly or cannot be reached right after the bot is turned on again, commands from the first few seconds and buttons pressed until then can be ignored too, because they cannot be told apart from older ones. Send them again.
+- The published dashboard data is removed from the MQTT broker, and Home Assistant removes its sensors. They come back with the same topics and entities.
+
+The switch also works when `config.yaml` sets the Telegram bot.
+
 ## MQTT and Home Assistant
 
 The web UI connects to one MQTT broker. It sends [notifications](#destinations) there and can publish the numbers of the dashboard, which Home Assistant can add as sensors. It only publishes: nobody can change anything in CrowdSec through MQTT.
@@ -828,7 +838,7 @@ All topics start with the base topic, by default `crowdsec`. Every installation 
 
 Home Assistant adds one device with a sensor for each chosen value, and one more device per instance if instances are published on their own. The state of a top list is its first entry; the attribute `entries` contains the whole list. The sensors become unavailable when the web UI is offline.
 
-Turning off a value, publishing, or the broker removes its topics and sensors. If the old broker cannot be reached at that moment, the web UI tries again every hour for up to 30 days.
+Turning off a value, publishing, or MQTT, or removing the broker, removes its topics and sensors. If the old broker cannot be reached at that moment, the web UI tries again every hour for up to 30 days.
 
 ## Telegram bot
 

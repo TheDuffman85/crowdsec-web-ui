@@ -68,6 +68,11 @@ export interface TelegramApi {
   call: <T>(method: string, params?: Record<string, unknown>, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<T>;
   /** Telegram's clock, from its last answer. Message ages must not depend on this server's clock. */
   now: () => number;
+  /**
+   * The most that Telegram's clock can be ahead of this server's (negative if it is behind), from the
+   * last answer. Null if that is not known.
+   */
+  maxClockOffset: () => number | null;
 }
 
 export function createTelegramApi(options: { token: string; serverUrl: string; fetchImpl: FetchLike }): TelegramApi {
@@ -76,6 +81,7 @@ export function createTelegramApi(options: { token: string; serverUrl: string; f
   if (!TELEGRAM_BOT_TOKEN_PATTERN.test(token)) throw new TelegramApiError('The bot token is not valid', 401);
   const redact = (value: string) => value.replaceAll(token, '[token]').replaceAll(encodeURIComponent(token), '[token]');
   let clockOffsetMs = 0;
+  let maxClockOffsetMs: number | null = null;
 
   async function call<T>(
     method: string,
@@ -83,6 +89,7 @@ export function createTelegramApi(options: { token: string; serverUrl: string; f
     { timeoutMs = TELEGRAM_REQUEST_TIMEOUT_MS, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<T> {
     const timeout = AbortSignal.timeout(timeoutMs);
+    const requestedAt = Date.now();
     let response: Response;
     let payload: {
       ok?: boolean;
@@ -106,7 +113,11 @@ export function createTelegramApi(options: { token: string; serverUrl: string; f
       throw new TelegramApiError(timeout.aborted ? reason : `Telegram could not be reached: ${reason}`, 0);
     }
     const date = Date.parse(response.headers.get('date') ?? '');
-    if (Number.isFinite(date)) clockOffsetMs = date - Date.now();
+    if (Number.isFinite(date)) {
+      clockOffsetMs = date - Date.now();
+      // The answer may have been written as early as the request was sent, and its time is cut to the second.
+      maxClockOffsetMs = date + 1_000 - requestedAt;
+    }
     if (response.ok && payload?.ok === true) return payload.result as T;
     const code = Number(payload?.error_code) || response.status;
     const retryAfter = Number(payload?.parameters?.retry_after);
@@ -119,7 +130,7 @@ export function createTelegramApi(options: { token: string; serverUrl: string; f
     );
   }
 
-  return { call, now: () => Date.now() + clockOffsetMs };
+  return { call, now: () => Date.now() + clockOffsetMs, maxClockOffset: () => maxClockOffsetMs };
 }
 
 /** Repeats a call that Telegram rate-limited, waiting as long as it asks, up to a minute each time. */

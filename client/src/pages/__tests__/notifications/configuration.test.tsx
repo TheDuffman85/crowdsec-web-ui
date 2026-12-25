@@ -152,6 +152,22 @@ describe('Notifications page configuration', () => {
     expect(screen.getByLabelText('Body Template')).toBeInTheDocument();
   });
 
+  test('says that nothing is sent through an integration that is turned off', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNotificationSettings).mockResolvedValue(buildSettings({ turned_off_types: ['mqtt', 'telegram'] }));
+    render(<Notifications />);
+    const hint = /turned off under Settings → Integrations/;
+    // The destination in the list.
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /add destination/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByText(hint)).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Type'), 'telegram');
+    expect(within(dialog).getByText(hint)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect chat' })).toBeDisabled();
+  });
+
   test('submits the email subject prefix from the destination form', async () => {
     const user = userEvent.setup();
     render(<Notifications />);

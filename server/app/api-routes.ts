@@ -1476,7 +1476,7 @@ app.delete(`${config.basePath}/api/notifications/:id`, ensureAuth, async (contex
 
 app.get(`${config.basePath}/api/notifications/settings`, ensureAuth, (context) => (
   // Channels and rules can name any instance; users limited to some instances see none of them.
-  instanceAccess.scope(context) ? context.json({ channels: [], rules: [] }) : Response.json(notificationService.listSettings())
+  instanceAccess.scope(context) ? context.json({ channels: [], turned_off_types: [], rules: [] }) : Response.json(notificationService.listSettings())
 ));
 
 app.post(`${config.basePath}/api/notification-channels`, ensureAuth, async (context) => {

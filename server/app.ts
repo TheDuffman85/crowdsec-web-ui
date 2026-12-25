@@ -549,6 +549,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     sendTelegram: (notification) => telegramService.sendNotification(notification),
     publishMqtt: (message) => mqttService.publish(message),
     checkMqttTopic: (topic) => mqttService.checkNotificationTopic(topic),
+    describeTurnedOff: (type) => {
+      if (type === 'telegram') return telegramService.describeTurnedOff();
+      return type === 'mqtt' ? mqttService.describeTurnedOff() : null;
+    },
     database,
     queryWorker,
     writeDatabase: (operation) => syncWorker.runExclusive(operation),

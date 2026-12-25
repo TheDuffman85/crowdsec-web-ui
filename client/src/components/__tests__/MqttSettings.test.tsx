@@ -9,7 +9,7 @@ vi.mock('../../lib/i18n', () => ({
 }));
 
 const EMPTY: MqttSettingsResponse = {
-  connection: null, publishing: DEFAULT_MQTT_PUBLISHING, homeAssistant: { enabled: false, name: 'CrowdSec', discoveryPrefix: 'homeassistant' }, status: 'idle', error: null,
+  enabled: true, connection: null, publishing: DEFAULT_MQTT_PUBLISHING, homeAssistant: { enabled: false, name: 'CrowdSec', discoveryPrefix: 'homeassistant' }, status: 'idle', error: null,
 };
 const CONNECTION = { ...DEFAULT_MQTT_CONNECTION, url: 'mqtt://broker', username: 'ops' };
 const SAVED: MqttSettingsResponse = { ...EMPTY, connection: { ...CONNECTION, passwordStored: true } };
@@ -37,6 +37,7 @@ afterEach(() => {
 });
 
 const key = (name: string) => `pages.settings.mqtt.${name}`;
+const mainSwitch = () => screen.findByRole('switch', { name: key('title') });
 const save = () => screen.getByRole('button', { name: 'common.save' });
 
 describe('MQTT settings', () => {
@@ -44,6 +45,11 @@ describe('MQTT settings', () => {
     const { requests, showToast, user } = setUp(EMPTY, (_method, _path, body) => ({
       ...PUBLISHING, publishing: body.publishing, homeAssistant: body.homeAssistant, status: 'disconnected',
     }));
+    // Without a broker there is nothing to turn on, but everything to enter is shown.
+    expect(await mainSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(await mainSwitch()).toBeDisabled();
+    expect(screen.getByText(key('notSetUp'))).toBeInTheDocument();
+    expect(screen.queryByText(key('off'))).not.toBeInTheDocument();
     const url = await screen.findByLabelText(key('brokerUrl'));
     expect(save()).toBeDisabled();
     expect(screen.queryByRole('button', { name: key('remove') })).not.toBeInTheDocument();
@@ -165,6 +171,32 @@ describe('MQTT settings', () => {
     await user.click(within(dialog).getByRole('button', { name: 'common.remove' }));
     await waitFor(() => expect(requests).toEqual([{ method: 'DELETE', path: '/settings', body: undefined }]));
     await waitFor(() => expect(screen.getByLabelText(key('brokerUrl'))).toHaveValue(''));
+    expect(screen.getByText(key('notSetUp'))).toBeInTheDocument();
+    expect(await mainSwitch()).toBeDisabled();
+  });
+
+  test('turns off and on without losing what is being edited', async () => {
+    let next: MqttSettingsResponse | Response = { ...PUBLISHING, enabled: false, status: 'idle' };
+    const { requests, showToast, user } = setUp(PUBLISHING, () => next);
+    const url = await screen.findByLabelText(key('brokerUrl'));
+    await user.type(url, ':1883');
+    await user.click(await mainSwitch());
+    expect(await screen.findByText(key('off'))).toBeInTheDocument();
+    expect(requests).toEqual([{ method: 'PATCH', path: '/settings', body: { enabled: false } }]);
+    expect(await mainSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByText(key('connected'))).not.toBeInTheDocument();
+    expect(url).toHaveValue('mqtt://broker:1883');
+
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    next = Response.json({ error: 'No access' }, { status: 403 });
+    await user.click(await mainSwitch());
+    await waitFor(() => expect(showToast).toHaveBeenLastCalledWith('No access', 'danger'));
+    expect(await mainSwitch()).toHaveAttribute('aria-checked', 'false');
+
+    next = PUBLISHING;
+    await user.click(await mainSwitch());
+    expect(await screen.findByText(key('connected'))).toBeInTheDocument();
+    expect(screen.queryByText(key('off'))).not.toBeInTheDocument();
   });
 
   test('follows the status without losing what is being edited', async () => {
