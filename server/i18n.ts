@@ -10,6 +10,7 @@ import pt from '../client/src/locales/pt.json';
 import ptPT from '../client/src/locales/pt-PT.json';
 import ru from '../client/src/locales/ru.json';
 import zh from '../client/src/locales/zh.json';
+import zhTW from '../client/src/locales/zh-TW.json';
 import {
   BROWSER_LANGUAGE_SETTING,
   LANGUAGE_CODES,
@@ -44,6 +45,7 @@ const resources: Record<SupportedServerLanguage, Record<string, string>> = {
   'pt-PT': ptPT,
   ru,
   zh,
+  'zh-TW': zhTW,
 };
 
 export function getServerLanguage(database: CrowdsecDatabase): SupportedServerLanguage {

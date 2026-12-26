@@ -26,7 +26,7 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 - **[MQTT and Home Assistant](CONFIGURATION.md#mqtt-and-home-assistant)** receive alert counts, active decisions, and top lists, with sensors that Home Assistant adds by itself.
 - **[Telegram bot](CONFIGURATION.md#telegram-bot)** lets users look up alerts and decisions and, if you turn it on, ban or unban IPs with the rights of their account.
 - **Access control** includes local accounts, TOTP, passkeys, OIDC, and per-user instance restrictions.
-- **Personalization** includes 12 languages, light and dark themes, mobile layouts, and [custom branding](CONFIGURATION.md#branding).
+- **Personalization** includes 13 languages, light and dark themes, mobile layouts, and [custom branding](CONFIGURATION.md#branding).
 
 ### Screenshots
 

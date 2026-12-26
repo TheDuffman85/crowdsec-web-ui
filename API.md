@@ -186,7 +186,7 @@ Names are limited to 60 characters. Logos may be PNG, JPEG, GIF, WebP, or SVG im
 
 Theme colors: `accent` is a `#rrggbb` (or `#rgb`) color from which the full accent palette is generated, and `neutral` is one of `gray`, `slate`, `zinc`, `neutral`, or `stone`. `null` uses the default; in `dark`, `null` uses the `light` setting instead. `sidebar` is `light` or a `#rrggbb` (or `#rgb`) background color; `null` keeps the default dark sidebar in either mode. Sending all values as `null` restores the default colors.
 
-Fonts: `system` (default), `auto` (matches each user's interface language), `inter`, `ibm-plex-sans`, `ibm-plex-sans-kr`, `ibm-plex-sans-jp`, `ibm-plex-sans-arabic`, `ibm-plex-sans-devanagari`, or `noto-sans-sc`.
+Fonts: `system` (default), `auto` (matches each user's interface language), `inter`, `ibm-plex-sans`, `ibm-plex-sans-kr`, `ibm-plex-sans-jp`, `ibm-plex-sans-arabic`, `ibm-plex-sans-devanagari`, `noto-sans-sc`, or `noto-sans-tc`.
 
 ## External Links
 

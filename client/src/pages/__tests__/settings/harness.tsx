@@ -172,6 +172,7 @@ vi.mock('../../../lib/i18n', () => ({
     { code: 'de', labelKey: 'languages.de' },
   ],
   getLanguageLabelKey: (language: string) => `languages.${language}`,
+  loadLanguageResources: vi.fn().mockResolvedValue(undefined),
   resolveLanguagePreference: (preference: string) => preference === 'browser' ? 'en' : preference,
   useI18n: () => ({
     browserLanguage: 'en',

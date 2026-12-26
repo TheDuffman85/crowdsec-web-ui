@@ -278,6 +278,15 @@ test('display preferences are saved per user', async () => {
   expect((await put('language', { language: 'pt-PT' }, adminCookie)).status).toBe(200);
   expect(await readStatus(adminCookie)).toMatchObject({ preferences: { language: 'pt-PT' } });
   expect(getServerTranslator(database)('server.notifications.ipBan.title', { ruleName: 'SSH' })).toBe('SSH: IP bloqueado');
+
+  expect((await put('language', { language: 'zh-TW' }, adminCookie)).status).toBe(200);
+  expect(await readStatus(adminCookie)).toMatchObject({ preferences: { language: 'zh-TW' } });
+  expect(getServerTranslator(database)('server.notifications.ipBan.title', { ruleName: 'SSH' })).toBe('SSH：IP 已封鎖');
+
+  expect((await put('language', { language: 'zh-cmn-Hant-TW' }, adminCookie)).status).toBe(200);
+  expect(await readStatus(adminCookie)).toMatchObject({ preferences: { language: 'zh-TW' } });
+  expect((await put('language', { language: ['zh-TW'] }, adminCookie)).status).toBe(400);
+  expect((await put('language', { language: 42 }, adminCookie)).status).toBe(400);
 });
 
 test('sign-in configuration is only returned to administrators', async () => {
