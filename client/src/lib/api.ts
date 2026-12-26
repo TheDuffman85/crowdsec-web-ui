@@ -279,6 +279,10 @@ export async function fetchAlertsForStats(): Promise<StatsAlert[]> {
     return fetchJson<StatsAlert[]>('/api/stats/alerts', undefined, 'Failed to fetch alert statistics');
 }
 
+// Names this tab to the server, which cancels statistics a tab no longer shows. It only has to
+// differ between tabs. crypto.randomUUID is not available when the app is served over plain HTTP.
+const dashboardClientId = Array.from({ length: 2 }, () => Math.random().toString(36).slice(2).padEnd(10, '0')).join('');
+
 export async function fetchDashboardStats(
   filters?: Record<string, string>,
   init?: RequestInit,
@@ -290,7 +294,7 @@ export async function fetchDashboardStats(
   const query = params.toString();
   return fetchJson<DashboardStatsResponse>(
     `/api/dashboard/stats${query ? `?${query}` : ''}`,
-    init,
+    { ...init, headers: { 'X-Dashboard-Client': dashboardClientId } },
     'Failed to fetch dashboard statistics',
   );
 }

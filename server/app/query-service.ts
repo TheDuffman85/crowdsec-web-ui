@@ -208,6 +208,9 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
   const DECISION_LIST_PAGE_WINDOW_CACHE_MAX_ENTRIES = 100;
   const DECISION_LIST_PAGE_WINDOW_PAGES = 20;
   const DASHBOARD_CHANGE_JOURNAL_MAX_ENTRIES = 250_000;
+  // Open dashboards ask again at least with every refresh, so older entries belong to closed ones.
+  const DASHBOARD_CLIENT_TTL_MS = 10 * 60_000;
+  const DASHBOARD_CLIENT_MAX_ENTRIES = 500;
   let activeAlertListQueries = 0;
   let activeDecisionListQueries = 0;
   const activeDashboardStatsResponses = new Map<string, Set<Promise<DashboardStatsResponse>>>();
@@ -215,8 +218,10 @@ export function createQueryService(dependencies: QueryServiceDependencies) {
     key: string;
     controller: AbortController;
   }>>();
-  const requestedDashboardStatsResponseKeys = new Map<string, string>();
-  const queuedDashboardStatsWarmFilters = new Map<string, DashboardStatsFilters>();
+  /** The statistics each open dashboard asked for last, least recently active first. */
+  const dashboardClientRequests = new Map<string, { responseScopeKey: string; requestKey: string; at: number }>();
+  /** Filters waiting to be built per response scope, keyed by request. */
+  const queuedDashboardStatsWarmFilters = new Map<string, Map<string, DashboardStatsFilters>>();
   const dashboardStatsWarmRunners = new Map<string, Promise<void>>();
 
 /** IDs of the configured instances a query may read: all of them, or those of a limited user. */
@@ -3257,12 +3262,27 @@ async function buildDashboardStats(
   }
 }
 
-function noteDashboardStatsRequest(filters: DashboardStatsFilters): void {
+/** Records what a dashboard shows now and cancels builds that no dashboard waits for any more. */
+function noteDashboardStatsRequest(filters: DashboardStatsFilters, clientKey: string): void {
   const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
-  const requestKey = getDashboardStatsRequestKey(filters);
-  requestedDashboardStatsResponseKeys.set(responseScopeKey, requestKey);
+  const now = Date.now();
+  const left = [dashboardClientRequests.get(clientKey)];
+  dashboardClientRequests.delete(clientKey);
+  dashboardClientRequests.set(clientKey, {
+    responseScopeKey,
+    requestKey: getDashboardStatsRequestKey(filters),
+    at: now,
+  });
+  for (const [key, request] of dashboardClientRequests) {
+    if (dashboardClientRequests.size <= DASHBOARD_CLIENT_MAX_ENTRIES && now - request.at <= DASHBOARD_CLIENT_TTL_MS) break;
+    dashboardClientRequests.delete(key);
+    left.push(request);
+  }
+  for (const request of left) {
+    if (request) dropQueuedDashboardStatsFilters(request.responseScopeKey, request.requestKey);
+  }
   for (const active of activeDashboardStatsResponseControllers.get(responseScopeKey) || []) {
-    if (active.key !== requestKey) active.controller.abort();
+    if (isDashboardStatsRequestSuperseded(responseScopeKey, active.key)) active.controller.abort();
   }
 }
 
@@ -3304,6 +3324,8 @@ function createEmptyDashboardStatsResponse(options: { pending?: boolean } = {}):
 }
 
 function isDashboardStatsBuildInProgress(filters: DashboardStatsFilters): boolean {
+  // A finished response is served even while the statistics of another dashboard are built.
+  if (hasCurrentDashboardStatsResponse(filters)) return false;
   const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
   const indexKey = getDashboardStatsCacheKey(
     dashboardIndexScope(filters),
@@ -3319,25 +3341,59 @@ function isDashboardStatsBuildInProgress(filters: DashboardStatsFilters): boolea
     || dashboardStatsWarmRunners.has(responseScopeKey);
 }
 
+function hasCurrentDashboardStatsResponse(filters: DashboardStatsFilters): boolean {
+  const indexKey = getDashboardStatsCacheKey(
+    dashboardIndexScope(filters),
+    dashboardFiltersUseStoredActiveDecisionPrimaries(filters),
+  );
+  const responseCacheKey = getDashboardStatsResponseCacheKey(indexKey, filters);
+  return state.dashboardStatsCaches.has(indexKey)
+    && state.dashboardStatsResponseCache.has(responseCacheKey)
+    && (state.dashboardStatsResponseValidUntil.get(responseCacheKey) || 0) > Date.now();
+}
+
+/** Forgets queued filters that a dashboard left, unless another one shows them. */
+function dropQueuedDashboardStatsFilters(responseScopeKey: string, requestKey: string): void {
+  for (const request of dashboardClientRequests.values()) {
+    if (request.responseScopeKey === responseScopeKey && request.requestKey === requestKey) return;
+  }
+  const queued = queuedDashboardStatsWarmFilters.get(responseScopeKey);
+  queued?.delete(requestKey);
+  if (queued?.size === 0) queuedDashboardStatsWarmFilters.delete(responseScopeKey);
+}
+
+function takeQueuedDashboardStatsFilters(responseScopeKey: string): DashboardStatsFilters | undefined {
+  const queued = queuedDashboardStatsWarmFilters.get(responseScopeKey);
+  for (const [requestKey, filters] of queued || []) {
+    queued!.delete(requestKey);
+    if (queued!.size === 0) queuedDashboardStatsWarmFilters.delete(responseScopeKey);
+    if (!isDashboardStatsRequestSuperseded(responseScopeKey, requestKey)) return filters;
+  }
+  return undefined;
+}
+
 function warmDashboardStatsCache(filters: DashboardStatsFilters): void {
   const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
-  queuedDashboardStatsWarmFilters.set(responseScopeKey, { ...filters });
+  const queued = queuedDashboardStatsWarmFilters.get(responseScopeKey) || new Map<string, DashboardStatsFilters>();
+  queued.set(getDashboardStatsRequestKey(filters), { ...filters });
+  queuedDashboardStatsWarmFilters.set(responseScopeKey, queued);
   if (dashboardStatsWarmRunners.has(responseScopeKey)) return;
 
   const runner = (async () => {
     while (true) {
-      const activeResponses = activeDashboardStatsResponses.get(responseScopeKey);
-      if (activeResponses?.size) {
-        await Promise.allSettled([...activeResponses]);
-      }
-
-      const nextFilters = queuedDashboardStatsWarmFilters.get(responseScopeKey);
+      const nextFilters = takeQueuedDashboardStatsFilters(responseScopeKey);
       if (!nextFilters) return;
-      queuedDashboardStatsWarmFilters.delete(responseScopeKey);
 
       const primaryOnly = dashboardFiltersUseStoredActiveDecisionPrimaries(nextFilters);
-      const warmingKey = getDashboardStatsCacheKey(dashboardIndexScope(nextFilters), primaryOnly);
       try {
+        // Requests that share an index start their builds once it is ready. Wait for
+        // it first, so that the check below sees them and builds stay one at a time.
+        await getDashboardStatsIndex(dashboardIndexScope(nextFilters), primaryOnly);
+        const activeResponses = activeDashboardStatsResponses.get(responseScopeKey);
+        if (activeResponses?.size) {
+          await Promise.allSettled([...activeResponses]);
+        }
+        const warmingKey = getDashboardStatsCacheKey(dashboardIndexScope(nextFilters), primaryOnly);
         const response = await buildDashboardStats(nextFilters);
         if (response.pending) continue;
         if (
@@ -3360,7 +3416,7 @@ function warmDashboardStatsCache(filters: DashboardStatsFilters): void {
     }
   })().finally(() => {
     dashboardStatsWarmRunners.delete(responseScopeKey);
-    const queuedFilters = queuedDashboardStatsWarmFilters.get(responseScopeKey);
+    const queuedFilters = takeQueuedDashboardStatsFilters(responseScopeKey);
     if (queuedFilters) warmDashboardStatsCache(queuedFilters);
   });
   dashboardStatsWarmRunners.set(responseScopeKey, runner);
@@ -3474,10 +3530,7 @@ async function buildDashboardStatsResponse(
 ): Promise<DashboardStatsResponse> {
   const responseScopeKey = getDashboardStatsResponseScopeKey(filters);
   const responseRequestKey = getDashboardStatsRequestKey(filters);
-  const isSuperseded = (): boolean => {
-    const requestedKey = requestedDashboardStatsResponseKeys.get(responseScopeKey);
-    return requestedKey !== undefined && requestedKey !== responseRequestKey;
-  };
+  const isSuperseded = (): boolean => isDashboardStatsRequestSuperseded(responseScopeKey, responseRequestKey);
   if (signal.aborted || isSuperseded()) {
     return createEmptyDashboardStatsResponse({ pending: true });
   }
@@ -4009,8 +4062,18 @@ function getDashboardStatsRequestKey(filters: DashboardStatsFilters): string {
 }
 
 function isDashboardStatsResponseSuperseded(filters: DashboardStatsFilters): boolean {
-  const requestedKey = requestedDashboardStatsResponseKeys.get(getDashboardStatsResponseScopeKey(filters));
-  return requestedKey !== undefined && requestedKey !== getDashboardStatsRequestKey(filters);
+  return isDashboardStatsRequestSuperseded(getDashboardStatsResponseScopeKey(filters), getDashboardStatsRequestKey(filters));
+}
+
+/** Whether dashboards use this scope, but none of them shows this request any more. */
+function isDashboardStatsRequestSuperseded(responseScopeKey: string, requestKey: string): boolean {
+  let scopeRequested = false;
+  for (const request of dashboardClientRequests.values()) {
+    if (request.responseScopeKey !== responseScopeKey) continue;
+    if (request.requestKey === requestKey) return false;
+    scopeRequested = true;
+  }
+  return scopeRequested;
 }
 
 function invalidateFacetResponses(): void {

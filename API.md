@@ -401,6 +401,7 @@ Each export writes a `data.export` audit entry when the download ends, with the 
 
 Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `granularity`, `tz_offset`, `browser_tz`.
 
+- The optional `X-Dashboard-Client` request header names the calling tab or script (up to 64 characters). A request cancels unfinished statistics that only the same client asked for earlier. Send different values to load several filter combinations at the same time.
 - `simulation` accepts `all`, `live`, or `simulated`.
 - `granularity=hour` returns hourly buckets; any other value uses daily buckets.
 - `q` uses alert structured-search semantics and controls the filtered alert count, top lists, map data, and alert history.
