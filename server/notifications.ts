@@ -67,7 +67,10 @@ type RuleConfigInput = NotificationRuleConfig | Record<string, AlertMetaValue>;
 export interface NotificationServiceOptions {
   database: CrowdsecDatabase;
   queryWorker?: Pick<DatabaseQueryWorker, 'all' | 'get'>;
+  /** Runs writes to state.db. */
   writeDatabase?: DatabaseWrite;
+  /** Runs writes to cache.db, which the sync helper writes too. */
+  writeCache?: DatabaseWrite;
   fetchImpl?: FetchLike;
   publishMqtt?: NotificationProviderContext['publishMqtt'];
   /** Why an MQTT topic cannot be used by a destination, or null if it can. */
@@ -148,6 +151,7 @@ export interface NotificationService {
 export function createNotificationService(options: NotificationServiceOptions): NotificationService {
   const database = options.database;
   const writeDatabase: DatabaseWrite = options.writeDatabase ?? (async (operation) => operation());
+  const writeCache: DatabaseWrite = options.writeCache ?? (async (operation) => operation());
   const queryWorker = options.queryWorker || {
     all: async <T>(sql: string, params: unknown[] = []) => database.db.prepare(sql).all(...params) as T[],
     get: async <T>(sql: string, params: unknown[] = []) => database.db.prepare(sql).get(...params) as T,
@@ -1373,7 +1377,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
         return null;
       }
 
-      await writeDatabase(() => database.upsertCveCacheEntry(cveId, published, new Date().toISOString()));
+      await writeCache(() => database.upsertCveCacheEntry(cveId, published, new Date().toISOString()));
       return new Date(published);
     } catch (error) {
       console.error(`Failed to resolve ${cveId} from NVD:`, error);
