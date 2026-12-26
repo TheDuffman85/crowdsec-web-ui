@@ -247,9 +247,10 @@ Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|
 Supported decision query parameters: `instance`, `include_expired`, `expires_within`, `page`, `page_size`, `q`, `alert_id`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `hide_duplicates`, `tz_offset`, `browser_tz`.
 
 - `include_expired=true` includes expired decisions within the configured lookback window.
-- Paginated lists and facets accept `expires_within=15m`, `1h`, `24h`, or `7d`. Only decisions expiring after the request time and up to and including the end of the interval match, even with `include_expired=true`. The filter runs before deduplication and pagination. Lists show the earliest expiry first. For example, `/api/decisions?page=1&expires_within=1h` shows decisions expiring in the next hour.
+- Paginated lists, facets and filtered exports accept `expires_within=15m`, `1h`, `24h`, or `7d`. Only active decisions qualify, even with `include_expired=true`. The upper bound is inclusive and rounded down to the minute. For example, at 12:03:45, `expires_within=1h` matches decisions ending after 12:03:45 and through 13:03:00. Lists and exports show the earliest expiry first.
+- With duplicates hidden, the expiry window applies to the longest active decision matching the other filters for each instance, value and simulation state. If bans on the same IP end in 10 minutes and 7 days, the IP stays out of `expires_within=15m`. With `hide_duplicates=false`, the shorter ban appears.
 - Paginated rows include `message`, the linked alert's message, when it has one. The non-paginated list omits it.
-- Duplicate decisions are hidden by default in paginated results. Deduplication is applied after active filters, so the preferred matching row remains visible even when the globally preferred row does not match. Set `hide_duplicates=false` or filter by `alert_id` to show every row.
+- Duplicate decisions are hidden by default in paginated results. Deduplication is applied after all filters except `expires_within`, so the preferred matching row remains visible even when the globally preferred row does not match. Set `hide_duplicates=false` or filter by `alert_id` to show every row.
 - `alert_id` accepts one alert ID or a comma-separated list. Combine it with `instance` when instances can share alert IDs.
 - `simulation` accepts `all`, `live`, or `simulated`; unknown values behave like `all`.
 - Bulk deletion accepts `ids` in single-instance deployments or instance-qualified `refs` as described above.
@@ -371,7 +372,7 @@ The export holds every alert and decision in the cache for all configured instan
 
 ### Filtered export
 
-`GET /api/alerts/export` and `GET /api/decisions/export` download the rows that match the filters of the paginated list endpoints (`q`, `instance`, `dateStart`, `dateEnd`, and so on; for decisions also `include_expired`, `hide_duplicates`, and `alert_id`). Like in the list, expired and duplicate decisions are left out unless `include_expired=true` and `hide_duplicates=false` are sent. They are open to every signed-in user, including read-only users, and limited to the instances that user may see.
+`GET /api/alerts/export` and `GET /api/decisions/export` download the rows that match the filters of the paginated list endpoints (`q`, `instance`, `dateStart`, `dateEnd`, and so on; for decisions also `include_expired`, `expires_within`, `hide_duplicates`, and `alert_id`). Like in the list, expired and duplicate decisions are left out unless `include_expired=true` and `hide_duplicates=false` are sent. They are open to every signed-in user, including read-only users, and limited to the instances that user may see.
 
 | Parameter | Description |
 | --- | --- |
@@ -381,7 +382,7 @@ The export holds every alert and decision in the cache for all configured instan
 - Alert fields: `id`, `instance`, `instance_id`, `created_at`, `ended_at`, `scenario`, `message`, `kind`, `source`, `source_range`, `country`, `region`, `city`, `as_name`, `as_number`, `targets`, `machine`, `origins`, `events_count`, `active_decisions`, `expired_decisions`, `simulated`, and, for JSON only, `events` and `meta`.
 - Decision fields: `id`, `instance`, `instance_id`, `created_at`, `scenario`, `message`, `kind`, `source`, `country`, `region`, `city`, `as_name`, `action`, `expires_at`, `expired`, `duplicate`, `targets`, `machine`, `origin`, `alert_id`, `simulated`.
 
-The matching rows are selected when the export starts, newest first. Rows added during the download are not included, and rows deleted during it are left out. Times are in UTC (ISO 8601). JSON files hold `exported_at`, `lookback`, `filters`, `fields`, the rows under `alerts` or `decisions`, and `count`. CSV files are UTF-8 with a byte order mark and a header row; lists are joined with ` | `, and text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, a tab, or a line break) gets a leading apostrophe. Compression and `HEAD` work as for `/api/export`.
+The export selects matching rows at the start, in list order. Decisions with `expires_within` are ordered by earliest expiry. Other exports show the newest rows first. Rows added during the download are not included, and rows deleted during it are left out. Times are in UTC (ISO 8601). JSON files hold `exported_at`, `lookback`, `filters`, `fields`, the rows under `alerts` or `decisions`, and `count`. CSV files are UTF-8 with a byte order mark and a header row; lists are joined with ` | `, and text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, a tab, or a line break) gets a leading apostrophe. Compression and `HEAD` work as for `/api/export`.
 
 ```bash
 curl -b cookie.txt -OJ 'http://localhost:3000/api/decisions/export?format=csv&fields=source,scenario,created_at&include_expired=true&q=scenario:ssh%20AND%20country:de'

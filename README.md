@@ -194,7 +194,7 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 
 - **Grouped by IP** starts a new session after more than 30 minutes of inactivity from the same IP. **Delete Session** removes alerts in that session matching the current search and their linked decisions.
 - **Inactive** and **Duplicates** are off by default on Decisions. Open a decision from an alert to include all matching duplicates.
-- In **Decisions → Filters → Expiration**, choose **15m**, **1h**, **24h**, or **7d** to see active decisions expiring within that time, soonest first. Select the same interval again to clear it. Enabling **Inactive** also clears the interval.
+- In **Decisions → Filters → Expiration**, choose **15m**, **1h**, **24h**, or **7d** to see active decisions expiring within that time, soonest first. With duplicates hidden, only the longest matching decision for each IP or range counts. Select the same interval again to clear it. Enabling **Inactive** also clears the interval.
 - **Add Decision** checks allowlists before submitting. A match requires **Bypass allowlist**. An unavailable or unsupported allowlist check cannot block a decision.
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
 - **Export** on Alerts and Decisions downloads the rows matching the current search and filters as CSV or JSON, with the fields you choose. Decisions can include expired and duplicate ones.

@@ -912,10 +912,11 @@ async function queryPaginatedDecisions(
       filters, searchAst, includeExpired, now,
       await pickDecisionCandidateSource(filters, searchAst, includeExpired, now),
     );
-    const countCacheKey = includeExpired || filters.expiresWithinMs
+    const countCacheKey = includeExpired && !filters.expiresWithinMs
       ? null
       : JSON.stringify({
         filters,
+        expiresThrough: query.expiresThrough,
         search: searchAst ? serializeSearchNode(searchAst) : '',
         simulationsEnabled: config.simulationsEnabled,
       });
@@ -941,6 +942,11 @@ async function queryPaginatedDecisions(
       };
     } else {
       const offset = (pageRequest.page - 1) * pageRequest.pageSize;
+      // Read only the first matching rows in expiry order. Counts and facets
+      // scan the whole range and benefit from the covering index instead.
+      const pageFromSql = query.expiresThrough
+        ? 'decisions AS decisions INDEXED BY idx_decisions_stop_at'
+        : query.fromSql;
       [counts, rows] = await Promise.all([
         queryDecisionListCounts(query, now, countCacheKey),
         queryWorker.all<DecisionQueryRow>(`
@@ -949,7 +955,7 @@ async function queryPaginatedDecisions(
             (SELECT message FROM alerts WHERE alerts.id = decisions.alert_id) AS alert_message,
             (SELECT latitude FROM alerts WHERE alerts.id = decisions.alert_id) AS latitude,
             (SELECT longitude FROM alerts WHERE alerts.id = decisions.alert_id) AS longitude
-          FROM ${query.fromSql}
+          FROM ${pageFromSql}
           ${query.outerWhereSql}
           ORDER BY ${query.orderBy}
           LIMIT ? OFFSET ?
@@ -1062,7 +1068,7 @@ async function queryAlertExportBatch(
 }
 
 /**
- * The internal IDs of every decision that matches list filters, newest first, with the duplicates
+ * The internal IDs of every decision that matches list filters, in list order, with the duplicates
  * and expired decisions the list would show.
  */
 async function queryDecisionExportIds(
@@ -1157,12 +1163,7 @@ async function queryDynamicDecisionPageWindow(
       next_expiration: string | null;
       internal_ids_json: string;
     }>(`
-      ${query.pageCteSql},
-      filtered_decisions AS MATERIALIZED (
-        SELECT id, created_at, stop_at
-        FROM ranked_filtered_decisions
-        WHERE filtered_duplicate_rank = 1
-      )
+      ${query.pageCteSql}
       SELECT
         (SELECT COUNT(*) FROM filtered_decisions) AS count,
         (SELECT MIN(stop_at) FROM filtered_decisions) AS next_expiration,
@@ -1323,6 +1324,7 @@ function buildDecisionListQuery(
   filteredWhere: SqlWhere;
   cteSql: string;
   pageCteSql: string;
+  expiresThrough?: string;
   fromSql: string;
   countFromSql: string;
   /** Table the duplicate ranking reads its candidates from. */
@@ -1335,7 +1337,8 @@ function buildDecisionListQuery(
   const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const baseWhere = createSqlWhere();
   addInstanceScope(baseWhere, filters.instanceId, filters.scopeInstanceIds);
-  if (includeExpired && !filters.expiresWithinMs) {
+  const effectiveIncludeExpired = includeExpired && !filters.expiresWithinMs;
+  if (effectiveIncludeExpired) {
     baseWhere.add('(created_at >= ? OR stop_at > ?)', since, now);
   } else {
     baseWhere.add('stop_at > ?', now);
@@ -1345,18 +1348,20 @@ function buildDecisionListQuery(
   }
 
   const dynamicDedup = !filters.showDuplicates
-    && decisionFiltersCanSplitDuplicateGroup(filters, searchAst, includeExpired);
+    && decisionFiltersCanSplitDuplicateGroup(filters, searchAst, effectiveIncludeExpired);
   const filteredWhere = baseWhere.clone();
   const orderBy = decisionListOrder(filters);
-  if (filters.expiresWithinMs) {
-    filteredWhere.add('stop_at <= ? AND julianday(stop_at) IS NOT NULL', new Date(Date.parse(now) + filters.expiresWithinMs).toISOString());
-  }
+  // Keep the lower bound exact. New matches enter the window once per minute.
+  const expiresThrough = filters.expiresWithinMs
+    ? new Date(Math.floor(Date.parse(now) / 60_000) * 60_000 + filters.expiresWithinMs).toISOString()
+    : undefined;
+  const expirySql = 'stop_at <= ? AND julianday(stop_at) IS NOT NULL';
   const pageIndex = getDecisionPageIndexHint(filters, searchAst);
   let candidatesSql = 'decisions';
   if (dynamicDedup && candidateSource === 'table') {
     candidatesSql = 'decisions NOT INDEXED';
   } else if (
-    dynamicDedup && !includeExpired
+    dynamicDedup && !effectiveIncludeExpired
     && (candidateSource === 'active' || pageIndex === 'INDEXED BY idx_decisions_duplicate_filters')
   ) {
     // Both flag values must participate in ranking. Listing them lets SQLite
@@ -1371,15 +1376,22 @@ function buildDecisionListQuery(
   }
 
   if (!dynamicDedup) {
+    if (expiresThrough) {
+      filteredWhere.add(expirySql, expiresThrough);
+      // Allow a seek on (is_duplicate, instance_id, stop_at) for both flag values.
+      if (filters.showDuplicates) filteredWhere.add('decisions.is_duplicate IN (0, 1)');
+    }
+    const countFromSql = filters.showDuplicates && !expiresThrough
+      ? 'decisions AS decisions'
+      : 'decisions AS decisions INDEXED BY idx_decisions_duplicate_filters';
     return {
+      expiresThrough,
       baseWhere,
       filteredWhere,
       cteSql: '',
       pageCteSql: '',
-      fromSql: `decisions AS decisions ${pageIndex}`.trim(),
-      countFromSql: filters.showDuplicates
-        ? 'decisions AS decisions'
-        : 'decisions AS decisions INDEXED BY idx_decisions_duplicate_filters',
+      fromSql: expiresThrough ? countFromSql : `decisions AS decisions ${pageIndex}`.trim(),
+      countFromSql,
       candidatesSql,
       outerWhereSql: filteredWhere.toSql(),
       orderBy,
@@ -1388,55 +1400,53 @@ function buildDecisionListQuery(
     };
   }
 
+  // Rank all candidates matching the other filters first. A shorter ban must
+  // not be promoted just because the winning ban ends outside the window.
+  const rankedSql = `
+    WITH ranked_filtered_decisions AS (
+      SELECT id, created_at, stop_at,
+        CASE
+          WHEN stop_at <= ? THEN 1
+          ELSE ROW_NUMBER() OVER (
+            PARTITION BY instance_id, value, simulated
+            ORDER BY
+              stop_at DESC,
+              CASE WHEN id GLOB '[0-9]*' THEN CAST(id AS INTEGER) ELSE -1 END DESC,
+              id DESC
+          )
+        END AS filtered_duplicate_rank
+      FROM ${candidatesSql}
+      ${filteredWhere.toSql()}
+    )
+  `;
+  const preferredWhere = createSqlWhere();
+  preferredWhere.add('filtered_duplicate_rank = 1');
+  if (expiresThrough) preferredWhere.add(expirySql, expiresThrough);
+  const fromSql = 'preferred_decisions INNER JOIN decisions AS decisions ON decisions.id = preferred_decisions.ranked_id';
   return {
+    expiresThrough,
     baseWhere,
     filteredWhere,
     cteSql: `
-      WITH ranked_filtered_decisions AS (
-        SELECT decisions.id AS ranked_id,
-          CASE
-            WHEN stop_at <= ? THEN 1
-            ELSE ROW_NUMBER() OVER (
-              PARTITION BY instance_id, value, simulated
-              ORDER BY
-                stop_at DESC,
-                CASE WHEN id GLOB '[0-9]*' THEN CAST(id AS INTEGER) ELSE -1 END DESC,
-                id DESC
-            )
-          END AS filtered_duplicate_rank
-        FROM ${candidatesSql}
-        ${filteredWhere.toSql()}
+      ${rankedSql},
+      preferred_decisions AS (
+        SELECT id AS ranked_id FROM ranked_filtered_decisions
+        ${preferredWhere.toSql()}
       )
     `,
     pageCteSql: `
-      WITH ranked_filtered_decisions AS (
-        SELECT id, created_at, stop_at,
-          CASE
-            WHEN stop_at <= ? THEN 1
-            ELSE ROW_NUMBER() OVER (
-              PARTITION BY instance_id, value, simulated
-              ORDER BY
-                stop_at DESC,
-                CASE WHEN id GLOB '[0-9]*' THEN CAST(id AS INTEGER) ELSE -1 END DESC,
-                id DESC
-            )
-          END AS filtered_duplicate_rank
-        FROM ${candidatesSql}
-        ${filteredWhere.toSql()}
+      ${rankedSql},
+      filtered_decisions AS MATERIALIZED (
+        SELECT id, created_at, stop_at FROM ranked_filtered_decisions
+        ${preferredWhere.toSql()}
       )
     `,
-    fromSql: `
-      ranked_filtered_decisions AS ranked_decisions
-      INNER JOIN decisions AS decisions ON decisions.id = ranked_decisions.ranked_id
-    `.trim(),
-    countFromSql: `
-      ranked_filtered_decisions AS ranked_decisions
-      INNER JOIN decisions AS decisions ON decisions.id = ranked_decisions.ranked_id
-    `.trim(),
+    fromSql,
+    countFromSql: fromSql,
     candidatesSql,
-    outerWhereSql: 'WHERE ranked_decisions.filtered_duplicate_rank = 1',
+    outerWhereSql: '',
     orderBy,
-    params: [now, ...filteredWhere.params],
+    params: [now, ...filteredWhere.params, ...preferredWhere.params],
     dynamicDedup: true,
   };
 }
@@ -1448,7 +1458,6 @@ function decisionFiltersCanSplitDuplicateGroup(
 ): boolean {
   return Boolean(
     decisionSearchCanSplitDuplicateGroup(searchAst, includeExpired)
-    || filters.expiresWithinMs
     || filters.alertIds.length > 0
     || filters.country
     || filters.scenario
@@ -1888,15 +1897,15 @@ async function queryDecisionFacet(
 ): Promise<FacetResponse> {
   const effectiveFilters = withoutDecisionFacetFilter(filters, request.field);
   const prunedSearchAst = removeSearchField(searchAst, request.field);
-  const effectiveIncludeExpired = includeExpired || request.field === 'status';
-  const cacheKey = effectiveFilters.expiresWithinMs ? null : facetCacheKey('decisions', request, effectiveFilters, prunedSearchAst, {
+  const now = new Date().toISOString();
+  const effectiveIncludeExpired = !effectiveFilters.expiresWithinMs && (includeExpired || request.field === 'status');
+  const cacheKey = facetCacheKey('decisions', request, effectiveFilters, prunedSearchAst, {
     includeExpired: effectiveIncludeExpired,
-    timeBucket: Math.floor(Date.now() / 60_000),
+    timeBucket: Math.floor(Date.parse(now) / 60_000),
   });
-  const cached = cacheKey && getCachedFacetResponse(cacheKey);
+  const cached = getCachedFacetResponse(cacheKey);
   if (cached) return cached;
 
-  const now = new Date().toISOString();
   const decisionQuery = buildDecisionListQuery(
     effectiveFilters,
     prunedSearchAst,
@@ -1971,7 +1980,7 @@ async function queryDecisionFacet(
         params: decisionQuery.params,
       },
     );
-    if (cacheKey) setCachedFacetResponse(cacheKey, response);
+    setCachedFacetResponse(cacheKey, response);
     return response;
   }
 
@@ -2012,7 +2021,7 @@ async function queryDecisionFacet(
     },
     labelDefinition || undefined,
   );
-  if (cacheKey) setCachedFacetResponse(cacheKey, response);
+  setCachedFacetResponse(cacheKey, response);
   return response;
 }
 
