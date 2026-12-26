@@ -310,6 +310,34 @@ describe('createApp facet API', () => {
     destroyTempDir();
   });
 
+  test('finds the rows behind a facet value whose stored name ends with a space', async () => {
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    // CrowdSec ends its CRS scenario names with ", "
+    seedAlert(database, sampleAlert({ scenario: 'anomaly score block: lfi: 5, anomaly: 5, ' }));
+
+    for (const page of ['alerts', 'decisions']) {
+      const facetResponse = await controller.fetch(new Request(
+        `http://localhost/crowdsec/api/${page}/facets?field=scenario`,
+      ));
+      const { values } = await facetResponse.json() as FacetResponse;
+      expect(values).toEqual([{ value: 'anomaly score block: lfi: 5, anomaly: 5,', count: 1 }]);
+
+      for (const [operator, total] of [['=', 1], ['<>', 0]] as const) {
+        const query = encodeURIComponent(`scenario${operator}"${values[0].value}"`);
+        const response = await controller.fetch(new Request(
+          `http://localhost/crowdsec/api/${page}?page=1&page_size=50&q=${query}`,
+        ));
+        expect(await response.json()).toMatchObject({ pagination: { total } });
+      }
+    }
+
+    controller.stopBackgroundTasks();
+    database.close();
+    destroyTempDir();
+  });
+
   test('maps isolated facet worker timeouts to 504', async () => {
     const facetQueryWorker = {
       all: async () => {

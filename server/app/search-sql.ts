@@ -243,7 +243,7 @@ export function addIpCondition(where: SqlWhere, column: string, value: string): 
 export function textCondition(columnSql: string, value: string, exact = false): SqlCondition {
   const normalizedColumn = `COALESCE(${columnSql}, '')`;
   return exact
-    ? { sql: `${normalizedColumn} = ?`, params: [value.trim().toLowerCase()] }
+    ? { sql: `TRIM(${normalizedColumn}) = ?`, params: [value.trim().toLowerCase()] }
     : { sql: `${normalizedColumn} LIKE ? ESCAPE '\\'`, params: [likeParam(value)] };
 }
 
