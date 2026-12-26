@@ -16,12 +16,19 @@ export type AuditAction =
   | 'user.mfa-reset'
   | 'user.oidc-link'
   | 'user.oidc-unlink'
-  | 'user.delete';
+  | 'user.telegram-link'
+  | 'user.telegram-update'
+  | 'user.telegram-unlink'
+  | 'user.delete'
+  | 'telegram.settings-update'
+  | 'mqtt.settings-update';
 export type AuditOutcome = 'success' | 'partial' | 'failure' | 'queued';
 
 export interface AuditActor {
   username: string;
   role?: string;
+  /** Where the action came from, when not the web UI. */
+  source?: 'telegram';
 }
 
 export interface AuditEvent {
@@ -64,6 +71,7 @@ export function createAuditLogger(options: CreateAuditLoggerOptions): AuditLogge
         time: new Date().toISOString(),
         user: actor?.username || 'unknown',
         ...(actor?.role ? { role: actor.role } : {}),
+        ...(actor?.source ? { source: actor.source } : {}),
         ...event,
       });
       console.log(`[audit] ${line}`);

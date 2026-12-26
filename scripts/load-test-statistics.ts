@@ -21,28 +21,28 @@ type BotDetectionOutcome = 'rejected' | 'flagged';
  * Scenario mix with relative weights. `bans: false` scenarios never receive a
  * decision: AppSec virtual patches block in-band, bot detection alerts on
  * challenge submissions, and the custom scenario is deliberately not covered
- * by a profile (a remediation gap).
+ * by a profile (a remediation gap). HTTP scenarios request some of their `paths`.
  */
-const SCENARIOS: Array<{ name: string; reason: string; target: string; weight: number; bans: boolean; newWithinDays?: number; botDetection?: BotDetectionOutcome }> = [
+const SCENARIOS: Array<{ name: string; reason: string; target: string; paths?: string[]; weight: number; bans: boolean; newWithinDays?: number; botDetection?: BotDetectionOutcome }> = [
   { name: 'crowdsecurity/ssh-bf', reason: 'SSH brute force', target: 'ssh', weight: 22, bans: true },
-  { name: 'crowdsecurity/http-probing', reason: 'HTTP probing', target: 'reverse-proxy', weight: 16, bans: true },
+  { name: 'crowdsecurity/http-probing', reason: 'HTTP probing', target: 'reverse-proxy', paths: ['/admin', '/login', '/.env', '/phpmyadmin/', '/server-status', '/backup.zip', '/api/v1/users'], weight: 16, bans: true },
   { name: 'crowdsecurity/iptables-scan-multi_ports', reason: 'Port scan', target: 'firewall', weight: 8, bans: true },
-  { name: 'crowdsecurity/http-crawl-non_statics', reason: 'Aggressive crawl', target: 'reverse-proxy', weight: 7, bans: true },
-  { name: 'crowdsecurity/vpatch-env-access', reason: 'AppSec: .env access', target: 'appsec', weight: 8, bans: false },
-  { name: 'crowdsecurity/vpatch-git-config', reason: 'AppSec: .git/config access', target: 'appsec', weight: 4, bans: false },
-  { name: 'custom/http-admin-probing', reason: 'Admin panel probing (no profile)', target: 'reverse-proxy', weight: 5, bans: false },
-  { name: 'crowdsecurity/http-cve-probing', reason: 'HTTP CVE probing', target: 'app', weight: 6, bans: true },
-  { name: 'crowdsecurity/http-bad-user-agent', reason: 'Bad user agent', target: 'reverse-proxy', weight: 6, bans: true },
-  { name: 'crowdsecurity/nginx-req-limit-exceeded', reason: 'HTTP rate limit exceeded', target: 'reverse-proxy', weight: 6, bans: true },
+  { name: 'crowdsecurity/http-crawl-non_statics', reason: 'Aggressive crawl', target: 'reverse-proxy', paths: ['/', '/products', '/search', '/sitemap.xml', '/blog/archive'], weight: 7, bans: true },
+  { name: 'crowdsecurity/vpatch-env-access', reason: 'AppSec: .env access', target: 'appsec', paths: ['/.env', '/.env.production', '/api/.env'], weight: 8, bans: false },
+  { name: 'crowdsecurity/vpatch-git-config', reason: 'AppSec: .git/config access', target: 'appsec', paths: ['/.git/config'], weight: 4, bans: false },
+  { name: 'custom/http-admin-probing', reason: 'Admin panel probing (no profile)', target: 'reverse-proxy', paths: ['/admin', '/wp-admin/', '/administrator/index.php'], weight: 5, bans: false },
+  { name: 'crowdsecurity/http-cve-probing', reason: 'HTTP CVE probing', target: 'app', paths: ['/cgi-bin/luci', '/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php', '/solr/admin/info/system'], weight: 6, bans: true },
+  { name: 'crowdsecurity/http-bad-user-agent', reason: 'Bad user agent', target: 'reverse-proxy', paths: ['/', '/robots.txt', '/login'], weight: 6, bans: true },
+  { name: 'crowdsecurity/nginx-req-limit-exceeded', reason: 'HTTP rate limit exceeded', target: 'reverse-proxy', paths: ['/api/v1/search', '/login'], weight: 6, bans: true },
   { name: 'crowdsecurity/mysql-bf', reason: 'MySQL brute force', target: 'database', weight: 4, bans: true },
   { name: 'crowdsecurity/postfix-spam', reason: 'Postfix spam attempt', target: 'mail', weight: 4, bans: true },
   // New attack types that only appear in the last days.
-  { name: 'crowdsecurity/http-generic-bf', reason: 'HTTP login brute force', target: 'app', weight: 10, bans: true, newWithinDays: 5 },
-  { name: 'crowdsecurity/vpatch-CVE-2025-29927', reason: 'AppSec: Next.js middleware bypass', target: 'appsec', weight: 6, bans: false, newWithinDays: 5 },
+  { name: 'crowdsecurity/http-generic-bf', reason: 'HTTP login brute force', target: 'app', paths: ['/login', '/wp-login.php'], weight: 10, bans: true, newWithinDays: 5 },
+  { name: 'crowdsecurity/vpatch-CVE-2025-29927', reason: 'AppSec: Next.js middleware bypass', target: 'appsec', paths: ['/dashboard', '/admin'], weight: 6, bans: false, newWithinDays: 5 },
   // AppSec bot detection, enabled two weeks ago: rejected and flagged submissions raise
   // alerts without a decision, and the too-many scenarios ban repeat offenders.
-  { name: 'crowdsecurity/rejected-browser-submission', reason: 'AppSec bot detection: rejected challenge', target: 'appsec', weight: 5, bans: false, newWithinDays: 14, botDetection: 'rejected' },
-  { name: 'crowdsecurity/suspicious-browser-submission', reason: 'AppSec bot detection: flagged challenge', target: 'appsec', weight: 2, bans: false, newWithinDays: 14, botDetection: 'flagged' },
+  { name: 'crowdsecurity/rejected-browser-submission', reason: 'AppSec bot detection: rejected challenge', target: 'appsec', paths: ['/crowdsec-internal/challenge/submit'], weight: 5, bans: false, newWithinDays: 14, botDetection: 'rejected' },
+  { name: 'crowdsecurity/suspicious-browser-submission', reason: 'AppSec bot detection: flagged challenge', target: 'appsec', paths: ['/crowdsec-internal/challenge/submit'], weight: 2, bans: false, newWithinDays: 14, botDetection: 'flagged' },
   { name: 'crowdsecurity/appsec-bot-challenge-too-many-submissions', reason: 'Too many challenge submissions', target: 'appsec', weight: 2, bans: true, newWithinDays: 14 },
   { name: 'crowdsecurity/appsec-bot-challenge-too-many-requests', reason: 'Challenge served but never submitted', target: 'appsec', weight: 2, bans: true, newWithinDays: 14 },
 ];
@@ -78,6 +78,8 @@ export interface StatisticsAlertShape {
   scenario: string;
   reason: string;
   target: string;
+  /** Requested paths of an HTTP alert. */
+  paths?: string[];
   machine: string;
   ip: string;
   country: string;
@@ -111,6 +113,12 @@ function weighted<T extends { weight: number }>(items: T[], value: number): T {
     if (remaining < 0) return item;
   }
   return items[items.length - 1];
+}
+
+/** One to three neighbouring paths, the first ones most often. */
+function requestedPaths(paths: string[], index: number, seed: number): string[] {
+  const first = Math.floor(fraction(index, seed, 151) ** 2 * paths.length);
+  return paths.slice(first, first + 1 + Math.floor(fraction(index, seed, 157) * 3));
 }
 
 function ipv4(value: number): string {
@@ -170,6 +178,7 @@ export function statisticsAlertShape(index: number, atMs: number, nowMs: number,
     scenario: scenario.name,
     reason: scenario.reason,
     target: scenario.target,
+    ...(scenario.paths ? { paths: requestedPaths(scenario.paths, index, seed) } : {}),
     machine,
     ...source(index, sourceSeed),
     simulated: fraction(index, seed, 113) < 0.05,
@@ -306,7 +315,7 @@ export function seedStatisticsArchive(options: {
         const shape = statisticsAlertShape(index, atMs, nowMs, seed, sourceSeed);
         const identity = ['loadtest-archive', instanceId, index];
         rows.push({ seq: ++sequence, identity: JSON.stringify(identity), day: at.slice(0, 10), payload: JSON.stringify([1, 'a', at, instanceId, shape.ip,
-          shape.country, shape.asNumber, shape.asName, shape.machine, shape.machine, shape.scenario, shape.simulated ? 1 : 0, shape.eventsCount, shape.target]) });
+          shape.country, shape.asNumber, shape.asName, shape.machine, shape.machine, shape.scenario, shape.simulated ? 1 : 0, shape.eventsCount, shape.target, null, shape.paths ?? []]) });
         alerts += 1;
         if (shape.bans) {
           rows.push({ seq: ++sequence, identity: JSON.stringify(['loadtest-archive-decision', instanceId, index]), day: at.slice(0, 10), payload: JSON.stringify([1, 'd', at, instanceId,

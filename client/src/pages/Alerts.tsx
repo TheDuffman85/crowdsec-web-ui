@@ -17,6 +17,7 @@ import { CollapsibleSearchControls } from "../components/CollapsibleSearchContro
 import { SavedFiltersMenu } from "../components/SavedFiltersMenu";
 import { useRecentFilter } from "../lib/savedFilters";
 import { SearchSyntaxModal } from "../components/SearchSyntaxModal";
+import { ListExport } from "../components/ListExport";
 import { TableColumnsModal } from "../components/TableColumnsModal";
 import { MetadataFieldOrderModal } from "../components/MetadataFieldOrderModal";
 import { QuickFilterDisabledNotice, QuickFilters, type QuickFilterDefinition, type QuickFilterSectionId } from "../components/QuickFilters";
@@ -2723,6 +2724,14 @@ export function Alerts() {
                         <span className="h-2 w-2 rounded-full bg-primary-500 animate-pulse" aria-hidden="true" />
                         {t('common.refreshing')}
                     </span>
+                    <ListExport
+                        page="alerts"
+                        filters={facetFilters}
+                        visibleColumns={visibleAlertColumns}
+                        instanceNames={instances}
+                        disabled={queryError !== null || !hasLoadedAlerts}
+                        groupedView={groupedView}
+                    />
                     {canManageEnforcement && (
                         <button
                             aria-label={t('pages.alerts.deleteSelected')}

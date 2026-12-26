@@ -16,6 +16,7 @@ import { CollapsibleSearchControls } from "../components/CollapsibleSearchContro
 import { SavedFiltersMenu } from "../components/SavedFiltersMenu";
 import { useRecentFilter } from "../lib/savedFilters";
 import { SearchSyntaxModal } from "../components/SearchSyntaxModal";
+import { ListExport } from "../components/ListExport";
 import { TableColumnsModal } from "../components/TableColumnsModal";
 import { QuickFilterDisabledNotice, QuickFilters, type QuickFilterDefinition, type QuickFilterSectionId } from "../components/QuickFilters";
 import { CountryFlag } from "../components/CountryFlag";
@@ -1533,6 +1534,13 @@ export function Decisions() {
                         <span className="h-2 w-2 rounded-full bg-primary-500 animate-pulse" aria-hidden="true" />
                         {t('common.refreshing')}
                     </span>
+                    <ListExport
+                        page="decisions"
+                        filters={facetFilters}
+                        visibleColumns={visibleDecisionColumns}
+                        instanceNames={instances}
+                        disabled={queryError !== null || !hasLoadedDecisions}
+                    />
                     {canManageEnforcement && (
                         <div className="flex shrink-0 items-center gap-2">
                             <button

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { compactGeoNamesSnapshots } from '../../../scripts/geonames-snapshot.mjs';
 import { loadGeoNamesIndex, type GeoNamesIndex } from '../../geonames-index';
 
 function city(name: string, latitude: number, longitude: number, admin1Code = '01'): string {
@@ -55,6 +56,33 @@ describe('GeoNames index', () => {
     expect(names(0, 179.95)).toEqual(['East of the antimeridian', 'West of the antimeridian']);
     expect(names(0, -180)).toEqual(['East of the antimeridian', 'West of the antimeridian']);
     expect(names(89.8, -10)).toEqual(['Across the pole']);
+  });
+
+  test('reads a compacted snapshot like the original', async () => {
+    const compacted = fs.mkdtempSync(path.join(os.tmpdir(), 'crowdsec-geonames-compact-'));
+    try {
+      fs.cpSync(dumpDirectory, compacted, { recursive: true });
+      const cities = path.join(compacted, 'cities5000', 'cities5000.txt');
+      fs.appendFileSync(cities, `\r\n${city('Köln', 50.9, 6.9)}\t\t\t\t1000000\t\t\tEurope/Berlin\t2026-01-01`);
+      const original = await loadGeoNamesIndex(compacted);
+
+      // Running it again must not change the files any further.
+      for (let run = 0; run < 2; run += 1) {
+        compactGeoNamesSnapshots(compacted);
+        const content = fs.readFileSync(cities, 'utf8');
+        expect(content).not.toContain('alternate');
+        expect(content).not.toContain('Europe/Berlin');
+        expect(fs.readFileSync(path.join(compacted, 'admin1_codes', 'admin1CodesASCII.txt'), 'utf8')).toBe('XX.01\tSome Region\n');
+        const reduced = await loadGeoNamesIndex(compacted);
+        for (const [latitude, longitude] of [[10, 20], [-30, -30], [0, 180], [89.8, 170], [50.9, 6.9]]) {
+          const places = reduced.findNearby(latitude, longitude, 100, 10);
+          expect(places).not.toHaveLength(0);
+          expect(places).toEqual(original.findNearby(latitude, longitude, 100, 10));
+        }
+      }
+    } finally {
+      fs.rmSync(compacted, { recursive: true, force: true });
+    }
   });
 
   test('rejects a missing or empty snapshot', async () => {

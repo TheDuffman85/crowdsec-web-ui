@@ -11,7 +11,6 @@ import { LapiClient, type LapiRequestInit } from '../../lapi';
 import { createApp, type CreateAppOptions } from '../../app';
 import { createDisabledIpGeolocator } from '../../ip-geolocation';
 import { getAlertTargets, getAlertTargetSummary, resolveAlertHistoryAt } from '../../utils/alerts';
-import type { MqttPublishConfig } from '../../notifications/mqtt-client';
 
 export let tempDir: string;
 
@@ -380,7 +379,7 @@ export function createController(options: {
   notificationFetchResolver?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
   metricsFetchResolver?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
   crowdsecUpdateChecker?: CreateAppOptions['crowdsecUpdateChecker'];
-  mqttPublishResolver?: (config: MqttPublishConfig, payload: string) => void | Promise<void>;
+  mqttOpen?: CreateAppOptions['mqttOpen'];
   syncWorker?: CreateAppOptions['syncWorker'];
   queryWorker?: CreateAppOptions['queryWorker'];
   analyticsQueryWorker?: CreateAppOptions['analyticsQueryWorker'];
@@ -512,9 +511,7 @@ export function createController(options: {
       }
       return new Response('', { status: 404 });
     },
-    mqttPublishImpl: async (config, payload) => {
-      await options.mqttPublishResolver?.(config, payload);
-    },
+    mqttOpen: options.mqttOpen || (async () => { throw new Error('Unexpected MQTT connection'); }),
     attackLocationResolver: options.attackLocationResolver || {
       resolve: async (locations) => locations,
     },

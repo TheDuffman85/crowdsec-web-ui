@@ -5,7 +5,7 @@ import { useContext, useEffect, useRef, useState, type ChangeEvent, type FormEve
 import i18next from "i18next";
 import QRCode from "qrcode";
 import { useSearchParams } from "react-router-dom";
-import { Copy, Download, KeyRound, Link2, LockKeyhole, Palette, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
+import { Copy, Download, KeyRound, Link2, LockKeyhole, Palette, Plug, Plus, QrCode, RotateCcw, Save, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserRound, Users, X } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { Switch } from "../components/ui/Switch";
@@ -25,6 +25,9 @@ import { BrandingColorsSettings } from "../components/BrandingColorsSettings";
 import { UsersSettings } from "../components/UsersSettings";
 import { ExternalLinksSettings } from "../components/ExternalLinksSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
+import { TelegramLinkSettings } from "../components/TelegramLinkSettings";
+import { TelegramSettings } from "../components/TelegramSettings";
+import { MqttSettings } from "../components/MqttSettings";
 import { THEME_MODES, type BrandingTheme } from "../../../shared/branding-theme";
 import {
     ACCEPTED_APP_LOGO_TYPES,
@@ -109,7 +112,7 @@ const OIDC_SETTINGS = [
 
 type OidcSetting = typeof OIDC_SETTINGS[number];
 
-const SETTINGS_TABS = ['account', 'general', 'authentication', 'users', 'branding', 'links', 'export'] as const;
+const SETTINGS_TABS = ['account', 'general', 'authentication', 'users', 'integrations', 'branding', 'links', 'export'] as const;
 type SettingsTab = typeof SETTINGS_TABS[number];
 const SETTINGS_TAB_PARAM = 'tab';
 
@@ -383,6 +386,7 @@ export function Settings() {
         { id: 'authentication', label: t("pages.settings.authentication"), icon: KeyRound, visible: canManageSettings },
         // Only administrators manage users, and only while dashboard authentication is enabled.
         { id: 'users', label: t("pages.settings.users"), icon: Users, visible: authEnabled && authUser?.role === 'admin' },
+        { id: 'integrations', label: t("pages.settings.integrations"), icon: Plug, visible: canManageSettings },
         { id: 'branding', label: t("pages.settings.branding"), icon: Palette, visible: canManageSettings },
         { id: 'links', label: t("pages.settings.externalLinks"), icon: Link2, visible: canManageSettings },
         { id: 'export', label: t("pages.settings.export"), icon: Download, visible: canManageSettings },
@@ -1202,6 +1206,7 @@ export function Settings() {
                     )}
 
                     {authEnabled && <OidcLinkSettings inputClass={inputClass} labelClass={labelClass} showToast={showToast} />}
+                    {authEnabled && <TelegramLinkSettings inputClass={inputClass} labelClass={labelClass} showToast={showToast} />}
                 </TabPanel>
             )}
 
@@ -1696,6 +1701,23 @@ export function Settings() {
                 <TabPanel idPrefix="settings" id="users">
                     <UsersSettings
                         canManage={canManageSettings}
+                        instances={config?.instances ?? []}
+                        inputClass={inputClass}
+                        labelClass={labelClass}
+                        showToast={showToast}
+                    />
+                </TabPanel>
+            )}
+
+            {activeTab === 'integrations' && (
+                <TabPanel idPrefix="settings" id="integrations" className="space-y-6">
+                    <TelegramSettings
+                        inputClass={inputClass}
+                        labelClass={labelClass}
+                        renderManagedLock={renderManagedLock}
+                        showToast={showToast}
+                    />
+                    <MqttSettings
                         instances={config?.instances ?? []}
                         inputClass={inputClass}
                         labelClass={labelClass}

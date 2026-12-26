@@ -60,6 +60,8 @@ export interface StatisticsFilters {
   country?: string;
   network?: string;
   target?: string;
+  /** Path of a requested URL, without its query string. */
+  endpoint?: string;
 }
 
 /** Remediations of one decision type, such as ban or captcha, most frequent first. */
@@ -177,6 +179,11 @@ export interface StatisticsResponse {
   countries: Array<{ label: string; count: number; uniqueIPs: number }>;
   /** Known alert targets, ranked by alert count. Older observations may have no target. */
   targets: Array<{ label: string; count: number; uniqueIPs: number }>;
+  /**
+   * Requested paths, ranked by the alerts that hit them. An alert counts for each of its paths,
+   * so counts can add up to more than all alerts. Older observations have none.
+   */
+  endpoints: Array<{ label: string; count: number; uniqueIPs: number }>;
   networks: Array<{ label: string; count: number; uniqueIPs: number }>;
   /** Remediations (alert-linked decisions) by decision type, such as ban or captcha; they add up to `totals.remediations`. */
   remediationTypes: StatisticsRemediationType[];
@@ -191,6 +198,9 @@ export interface StatisticsResponse {
   /** Null unless bot detection raised alerts or bans in the range or the preceding period. */
   botDetection: StatisticsBotDetection | null;
 }
+
+/** Longer paths are archived up to this length. */
+export const STATISTICS_ENDPOINT_LENGTH = 256;
 
 /** Days, including today, whose activity is also kept per hour for the chart. */
 export const STATISTICS_HOURLY_DAYS = 2;

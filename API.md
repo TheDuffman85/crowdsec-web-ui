@@ -26,7 +26,7 @@ With several CrowdSec instances, an operator or read-only account can be limited
 - List, facet, session, statistics, dashboard, map, allowlist, metrics, and manual-lookup routes return only rows of its instances, including for `instance=all`.
 - A request naming another instance, by query parameter or in the path, returns `404` with the same body as an unknown instance (`400` `Unknown instance` for `/api/statistics`).
 - The public `/api/health/lapi` is not scoped: it lists every configured instance, with its ID, name, and connection status, to any caller.
-- `/api/notifications` lists only notifications about its instances (`metadata.instance_id`, or `metadata.instance_ids` when all of them are its own); notifications without an instance are left out. Marking others as read returns `404`, and `bulk-read` skips them. `/api/notifications/settings` returns no channels or rules.
+- `/api/notifications` lists only notifications about its instances (`metadata.instance_id`, or `metadata.instance_ids` when all of them are its own); notifications without an instance are left out. Marking others as read returns `404`, and `bulk-read` skips them. `/api/notifications/settings` returns no channels, rules, or turned-off types.
 - The cache-update WebSocket sends only updates that concern its instances, with `instance_ids` reduced to them. The scope is read when the socket connects.
 
 An account whose scope names only instances that are no longer configured receives `403` from every protected API, and `/api/auth/status` reports `noInstanceAccess: true`:
@@ -130,6 +130,7 @@ These routes are mounted below `/api/auth`. Auth setup/login routes are availabl
 | POST | `/api/auth/users/:id/password` | Admin-only. Set a local user's password with `password` and optional `requirePasswordChange` (default `true`). Ends the user's sessions. |
 | POST | `/api/auth/users/:id/reset-mfa` | Admin-only. Remove a local user's TOTP enrollment and passkeys and end their sessions. |
 | POST | `/api/auth/users/:id/unlink-oidc` | Admin-only. Remove the user's linked SSO identity and end their sessions. Returns `400` for your own account and when this would remove the last administrator access. |
+| POST | `/api/auth/users/:id/telegram-disconnect` | Admin-only. Disconnect the user's Telegram account. |
 | DELETE | `/api/auth/users/:id` | Admin-only. Delete a local or OIDC user with their passkeys and saved search filters. |
 | POST | `/api/auth/totp/setup` | Start TOTP enrollment for the current password-authenticated user. Returns a base32 secret and `otpauth://` URI for QR setup. |
 | POST | `/api/auth/totp/enable` | Complete TOTP enrollment with `{ "code": "123456" }`. |
@@ -207,6 +208,7 @@ Each link has `id`, `name`, `url`, `description`, `applies_to`, `time_padding_mi
 | --- | --- | --- |
 | GET | `/api/alerts` | List synced alerts. Without `page`, returns an array. With `page`, returns a paginated response. |
 | GET | `/api/alerts/facets` | Return one bounded quick-filter facet across the complete effective alert result set. |
+| GET | `/api/alerts/export` | Download the alerts matching the list filters as CSV or JSON. See [Export](#export). |
 | GET | `/api/alerts/sessions` | List alerts grouped into attack sessions, newest activity first. |
 | GET | `/api/alerts/:id` | Fetch alert details, including CrowdSec `meta` context entries, from CrowdSec LAPI; hydrate with decisions; and apply simulation visibility. `:id` must be numeric. |
 | GET | `/api/instances/:instanceId/alerts/:id` | Fetch an alert from a specific instance. |
@@ -233,6 +235,7 @@ Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | GET | `/api/decisions` | List decisions. Without `page`, returns an array. With `page`, returns a paginated response. Active decisions are returned by default. |
+| GET | `/api/decisions/export` | Download the decisions matching the list filters as CSV or JSON. See [Export](#export). |
 | GET | `/api/decisions/facets` | Return one bounded quick-filter facet across the complete effective decision result set. |
 | POST | `/api/decisions` | Add a manual CrowdSec decision through LAPI. Body: `{ "ip": "1.2.3.4", "duration": "4h", "reason": "manual", "type": "ban", "scenario": "manual/web-ui" }`. `duration` defaults to the default duration from Settings (`4h` unless changed); `type` defaults to `ban` and accepts `ban` or `captcha`; `scenario` defaults to `manual/web-ui` and must look like `author/name` (letters, digits, `_`, `.`, `-`; at most 256 characters); `crowdsec.manualDecisions` only limits the Web UI form, not this endpoint; optional `scope` and `instance_id` select targets. Returns `409` when a target instance allowlists the value, unless `bypass_allowlist: true` is sent. Blocked in read-only mode. |
 | POST | `/api/decisions/bulk-add` | Add the same manual decision for up to 500 IPs or ranges in one LAPI request per target instance. Body: `{ "values": ["1.2.3.4", "198.51.100.0/24"], "duration": "4h" }` plus the optional fields of `POST /api/decisions` except `ip`. Duplicates are ignored. Allowlisted values are skipped instead of refusing the request: the response lists them in `allowlisted` (each with its matching instances) next to `added`, `results`, `succeeded`, and `failed`; resend them with `bypass_allowlist: true` to add them anyway. Blocked in read-only mode. |
@@ -365,7 +368,27 @@ The export holds every alert and decision in the cache for all configured instan
 }
 ```
 
-Each export writes a `data.export` audit entry when the download ends, with the exported `types`, their counts, and the outcome: `success` once the server has written the last part of the file to the connection, otherwise `failure` (cancelled or failed). A client that disconnects after that, while the operating system still holds data for it, cannot be detected.
+### Filtered export
+
+`GET /api/alerts/export` and `GET /api/decisions/export` download the rows that match the filters of the paginated list endpoints (`q`, `instance`, `dateStart`, `dateEnd`, and so on; for decisions also `include_expired`, `hide_duplicates`, and `alert_id`). Like in the list, expired and duplicate decisions are left out unless `include_expired=true` and `hide_duplicates=false` are sent. They are open to every signed-in user, including read-only users, and limited to the instances that user may see.
+
+| Parameter | Description |
+| --- | --- |
+| `format` | `csv` (default) or `json`. |
+| `fields` | Comma-separated fields, in output order. Defaults to every field except `events` and `meta`. Unknown fields return `400`. |
+
+- Alert fields: `id`, `instance`, `instance_id`, `created_at`, `ended_at`, `scenario`, `message`, `kind`, `source`, `source_range`, `country`, `region`, `city`, `as_name`, `as_number`, `targets`, `machine`, `origins`, `events_count`, `active_decisions`, `expired_decisions`, `simulated`, and, for JSON only, `events` and `meta`.
+- Decision fields: `id`, `instance`, `instance_id`, `created_at`, `scenario`, `message`, `kind`, `source`, `country`, `region`, `city`, `as_name`, `action`, `expires_at`, `expired`, `duplicate`, `targets`, `machine`, `origin`, `alert_id`, `simulated`.
+
+The matching rows are selected when the export starts, newest first. Rows added during the download are not included, and rows deleted during it are left out. Times are in UTC (ISO 8601). JSON files hold `exported_at`, `lookback`, `filters`, `fields`, the rows under `alerts` or `decisions`, and `count`. CSV files are UTF-8 with a byte order mark and a header row; lists are joined with ` | `, and text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, a tab, or a line break) gets a leading apostrophe. Compression and `HEAD` work as for `/api/export`.
+
+```bash
+curl -b cookie.txt -OJ 'http://localhost:3000/api/decisions/export?format=csv&fields=source,scenario,created_at&include_expired=true&q=scenario:ssh%20AND%20country:de'
+```
+
+### Audit entries
+
+Each export writes a `data.export` audit entry when the download ends, with the exported `types`, their counts, and the outcome: `success` once the server has written the last part of the file to the connection, otherwise `failure` (cancelled or failed). Filtered exports also record the `format`, `fields`, and `filters`. A client that disconnects after that, while the operating system still holds data for it, cannot be detected.
 
 ## Stats and Dashboard
 
@@ -399,7 +422,7 @@ Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario
 
 - `from` and `to` are inclusive dates in `YYYY-MM-DD` format, as calendar days of the statistics time zone (`statistics.timeZone` in `GET /api/config`). They default to 29 days ago and today, respectively. The range can span up to 3,650 days. The API accepts an end date up to one day ahead of the current date for clock skew.
 - `instance` defaults to `all` and accepts a configured instance ID. `simulation` accepts `live` (default), `simulated`, or `all`. When simulations are disabled, the API uses `live`. `limit` accepts `10` (default), `20`, or `50`.
-- Optional filters include `ip` (an IP address or range), `machine` (a JSON array containing the instance ID and machine ID), `scenario`, `country` (two-letter code), `network` (AS name), and `target`.
+- Optional filters include `ip` (an IP address or range), `machine` (a JSON array containing the instance ID and machine ID), `scenario`, `country` (two-letter code), `network` (AS name), `target`, and `endpoint` (a path starting with `/`, without query string). `endpoints` ranks the requested paths; an alert counts once for each of its paths, so the counts can add up to more than all alerts.
 - Finding details require `kind=ips`, `kind=returned`, or `kind=machines`. Use `network` to scope IP results to an AS, `history=1` to include remediations (alert decisions of any type) before the selected range for returned IPs, or `machines` with a JSON array of 1–25 machine keys. IP and range lists accept a `size` of 1–500 and default to 25.
 - Dismissed findings belong to the signed-in user, or are shared while dashboard authentication is disabled, and can be changed in read-only mode. They do not change the statistics responses; the Statistics page leaves them out. `instance` is `all` (default) or an instance ID. `type` is one of `quiet-machine`, `unremediated-scenario`, `returned-ips`, `machine-spike`, `in-band-scenario`, `bot-rejected`, `bot-bans-missing`, `new-scenario`, `network`, or `wide-scanners`.
 - `subject` is the scenario, the network, or a machine key (a JSON array containing the instance ID and machine ID); it is empty for `returned-ips`, `bot-rejected`, `bot-bans-missing`, and `wide-scanners`. `*` covers every scenario of `in-band-scenario`. `days` accepts 1–365, or `null` (default) to dismiss for good, which `quiet-machine`, `returned-ips`, and `wide-scanners` do not allow. Invalid input returns `400`, and more than 500 entries per user return `409`.
@@ -473,7 +496,11 @@ Channel create/update body:
 }
 ```
 
-Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `webhook`.
+Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `webhook`.
+
+An `mqtt` channel has the config `topic` and `retainEvents`. It uses the broker from `/api/mqtt/settings`; a `brokerUrl` is refused, and so is a topic of the published dashboard data.
+
+A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 
 Rule create/update body:
 
@@ -489,11 +516,73 @@ Rule create/update body:
 }
 ```
 
+`GET /api/notifications/settings` also lists in `turned_off_types` the types (`mqtt`, `telegram`) whose integration is turned off. Their channels are treated like disabled ones, and tests report why nothing is sent.
+
 `mark_read_on_delivery` is optional. When `true`, notifications are saved as read if every enabled destination accepted them; they stay unread when a delivery fails or no destination is enabled. If omitted, new rules use `false` and updates keep the saved value.
 
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 
 Supported severities: `info`, `warning`, `critical`.
+
+## MQTT
+
+Only administrators can use these endpoints. All of them are blocked in read-only mode.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/mqtt/settings` | `enabled`, `connection` (`null` without a broker, and otherwise with `passwordStored` instead of the password), `publishing`, `homeAssistant`, `status` (`connected`, `disconnected`, or `idle` while MQTT is turned off or nothing is published), and `error`. |
+| PUT | `/api/mqtt/settings` | Save `connection` and, if given, `publishing` and `homeAssistant`. Returns the same as `GET`, before a changed connection is established. Does not change `enabled`. |
+| PATCH | `/api/mqtt/settings` | Turn MQTT off or on with `{ "enabled": false }`. Everything stays set up, but nothing is sent while it is off, and the published data is removed from the broker. Returns `400` without a broker. |
+| DELETE | `/api/mqtt/settings` | Remove the broker, stop publishing, and remove the published data from the broker. |
+| POST | `/api/mqtt/test` | Try the connection in the body, which has the fields of `connection`, without saving it. Returns `success` and, if it failed, `error`. |
+
+```json
+{
+  "connection": {
+    "url": "mqtt://broker.example.com:1883",
+    "username": "crowdsec",
+    "password": "secret",
+    "clientId": "",
+    "keepaliveSeconds": 60,
+    "connectTimeoutMs": 10000,
+    "qos": 1
+  },
+  "publishing": {
+    "enabled": true,
+    "baseTopic": "crowdsec",
+    "alerts": true,
+    "decisions": true,
+    "topLists": ["countries", "scenarios", "as", "ips", "targets", "machines"],
+    "instanceIds": null,
+    "perInstance": false
+  },
+  "homeAssistant": {
+    "enabled": true,
+    "name": "CrowdSec Web UI",
+    "discoveryPrefix": "homeassistant"
+  }
+}
+```
+
+Without `password`, the stored one is kept; an empty one removes it. When `url` differs from the stored one, `password` is required, also for a test, so that the stored password is never sent to another broker. `instanceIds` is `null` for all instances. `homeAssistant.enabled` needs `publishing.enabled`.
+
+## Telegram
+
+Bot settings are admin-only. Users manage their own connection.
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/api/telegram/settings` | `settings` (`enabled`, `actions`, `localExpiryDays`, `ssoExpiryDays`, `webUiUrl`), `managed` (fields the application config locks), `tokenConfigured`, `botUsername`, `authEnabled`, and `problem`: `token`, `conflict`, `webhook`, `network`, or `null`. Never returns the token. |
+| PUT | `/api/telegram/settings` | Change any of `enabled` (while `false`, nothing is sent or received through Telegram, but everything stays set up), `botToken` (an empty string removes the bot), `webUiUrl`, `actions`, `localExpiryDays` (`null` for no limit), and `ssoExpiryDays`. A new token is checked with Telegram first. Returns `409` with `code: "MANAGED_BY_CONFIG"` for a locked field. Blocked in read-only mode. |
+| POST | `/api/telegram/chats/connect` | Start finding a chat for a destination. Returns `id`, `expiresAt`, `privateUrl`, `groupUrl`, and the `command` to send in a chat or topic. |
+| GET | `/api/telegram/chats/connect/:id` | `status`: `waiting`, `connected` (with `chat.id`, `chat.title`, and `chat.topicId`), or `expired`. |
+| DELETE | `/api/telegram/chats/connect/:id` | Stop waiting for the chat. |
+| GET | `/api/telegram/link` | The current user's connection with the sign-in type it was made with (`link.signIn`: `local` or `sso`) and whether that sign-in still exists (`link.valid`), the current sign-in type (`signIn`), whether connecting is `available`, the administrator's `limitDays`, and how to confirm changes (`reauth`: `none`, `password`, or `sso`). |
+| POST | `/api/telegram/link/start` | Start connecting. Returns `id`, `url`, and `expiresAt`. Needs `password` (and `totpCode` if enabled), or a recent SSO sign-in. |
+| GET | `/api/telegram/link/attempts/:id` | `status`: `waiting`, `confirm` (with the Telegram `account`), or `expired`. |
+| POST | `/api/telegram/link/attempts/:id/confirm` | Connect the shown account. Body: `{ "accountId": "123456789" }`. Returns `409` when the attempt expired or another user has this account. |
+| PATCH | `/api/telegram/link` | Change `allowChanges` or `maxDays` (`null` for the administrator's limit), or extend access with `renew: true`. Anything that gives more access needs the same confirmation as connecting. Returns `409` with `code: "SSO_REQUIRED"` or `"LOCAL_REQUIRED"` when it needs the sign-in type the connection was made with. |
+| DELETE | `/api/telegram/link` | Disconnect. |
 
 ## Update Check
 

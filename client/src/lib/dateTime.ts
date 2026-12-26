@@ -78,3 +78,8 @@ export const DateTimeContext = createContext<DateTimeContextValue | null>(null);
 export function useDateTime(): DateTimeContextValue {
   return useContext(DateTimeContext) ?? createDateTimeContextValue(DEFAULT_DATE_TIME_SETTINGS);
 }
+
+/** "1 day", "30 days", with the plural forms of the language. */
+export function formatDays(days: number, language: string): string {
+  return new Intl.NumberFormat(language, { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(days);
+}

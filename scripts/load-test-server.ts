@@ -3,6 +3,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import path from 'node:path';
 import { DEFAULT_MANUAL_DECISION_SCENARIO, type AlertDecision, type AlertRecord } from '../shared/contracts';
 import { createApp } from '../server/app';
+import { startHeapTrimmer } from '../server/heap-trimmer';
 import { CrowdsecDatabase } from '../server/database';
 import { attachCacheUpdateWebSocket } from '../server/cache-update-websocket';
 import { HEALTHCHECK_PORT_FILE_ENV, writeHealthPortFile } from '../server/container-health';
@@ -596,8 +597,8 @@ function decisionSummary(decision: AlertDecision & { duration: string }) {
   };
 }
 
-function buildEvents(createdAt: string, target: string) {
-  return [{
+function buildEvents(createdAt: string, target: string, paths: Array<string | undefined> = [undefined]) {
+  return paths.map((path) => ({
     timestamp: createdAt,
     meta: [
       { key: 'target_fqdn', value: target },
@@ -605,8 +606,9 @@ function buildEvents(createdAt: string, target: string) {
       { key: 'log_type', value: target === 'ssh' ? 'auth' : 'access' },
       { key: 'method', value: target === 'ssh' ? 'password' : 'GET' },
       { key: 'status', value: target === 'ssh' ? 'failed' : '403' },
+      ...(path ? [{ key: 'http_path', value: path }] : []),
     ],
-  }];
+  }));
 }
 
 // Refresh alerts return to a few attackers, so their sessions grow while the
@@ -701,7 +703,7 @@ function buildStatisticsAlert(alertId: number, createdAt: string, decisions: Ale
     machine_id: shape.machine,
     machine_alias: shape.machine,
     events_count: shape.eventsCount,
-    events: buildEvents(createdAt, shape.target),
+    events: buildEvents(createdAt, shape.target, shape.paths),
     decisions,
     target: shape.target,
     simulated: shape.simulated,
@@ -1321,6 +1323,9 @@ const loadTestLapiClients = multiInstanceProfile
     ])
   : undefined;
 
+// As in server/index.ts, so that measured memory matches the real server.
+startHeapTrimmer();
+
 const controller = createApp({
   config,
   database,
@@ -1349,7 +1354,9 @@ const controller = createApp({
       headers: { 'content-type': 'text/plain; version=0.0.4' },
     });
   },
-  mqttPublishImpl: async () => {},
+  mqttOpen: async () => ({
+    publish: async () => {}, subscribe: async () => () => {}, closed: new Promise(() => {}), close: async () => {},
+  }),
 });
 
 function formatElapsed(ms: number): string {

@@ -5,6 +5,10 @@ import type { RuntimeConfig } from './config';
 import { validateStatisticsSettings, type StatisticsSettings } from '../shared/statistics';
 import { parseDurationMs } from '../shared/duration';
 import { DEFAULT_MANUAL_DECISION_DURATION, isValidDefaultDecisionDuration } from '../shared/contracts';
+import {
+  TELEGRAM_DEFAULT_EXPIRY_DAYS, TELEGRAM_DEFAULT_SERVER_URL, TELEGRAM_MAX_LOCAL_EXPIRY_DAYS, TELEGRAM_MAX_SSO_EXPIRY_DAYS,
+  type TelegramActions, type TelegramConfig,
+} from '../shared/telegram';
 import { ConfigurationEnvironmentError } from './config-error';
 import { parseInstancesConfig, parseManualDecisionScenarios, type CrowdsecInstanceConfig } from './instances-config';
 
@@ -23,6 +27,8 @@ export interface ParsedConfigFile {
   manualDecisionScenarios: string[];
   /** Set only when the config file or a CONFIG_ variable sets it, which locks it in Settings. */
   manualDecisionDefaultDuration?: string;
+  /** The bot token is resolved from `environment`, like other secrets. */
+  telegram: Omit<TelegramConfig, 'botToken'>;
 }
 
 export const DEFAULT_SQLITE_JOURNAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -206,7 +212,7 @@ function applySecretReference(
 
 export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.ProcessEnv): ParsedConfigFile {
   const root = record(parsed, 'config');
-  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
+  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
 
   const env: NodeJS.ProcessEnv = {};
   for (const name of RETAINED_METADATA_ENV) {
@@ -287,6 +293,10 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   setBoolean(env, notifications, 'allowPrivateAddresses', 'NOTIFICATION_ALLOW_PRIVATE_ADDRESSES', 'notifications');
   setBoolean(env, notifications, 'debugPayloads', 'NOTIFICATION_DEBUG_PAYLOADS', 'notifications');
 
+  const telegram = section(root, 'telegram');
+  applySecretReference(telegram.botToken, 'telegram.botToken', env, sourceEnv, 'TELEGRAM_BOT_TOKEN');
+  const telegramConfig = parseTelegramConfig(telegram);
+
   const audit = section(root, 'audit');
   knownKeys(audit, ['enabled', 'logFile'], 'audit');
   setBoolean(env, audit, 'enabled', 'AUDIT_ENABLED', 'audit');
@@ -358,6 +368,53 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     updateCheckEnabled,
     manualDecisionScenarios,
     ...(manualDecisionDefaultDuration ? { manualDecisionDefaultDuration } : {}),
+    telegram: telegramConfig,
+  };
+}
+
+/** Accepts an http(s) address without credentials, query or fragment, and drops trailing slashes. */
+export function normalizeHttpBaseUrl(value: string): string | null {
+  try {
+    const url = new URL(value.trim());
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) return null;
+    return url.href.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function parseTelegramConfig(telegram: UnknownRecord): Omit<TelegramConfig, 'botToken'> {
+  knownKeys(telegram, ['botToken', 'serverUrl', 'webUiUrl', 'actions', 'linkExpiry'], 'telegram');
+  const url = (key: 'serverUrl' | 'webUiUrl'): string | undefined => {
+    if (telegram[key] === undefined) return undefined;
+    const normalized = normalizeHttpBaseUrl(string(telegram[key], `telegram.${key}`));
+    if (!normalized) throw new Error(`Configuration error: telegram.${key} must be an http or https URL without credentials, query, or fragment.`);
+    return normalized;
+  };
+  const actionInput = telegram.actions === undefined ? {} : record(telegram.actions, 'telegram.actions');
+  const actionKeys = ['view', 'deleteDecisions', 'addDecisions', 'deleteAlerts'] as const;
+  knownKeys(actionInput, actionKeys, 'telegram.actions');
+  const actions: Partial<TelegramActions> = {};
+  for (const key of actionKeys) {
+    if (actionInput[key] !== undefined) actions[key] = boolean(actionInput[key], `telegram.actions.${key}`);
+  }
+  const expiry = telegram.linkExpiry === undefined ? {} : record(telegram.linkExpiry, 'telegram.linkExpiry');
+  knownKeys(expiry, ['localDays', 'ssoDays'], 'telegram.linkExpiry');
+  const days = (key: 'localDays' | 'ssoDays', maximum: number): number | undefined => {
+    if (expiry[key] === undefined) return undefined;
+    const value = positiveInteger(expiry[key], `telegram.linkExpiry.${key}`);
+    if (value > maximum) throw new Error(`Configuration error: telegram.linkExpiry.${key} must be at most ${maximum}.`);
+    return value;
+  };
+  const localExpiryDays = expiry.localDays === 'never' ? null : days('localDays', TELEGRAM_MAX_LOCAL_EXPIRY_DAYS);
+  const ssoExpiryDays = days('ssoDays', TELEGRAM_MAX_SSO_EXPIRY_DAYS);
+  const webUiUrl = url('webUiUrl');
+  return {
+    serverUrl: url('serverUrl') ?? TELEGRAM_DEFAULT_SERVER_URL,
+    actions,
+    ...(webUiUrl ? { webUiUrl } : {}),
+    ...(localExpiryDays !== undefined ? { localExpiryDays } : {}),
+    ...(ssoExpiryDays !== undefined ? { ssoExpiryDays } : {}),
   };
 }
 
@@ -408,7 +465,7 @@ const INITIAL_CONFIG_HEADER = [
 ] as const;
 
 export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
-  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'audit', 'statistics', 'crowdsec', 'instances']],
+  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
   ['statistics', ['enabled', 'retentionDays', 'jobInterval', 'jobTimeBudget']],
   ['server', ['port', 'basePath', 'hostname']],
   ['storage', [
@@ -421,6 +478,9 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['auth.passwordLogin', ['enabled']],
   ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
   ['notifications', ['secretKey', 'allowPrivateAddresses', 'debugPayloads']],
+  ['telegram', ['botToken', 'serverUrl', 'webUiUrl', 'actions', 'linkExpiry']],
+  ['telegram.actions', ['view', 'deleteDecisions', 'addDecisions', 'deleteAlerts']],
+  ['telegram.linkExpiry', ['localDays', 'ssoDays']],
   ['audit', ['enabled', 'logFile']],
   ['crowdsec', ['simulationsEnabled', 'alertFilters', 'manualDecisions', 'sync']],
   ['crowdsec.alertFilters', ['includeOrigins', 'excludeOrigins', 'includeCapi', 'includeOriginEmpty', 'excludeOriginEmpty', 'legacy']],
@@ -717,6 +777,7 @@ const CONFIG_SECTION_ENV = [
   ['CONFIG_UI', ['ui']],
   ['CONFIG_AUTH', ['auth']],
   ['CONFIG_NOTIFICATIONS', ['notifications']],
+  ['CONFIG_TELEGRAM', ['telegram']],
   ['CONFIG_AUDIT', ['audit']],
   ['CONFIG_UPDATES', ['updates']],
   ['CONFIG_CROWDSEC', ['crowdsec']],
@@ -765,6 +826,14 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_AUTH_OIDC_AUTO_LINK_USERNAME', ['auth', 'oidc', 'autoLinkUsername']],
   ['CONFIG_NOTIFICATIONS_ALLOW_PRIVATE_ADDRESSES', ['notifications', 'allowPrivateAddresses']],
   ['CONFIG_NOTIFICATIONS_DEBUG_PAYLOADS', ['notifications', 'debugPayloads']],
+  ['CONFIG_TELEGRAM_SERVER_URL', ['telegram', 'serverUrl']],
+  ['CONFIG_TELEGRAM_WEB_UI_URL', ['telegram', 'webUiUrl']],
+  ['CONFIG_TELEGRAM_ACTIONS_VIEW', ['telegram', 'actions', 'view']],
+  ['CONFIG_TELEGRAM_ACTIONS_DELETE_DECISIONS', ['telegram', 'actions', 'deleteDecisions']],
+  ['CONFIG_TELEGRAM_ACTIONS_ADD_DECISIONS', ['telegram', 'actions', 'addDecisions']],
+  ['CONFIG_TELEGRAM_ACTIONS_DELETE_ALERTS', ['telegram', 'actions', 'deleteAlerts']],
+  ['CONFIG_TELEGRAM_LINK_EXPIRY_LOCAL_DAYS', ['telegram', 'linkExpiry', 'localDays']],
+  ['CONFIG_TELEGRAM_LINK_EXPIRY_SSO_DAYS', ['telegram', 'linkExpiry', 'ssoDays']],
   ['CONFIG_AUDIT_ENABLED', ['audit', 'enabled']],
   ['CONFIG_AUDIT_LOG_FILE', ['audit', 'logFile']],
   ['CONFIG_UPDATES_ENABLED', ['updates', 'enabled']],
@@ -808,6 +877,7 @@ const CONFIG_SECRET_ENV = [
   ['CONFIG_AUTH_TOTP_SEED', ['auth', 'totpSeed']],
   ['CONFIG_AUTH_OIDC_CLIENT_SECRET', ['auth', 'oidc', 'clientSecret']],
   ['CONFIG_NOTIFICATIONS_SECRET_KEY', ['notifications', 'secretKey']],
+  ['CONFIG_TELEGRAM_BOT_TOKEN', ['telegram', 'botToken']],
 ] as const;
 
 const CONFIG_ARRAY_ENV = [
@@ -1410,6 +1480,9 @@ function initialConfigReference(document: UnknownRecord): UnknownRecord {
   const oidc = record(auth.oidc, 'auth.oidc');
   const notifications = record(document.notifications, 'notifications');
   const audit = record(document.audit, 'audit');
+  const telegram = section(document, 'telegram');
+  const telegramActions = section(telegram, 'actions');
+  const telegramExpiry = section(telegram, 'linkExpiry');
   const crowdsec = record(document.crowdsec, 'crowdsec');
   const sync = record(crowdsec.sync, 'crowdsec.sync');
   const manualDecisions = crowdsec.manualDecisions === undefined ? {} : record(crowdsec.manualDecisions, 'crowdsec.manualDecisions');
@@ -1522,6 +1595,15 @@ function initialConfigReference(document: UnknownRecord): UnknownRecord {
     notifications: {
       secretKey: { file: '/run/secrets/notification_secret_key' },
       ...notifications,
+    },
+    // Commented out unless set, so Settings can change it.
+    telegram: {
+      botToken: { file: '/run/secrets/telegram_bot_token' },
+      serverUrl: TELEGRAM_DEFAULT_SERVER_URL,
+      webUiUrl: 'https://crowdsec.example.com',
+      ...telegram,
+      actions: { view: false, deleteDecisions: false, addDecisions: false, deleteAlerts: false, ...telegramActions },
+      linkExpiry: { localDays: TELEGRAM_DEFAULT_EXPIRY_DAYS, ssoDays: TELEGRAM_DEFAULT_EXPIRY_DAYS, ...telegramExpiry },
     },
     audit: {
       logFile: '/app/data/audit.log',

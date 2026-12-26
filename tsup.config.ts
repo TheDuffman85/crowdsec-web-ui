@@ -13,7 +13,7 @@ export default defineConfig({
   outDir: 'dist/server',
   format: ['esm'],
   platform: 'node',
-  target: 'node24',
+  target: 'node26',
   clean: true,
   sourcemap: true,
   splitting: false,

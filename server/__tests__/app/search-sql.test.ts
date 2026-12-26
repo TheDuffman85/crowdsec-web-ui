@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { compileDecisionSearch } from '../../../shared/search';
-import { decisionSearchCanSplitDuplicateGroup } from '../../app/search-sql';
+import { compileAlertSearch, compileDecisionSearch } from '../../../shared/search';
+import { decisionSearchCanSplitDuplicateGroup, decisionSearchReadsTableRow, getAlertCountIndexHint } from '../../app/search-sql';
+import { getAlertListFiltersFromValues } from '../../app/request-parsing';
 
 function compile(query: string) {
   const result = compileDecisionSearch(query, {
@@ -49,5 +50,39 @@ describe('decision duplicate-group query planning', () => {
     const ast = compile('status:expired');
     expect(decisionSearchCanSplitDuplicateGroup(ast, false)).toBe(false);
     expect(decisionSearchCanSplitDuplicateGroup(ast, true)).toBe(true);
+  });
+});
+
+describe('reads in table order', () => {
+  test.each([
+    ['ssh', true],
+    ['machine:host-a', true],
+    ['target:""', true],
+    ['NOT target:ssh', true],
+    ['country:DE AND (origin:lists OR nginx)', true],
+    ['country:DE', false],
+    ['scenario:(ssh OR nginx)', false],
+    ['status:active AND date>=2026-01-01', false],
+  ])('knows whether decision search "%s" needs the table row', (query, expected) => {
+    expect(decisionSearchReadsTableRow(compile(query))).toBe(expected);
+  });
+
+  test('does not need a table row without a search', () => {
+    expect(decisionSearchReadsTableRow(null)).toBe(false);
+  });
+
+  test.each([
+    ['machine:host-a', {}, true, 'NOT INDEXED'],
+    ['NOT target:ssh', {}, true, 'NOT INDEXED'],
+    // Part of the cache, or a condition that narrows the rows first.
+    ['machine:host-a', {}, false, 'INDEXED BY idx_alerts_filters'],
+    ['machine:host-a AND ip:1.2.3.4', {}, true, 'INDEXED BY idx_alerts_filters'],
+    ['machine:host-a', { country: 'DE' }, true, 'INDEXED BY idx_alerts_filters'],
+    ['nginx', {}, true, ''],
+  ] as const)('counts alerts for "%s" %o (whole cache: %s) with "%s"', (query, values, wholeCache, hint) => {
+    const search = compileAlertSearch(query, { machineEnabled: true, originEnabled: true });
+    if (!search.ok) throw new Error(search.error.message);
+    const filters = getAlertListFiltersFromValues((key) => (values as Record<string, string>)[key], null);
+    expect(getAlertCountIndexHint(filters, search.ast, wholeCache)).toBe(hint);
   });
 });

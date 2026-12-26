@@ -28,7 +28,7 @@ function payload(): StatisticsResponse {
     filters: { from: '2026-10-09', to: '2026-11-07', instance: 'all', simulation: 'live', limit: 10 }, revision: 1, configuration,
     coverage: { from: '2026-11-01T00:00:00Z', through: '2026-11-07T12:00:00Z', partial: true, comparisonPartial: true },
     totals: { alerts: 12, events: 48, uniqueIPs: 1, remediations: 2, decisions: 3, repeatAttackers: 1, remediatedIPs: 1, returnedAfterRemediation: 0, newIPs: null },
-    previousTotals: null, targets: [{ label: 'web.example.com', count: 9, uniqueIPs: 1 }],
+    previousTotals: null, targets: [{ label: 'web.example.com', count: 9, uniqueIPs: 1 }], endpoints: [{ label: '/wp-login.php', count: 7, uniqueIPs: 1 }],
     attackers: [{ value: '192.0.2.7', label: '192.0.2.7', alerts: 12, events: 48, uniqueIPs: 1, remediations: 2, remediationTypes: [{ label: 'ban', count: 1 }, { label: 'captcha', count: 1 }], machines: 1, activeDays: 3, firstActivity: '2026-11-01T10:00:00Z', lastActivity: '2026-11-07T11:00:00Z', country: 'DE', asn: '42', network: 'Example', scenarios: [{ label: 'ssh', count: 12 }], targetedMachines: [{ value: '["default","m-1"]', label: 'Server one', count: 12 }] }],
     machines: [{ value: '["default","m-1"]', label: 'Server one', instance: 'default', machineId: 'm-1', alerts: 12, events: 48, uniqueIPs: 1, remediations: 2, remediationTypes: [{ label: 'ban', count: 2 }], machines: 1, activeDays: 3, firstActivity: null, lastActivity: null, country: 'DE', asn: '42', network: 'Example', scenarios: [], targetedMachines: [] }],
     series: [{ date: '2026-10-09', alerts: null, decisions: null }], granularity: 'day', scenarios: [{ label: 'ssh', count: 12, uniqueIPs: 1, machines: 1, remediations: 2, remediatedIPs: 1, remediatedIPsAnyScenario: 1, remediationTypes: [{ label: 'ban', count: 2 }], activeDays: 3, firstActivity: '2026-11-05T08:00:00Z', lastActivity: '2026-11-07T09:30:00Z', previous: null }], countries: [], networks: [], remediationTypes: [{ label: 'ban', count: 2 }, { label: 'captcha', count: 1 }, { label: 'throttle', count: 1 }], decisionTypes: [], decisionOrigins: [], increases: [], decreases: [], quietMachines: [], botDetection: null,
@@ -209,6 +209,29 @@ describe('Statistics page', () => {
     row = await currentRow();
     fireEvent.keyDown(row, { key: ' ' });
     await waitFor(() => expect(new URLSearchParams(screen.getByTestId('location').textContent!.split('?')[1]).has(field)).toBe(false));
+  });
+
+  test('filters Statistics by a top endpoint and finds its alerts by the path', async () => {
+    mount();
+    const card = async () => (await screen.findByRole('heading', { name: 'Top Endpoints' })).closest('.rounded-xl') as HTMLElement;
+    fireEvent.click(within(await card()).getByRole('button', { name: /wp-login/ }));
+    const alerts = new URL((await screen.findByRole('link', { name: 'View Alerts' })).getAttribute('href')!, 'http://localhost');
+    await waitFor(() => expect(new URLSearchParams(String(vi.mocked(sessionFetch).mock.calls.at(-1)?.[0]).split('?')[1]).get('endpoint')).toBe('/wp-login.php'));
+    expect(alerts.searchParams.get('q')).toContain('"/wp-login.php" AND ');
+    // Decisions do not record paths.
+    expect(screen.queryByRole('link', { name: 'View Decisions' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Endpoint' }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('endpoint='));
+  });
+
+  test('shows the endpoints card only with endpoints to rank or to clear', async () => {
+    vi.mocked(sessionFetch).mockImplementation(async () => Response.json({ ...payload(), endpoints: [] } satisfies StatisticsResponse));
+    const { unmount } = mount();
+    await screen.findByRole('heading', { name: 'Top Targets' });
+    expect(screen.queryByRole('heading', { name: 'Top Endpoints' })).not.toBeInTheDocument();
+    unmount();
+    mount(<Statistics />, '/statistics?endpoint=%2Fgone');
+    expect(await screen.findByRole('heading', { name: 'Top Endpoints' })).toBeInTheDocument();
   });
 
   test('keeps machine counts without machine links and the ban action independent of the attacker row', async () => {
@@ -564,6 +587,7 @@ describe('Statistics page', () => {
     ['scenario', 'crowdsecurity/rejected-browser-submission'],
     ['machine', '["default","m-1"]'],
     ['target', 'web.example.com'],
+    ['endpoint', '/wp-login.php'],
   ] as const)('does not report missing bot bans while a %s filter excludes them', async (key, value) => {
     const data = payload();
     vi.mocked(sessionFetch).mockImplementation(async (url) => String(url).includes('/api/statistics/details')

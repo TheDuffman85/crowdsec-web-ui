@@ -84,6 +84,8 @@ describe('useTableColumnWidths', () => {
         vi.stubGlobal('cancelAnimationFrame', () => {
             frames = [];
         });
+        // jsdom only accepts the id of its own mouse pointer, which these events do not have.
+        vi.spyOn(HTMLElement.prototype, 'setPointerCapture').mockImplementation(() => {});
         vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function mockRect(this: HTMLElement) {
             const columnId = this.dataset.columnId;
             if (columnId) return rect(0, 0, HEADER_WIDTHS[columnId] ?? 100, 40);

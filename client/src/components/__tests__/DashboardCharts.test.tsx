@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, test, vi } from 'vitest';
 import { ActivityBarChart, CustomTooltip } from '../DashboardCharts';
-import { getBrushSelectionPayload, getDraggedBrushWindow } from '../DashboardCharts.helpers';
+import { getBrushSelectionPayload, getDraggedBrushWindow, getTrendLine } from '../DashboardCharts.helpers';
 
 vi.mock('recharts', () => {
   const Container = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
@@ -41,8 +41,11 @@ vi.mock('recharts', () => {
   );
 
   return {
-    BarChart: Container,
+    ComposedChart: ({ children, data }: { children?: ReactNode; data?: unknown }) => (
+      <div data-testid="mock-chart" data-chart={JSON.stringify(data)}>{children}</div>
+    ),
     Bar,
+    Line: ({ dataKey }: { dataKey?: string }) => <div data-testid={`mock-line-${dataKey}`} />,
     XAxis: () => null,
     YAxis,
     CartesianGrid: () => null,
@@ -258,6 +261,99 @@ describe('ActivityBarChart', () => {
     expect(screen.getByTestId('mock-y-axis')).toHaveAttribute('data-scale', 'linear');
     expect(screen.getByTestId('mock-y-axis')).toHaveAttribute('data-domain', '0,15000');
     expect(screen.getByTestId('mock-y-axis')).not.toHaveAttribute('data-ticks');
+  });
+
+  test('shows the alert trend line only when enabled and reports toggling', async () => {
+    const setShowTrend = vi.fn();
+    const chart = (showTrend?: boolean) => (
+      <ActivityBarChart
+        alertsData={series}
+        decisionsData={series}
+        unfilteredAlertsData={series}
+        unfilteredDecisionsData={series}
+        granularity="day"
+        setGranularity={vi.fn()}
+        showTrend={showTrend}
+        setShowTrend={setShowTrend}
+        onDateRangeSelect={vi.fn()}
+        selectedDateRange={null}
+        isSticky={false}
+      />
+    );
+    const { rerender } = render(chart());
+
+    const toggle = screen.getByRole('button', { name: 'Trend' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('mock-line-alertsTrend')).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(setShowTrend).toHaveBeenLastCalledWith(true);
+
+    rerender(chart(true));
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('mock-line-alertsTrend')).toBeInTheDocument();
+    expect(screen.queryByTestId('mock-line-decisionsTrend')).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(setShowTrend).toHaveBeenLastCalledWith(false);
+  });
+
+  test('includes simulations in the trend and leaves out only the current bucket', () => {
+    const points = [10, 10, 10, 10, 10, 0].map((count, index) => ({
+      date: `2025-01-0${index + 1}`, label: `Jan ${index + 1}`, count, fullDate: `2025-01-0${index + 1}`,
+    }));
+    const chart = (unfiltered: typeof points) => (
+      <ActivityBarChart
+        alertsData={points}
+        decisionsData={points}
+        simulatedAlertsData={points}
+        unfilteredAlertsData={unfiltered}
+        unfilteredDecisionsData={unfiltered}
+        granularity="day"
+        setGranularity={vi.fn()}
+        showTrend
+        selectedDateRange={null}
+        isSticky={false}
+      />
+    );
+    const chartPoints = () => JSON.parse(screen.getByTestId('mock-chart').dataset.chart ?? '[]');
+    const { rerender } = render(chart(points));
+    expect(chartPoints()[0].alertsTrend).toBeCloseTo(20);
+    expect(chartPoints()[5].alertsTrend).toBeCloseTo(20);
+
+    // A selected range that ends in the past only has complete buckets.
+    rerender(chart([...points, { date: '2025-01-07', label: 'Jan 7', count: 0, fullDate: '2025-01-07' }]));
+    expect(chartPoints()[5].alertsTrend).toBeLessThan(15);
+  });
+
+  test('fits a straight trend line through the counts', () => {
+    const expectLine = (actual: Array<number | null>, expected: number[]) => {
+      expect(actual).toHaveLength(expected.length);
+      expected.forEach((value, index) => expect(actual[index]).toBeCloseTo(value));
+    };
+    expectLine(getTrendLine([2, 4, 6, 8], false), [2, 4, 6, 8]);
+    expectLine(getTrendLine([1, 5, 3, 7], false), [1.6, 3.2, 4.8, 6.4]);
+    // The incomplete last bucket does not tilt the line, which still extends to it.
+    expectLine(getTrendLine([10, 9, 8, 7, 0], true), [10, 9, 8, 7, 6]);
+    // A steep line stays between zero and the highest count.
+    expectLine(getTrendLine([9, 0, 0], false), [7.5, 3, 0]);
+
+    expect(getTrendLine([5, 5, 1], true)).toEqual([null, null, null]);
+    expect(getTrendLine([], false)).toEqual([]);
+  });
+
+  test('omits trend values from the tooltip', () => {
+    render(
+      <CustomTooltip
+        active
+        label="Jan 1"
+        payload={[
+          { name: 'Alerts', value: 4, dataKey: 'alerts' },
+          { name: 'alertsTrend', value: 3.14159, dataKey: 'alertsTrend' },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText('Alerts: 4')).toBeInTheDocument();
+    expect(screen.queryByText(/3\.14/)).not.toBeInTheDocument();
   });
 
   test('reinitializes the brush window when the selected range changes', () => {

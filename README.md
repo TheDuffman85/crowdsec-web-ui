@@ -21,8 +21,10 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 ## Features
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
-- **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and JSON exports.
-- **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, or webhooks.
+- **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and CSV or JSON exports.
+- **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
+- **[MQTT and Home Assistant](CONFIGURATION.md#mqtt-and-home-assistant)** receive alert counts, active decisions, and top lists, with sensors that Home Assistant adds by itself.
+- **[Telegram bot](CONFIGURATION.md#telegram-bot)** lets users look up alerts and decisions and, if you turn it on, ban or unban IPs with the rights of their account.
 - **Access control** includes local accounts, TOTP, passkeys, OIDC, and per-user instance restrictions.
 - **Personalization** includes 12 languages, light and dark themes, mobile layouts, and [custom branding](CONFIGURATION.md#branding).
 
@@ -167,6 +169,8 @@ Removing someone from an identity provider leaves their local credentials active
 
 Every page header shows LAPI status and the last refresh time. When manual refresh is enabled, **Refresh** fetches changes. Its menu also offers **Latest Window** and **Full**.
 
+Select **Trend** in the dashboard's Activity History to add a trend line for alerts. It is off by default, and the browser remembers the choice.
+
 ### Quick Filters
 
 Dashboard, Alerts, and Decisions share filters, dates, and simulation mode in the current browser. Select a country on the map or open **Filters** to narrow results. The × beside the filter count clears quick filters. Page-specific filters remain under **Unavailable** on other pages.
@@ -192,7 +196,8 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 - **Inactive** and **Duplicates** are off by default on Decisions. Open a decision from an alert to include all matching duplicates.
 - **Add Decision** checks allowlists before submitting. A match requires **Bypass allowlist**. An unavailable or unsupported allowlist check cannot block a decision.
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
-- **Settings → Export** downloads cached alerts, decisions, or both as JSON.
+- **Export** on Alerts and Decisions downloads the rows matching the current search and filters as CSV or JSON, with the fields you choose. Decisions can include expired and duplicate ones.
+- **Settings → Export** downloads all cached alerts, decisions, or both as JSON.
 - **Settings → Links** adds [external links](CONFIGURATION.md#external-links) that open alerts and decisions in tools such as Grafana, with the source IP and time range filled in.
 
 ### Notifications

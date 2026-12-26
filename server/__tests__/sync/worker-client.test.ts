@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -60,6 +60,43 @@ describe('DatabaseSyncWorker', () => {
     worker.close();
     database.close();
   }, 15_000);
+
+  test('retires a helper that has grown large without waiting for the regular idle limit', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'test.db');
+    const database = new CrowdsecDatabase({ cachePath: dbPath });
+    const worker = new DatabaseSyncWorker({ dbPath, idleTimeoutMs: 60_000 });
+    workers.push(worker);
+    const state = worker as unknown as { worker: unknown; helperRssBytes: number; retireWhenIdle(): void };
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      await worker.setMeta('size-test', 'small');
+      expect(state.helperRssBytes).toBeGreaterThan(10 * 1024 * 1024);
+      const small = state.worker;
+      // The operation ends just after its result arrives.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      setTimeoutSpy.mockClear();
+      state.helperRssBytes = 100 * 1024 * 1024;
+      state.retireWhenIdle();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 60_000);
+      state.helperRssBytes = 400 * 1024 * 1024;
+      state.retireWhenIdle();
+      expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 3_000);
+      await expect.poll(() => state.worker, { timeout: 8_000 }).toBeNull();
+
+      await worker.setMeta('size-test', 'after');
+      expect(state.worker).not.toBe(small);
+      // The replacement reports its own size.
+      expect(state.helperRssBytes).toBeLessThan(400 * 1024 * 1024);
+      expect(database.getMeta('size-test')?.value).toBe('after');
+    } finally {
+      setTimeoutSpy.mockRestore();
+      worker.close();
+      database.close();
+    }
+  }, 20_000);
 
   test('keeps the helper while search index updates are deferred', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-sync-worker-'));

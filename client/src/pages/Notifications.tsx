@@ -28,6 +28,7 @@ import {
   coerceGotifyConfig,
   coerceMqttConfig,
   coerceNtfyConfig,
+  coerceTelegramConfig,
   coerceWebhookConfig,
   defaultChannelConfig,
   hasStoredSecret,
@@ -38,6 +39,7 @@ import {
   type GotifyConfig,
   type MqttConfig,
   type NtfyConfig,
+  type TelegramConfig,
   type WebhookAuthConfig,
   type WebhookBodyConfig,
   type WebhookConfig,
@@ -51,7 +53,9 @@ import { useBranding } from '../contexts/useBranding';
 import { Badge } from '../components/ui/Badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
 import { Modal } from '../components/ui/Modal';
+import { Notice } from '../components/ui/Notice';
 import { Switch } from '../components/ui/Switch';
+import { TelegramChatConnect } from '../components/TelegramChatConnect';
 import { useI18n } from '../lib/i18n';
 import type {
   AlertMetaValue,
@@ -211,7 +215,8 @@ function generateChannelName(form: ChannelFormState, t: (key: string) => string)
   if (form.type === 'apprise') detail = setting('appriseMode') === 'urls' ? hostAndPath(setting('appriseUrl')) : setting('appriseKey');
   if (form.type === 'gotify') detail = hostAndPath(setting('gotifyUrl'));
   if (form.type === 'email') detail = setting('emailTo').split(/[;,]/)[0].trim();
-  if (form.type === 'mqtt') detail = setting('topic') || hostAndPath(setting('brokerUrl'));
+  if (form.type === 'mqtt') detail = setting('topic');
+  if (form.type === 'telegram') detail = setting('telegramChatId');
   if (form.type === 'webhook') detail = hostAndPath(setting('url'));
   return formatGeneratedName(fallback, [detail]);
 }
@@ -598,6 +603,7 @@ export function Notifications() {
   const { unreadCount, setUnreadCount } = useNotificationUnreadCount();
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [rules, setRules] = useState<NotificationRule[]>([]);
+  const [turnedOffTypes, setTurnedOffTypes] = useState<NotificationChannelType[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [channelOrder, setChannelOrder] = useState<string[]>(() => readStoredOrder(CHANNEL_ORDER_STORAGE_KEY));
   const [ruleOrder, setRuleOrder] = useState<string[]>(() => readStoredOrder(RULE_ORDER_STORAGE_KEY));
@@ -655,6 +661,7 @@ export function Notifications() {
     const settings = await fetchNotificationSettings();
     setChannels(settings.channels);
     setRules(settings.rules);
+    setTurnedOffTypes(settings.turned_off_types);
   }, []);
 
   const loadPermissions = useCallback(async () => {
@@ -1154,6 +1161,7 @@ export function Notifications() {
                     channel={channel}
                     dragHandle={canManageSettings ? <DragHandle label={t('pages.notifications.reorderDestination', { name: channel.name })} /> : undefined}
                     hasAttachedRule={linkedChannelIds.has(channel.id)}
+                    isTurnedOff={turnedOffTypes.includes(channel.type)}
                     onEdit={() => openEditChannel(channel)}
                     onTest={() => void sendTestNotification(channel)}
                     testing={testingChannelId === channel.id}
@@ -1236,6 +1244,7 @@ export function Notifications() {
         open={channelModalOpen}
         editingChannel={editingChannel}
         form={channelForm}
+        isTurnedOff={turnedOffTypes.includes(channelForm.type)}
         saving={saving}
         onClose={() => setChannelModalOpen(false)}
         onSave={() => void saveChannel()}
@@ -1455,6 +1464,7 @@ function ChannelRow({
   channel,
   dragHandle,
   hasAttachedRule,
+  isTurnedOff,
   onEdit,
   onTest,
   testing,
@@ -1464,6 +1474,8 @@ function ChannelRow({
   channel: NotificationChannel;
   dragHandle?: ReactNode;
   hasAttachedRule: boolean;
+  /** Whether the integration it sends through is turned off in Settings. */
+  isTurnedOff: boolean;
   onEdit: () => void;
   onTest: () => void;
   testing: boolean;
@@ -1485,6 +1497,7 @@ function ChannelRow({
             <Badge variant="outline">{channel.type}</Badge>
             {!hasAttachedRule && <Badge variant="warning">{t('pages.notifications.noRuleAttached')}</Badge>}
           </div>
+          {channel.enabled && isTurnedOff && <p className="text-xs text-amber-700 dark:text-amber-300">{t('pages.notifications.integrationOff')}</p>}
           <p className="text-xs text-gray-500 dark:text-gray-400">{t('pages.notifications.updatedAt', { time: formatDateTime(channel.updated_at) })}</p>
           {channel.configured_secrets.length > 0 && (
             <p className="text-xs text-gray-500 dark:text-gray-400">{t('pages.notifications.savedSecrets', { secrets: channel.configured_secrets.join(', ') })}</p>
@@ -1660,6 +1673,7 @@ function ChannelModal({
   open,
   editingChannel,
   form,
+  isTurnedOff,
   saving,
   onClose,
   onSave,
@@ -1668,6 +1682,7 @@ function ChannelModal({
   open: boolean;
   editingChannel: NotificationChannel | null;
   form: ChannelFormState;
+  isTurnedOff: boolean;
   saving: boolean;
   onClose: () => void;
   onSave: () => void;
@@ -1700,6 +1715,7 @@ function ChannelModal({
               <option value="gotify">Gotify</option>
               <option value="email">Email</option>
               <option value="mqtt">MQTT</option>
+              <option value="telegram">Telegram</option>
               <option value="webhook">Webhook</option>
             </select>
           </div>
@@ -1710,7 +1726,8 @@ function ChannelModal({
           <label htmlFor="channel-enabled" className="text-sm font-medium">{t('common.enabled')}</label>
         </div>
 
-        <ChannelConfigFields form={form} onSetForm={onSetForm} />
+        {isTurnedOff && <Notice variant="warning">{t('pages.notifications.integrationOff')}</Notice>}
+        <ChannelConfigFields form={form} isTurnedOff={isTurnedOff} onSetForm={onSetForm} />
 
         <div className="flex justify-end gap-3">
           <button onClick={onClose} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-700">{t('common.cancel')}</button>
@@ -1991,9 +2008,11 @@ function updateChannelConfig<T>(
 
 function ChannelConfigFields({
   form,
+  isTurnedOff,
   onSetForm,
 }: {
   form: ChannelFormState;
+  isTurnedOff: boolean;
   onSetForm: Dispatch<SetStateAction<ChannelFormState>>;
 }) {
   if (form.type === 'email') {
@@ -2012,12 +2031,36 @@ function ChannelConfigFields({
     const mqtt = coerceMqttConfig(form.config);
     return <MqttChannelFields config={mqtt} onSetForm={onSetForm} />;
   }
+  if (form.type === 'telegram') {
+    return <TelegramChannelFields config={coerceTelegramConfig(form.config)} isTurnedOff={isTurnedOff} onSetForm={onSetForm} />;
+  }
   if (form.type === 'webhook') {
     const webhook = coerceWebhookConfig(form.config);
     return <WebhookChannelFields config={webhook} onSetForm={onSetForm} />;
   }
   const ntfy = coerceNtfyConfig(form.config);
   return <NtfyChannelFields config={ntfy} onSetForm={onSetForm} />;
+}
+
+function TelegramChannelFields({ config, isTurnedOff, onSetForm }: { config: TelegramConfig; isTurnedOff: boolean; onSetForm: Dispatch<SetStateAction<ChannelFormState>> }) {
+  const { t } = useI18n();
+  const set = (changes: Partial<TelegramConfig>) =>
+    updateChannelConfig<TelegramConfig>(onSetForm, (current) => ({ ...coerceTelegramConfig(current), ...changes }));
+
+  return (
+    <div className="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700">
+      <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.telegram.help')}</p>
+      <TelegramChatConnect disabled={isTurnedOff} onConnected={(chat) => set({ telegramChatId: chat.id, telegramTopicId: chat.topicId ?? '' })} />
+      <div className="grid gap-4 md:grid-cols-2">
+        <LabeledInput label={t('pages.notifications.telegram.chatId')} value={config.telegramChatId} onChange={(telegramChatId) => set({ telegramChatId })} placeholder="-1001234567890" />
+        <LabeledInput label={t('pages.notifications.telegram.topicId')} value={config.telegramTopicId} onChange={(telegramTopicId) => set({ telegramTopicId })} />
+      </div>
+      <label className="flex items-center gap-3 text-sm">
+        <Switch id="telegram-silent" checked={config.telegramSilent} onCheckedChange={(telegramSilent) => set({ telegramSilent })} />
+        <span className="font-medium">{t('pages.notifications.telegram.silent')}</span>
+      </label>
+    </div>
+  );
 }
 
 function EmailChannelFields({ config, onSetForm }: { config: EmailConfig; onSetForm: Dispatch<SetStateAction<ChannelFormState>> }) {
@@ -2143,26 +2186,8 @@ function MqttChannelFields({ config, onSetForm }: { config: MqttConfig; onSetFor
 
   return (
     <div className="space-y-4 rounded-xl border border-gray-200 p-4 dark:border-gray-700">
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="md:col-span-2">
-          <LabeledInput label={t('pages.notifications.brokerUrl')} value={config.brokerUrl} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), brokerUrl: value }))} placeholder="mqtt://broker.example.com:1883" />
-        </div>
-        <LabeledInput label={t('pages.notifications.username')} value={config.username} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), username: value }))} />
-        <SecretInput label={t('pages.notifications.password')} value={config.password} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), password: value || current.password }))} />
-        <LabeledInput label={t('pages.notifications.clientId')} value={config.clientId} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), clientId: value }))} />
-        <label className="space-y-2 text-sm">
-          <span className="font-medium">QoS</span>
-          <select value={String(config.qos)} onChange={(event) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), qos: event.target.value === '0' ? 0 : 1 }))} className="w-full rounded-lg border border-gray-300 px-3 py-2 dark:border-gray-700 dark:bg-gray-900">
-            <option value="0">0</option>
-            <option value="1">1</option>
-          </select>
-        </label>
-        <LabeledInput label={t('pages.notifications.keepaliveSeconds')} type="number" value={config.keepaliveSeconds} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), keepaliveSeconds: Number(value || '0') }))} />
-        <LabeledInput label={t('pages.notifications.connectTimeoutMs')} type="number" value={config.connectTimeoutMs} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), connectTimeoutMs: Number(value || '0') }))} />
-        <div className="md:col-span-2">
-          <LabeledInput label={t('pages.notifications.topic')} value={config.topic} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), topic: value }))} placeholder="crowdsec/notifications" />
-        </div>
-      </div>
+      <p className="text-sm text-gray-500 dark:text-gray-400">{t('pages.notifications.mqttHelp')}</p>
+      <LabeledInput label={t('pages.notifications.topic')} value={config.topic} onChange={(value) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), topic: value }))} placeholder="crowdsec/notifications" />
       <label className="flex items-center gap-3 rounded-lg border border-gray-200 p-3 text-sm dark:border-gray-700">
         <Switch id="mqtt-retain-events" checked={config.retainEvents} onCheckedChange={(checked) => updateChannelConfig<MqttConfig>(onSetForm, (current) => ({ ...coerceMqttConfig(current), retainEvents: checked }))} />
         <span className="font-medium">{t('pages.notifications.retainMqttPayloads')}</span>

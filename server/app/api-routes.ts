@@ -1476,7 +1476,7 @@ app.delete(`${config.basePath}/api/notifications/:id`, ensureAuth, async (contex
 
 app.get(`${config.basePath}/api/notifications/settings`, ensureAuth, (context) => (
   // Channels and rules can name any instance; users limited to some instances see none of them.
-  instanceAccess.scope(context) ? context.json({ channels: [], rules: [] }) : Response.json(notificationService.listSettings())
+  instanceAccess.scope(context) ? context.json({ channels: [], turned_off_types: [], rules: [] }) : Response.json(notificationService.listSettings())
 ));
 
 app.post(`${config.basePath}/api/notification-channels`, ensureAuth, async (context) => {
@@ -1862,7 +1862,11 @@ app.post(`${config.basePath}/api/decisions`, ensureAuth, async (context) => {
         return { instance_id: instance.id, instance_name: instance.name, success: true, result };
       } catch (error: any) {
         targetOutcomes.set(instance.id, upstreamAdded ? 'partial' : 'failure');
-        return { instance_id: instance.id, instance_name: instance.name, success: false, error: error?.message || String(error) };
+        return {
+          instance_id: instance.id, instance_name: instance.name, success: false, error: error?.message || String(error),
+          // CrowdSec has the decision; only the local list could not be refreshed.
+          ...(upstreamAdded ? { added: true } : {}),
+        };
       }
     }));
     const succeeded = results.filter((result) => result.success).length;

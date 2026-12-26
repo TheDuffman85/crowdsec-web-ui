@@ -48,7 +48,9 @@ const refreshUnreadCountMock = vi.fn();
 const buildSettings = (overrides?: {
   channels?: NotificationChannel[];
   rules?: NotificationRule[];
+  turned_off_types?: NotificationSettingsResponse['turned_off_types'];
 }): NotificationSettingsResponse => ({
+  turned_off_types: overrides?.turned_off_types ?? [],
   channels: overrides?.channels ?? [
     {
       id: 'channel-1',
@@ -56,17 +58,10 @@ const buildSettings = (overrides?: {
       type: 'mqtt',
       enabled: true,
       config: {
-        brokerUrl: 'mqtt://broker.example.com:1883',
-        username: 'ops',
-        password: '(stored)',
-        clientId: '',
-        keepaliveSeconds: 60,
-        connectTimeoutMs: 10000,
-        qos: 1,
         topic: 'crowdsec/notifications',
         retainEvents: false,
       },
-      configured_secrets: ['password'],
+      configured_secrets: [],
       created_at: '2026-03-28T12:00:00.000Z',
       updated_at: '2026-03-28T12:00:00.000Z',
     },

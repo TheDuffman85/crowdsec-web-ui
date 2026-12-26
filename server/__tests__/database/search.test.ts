@@ -156,4 +156,60 @@ describe('CrowdsecDatabase search', () => {
     `).all()).toEqual([{ decision_id: 'legacy-search-row' }]);
     db.close();
   });
+
+  test('keeps other connections working when a rebuild recreates the search tables', () => {
+    const dbPath = createTestDatabasePath();
+    const app = new CrowdsecDatabase({ cachePath: dbPath });
+    const syncWorker = new CrowdsecDatabase({ cachePath: dbPath });
+    const insertAlert = (db: CrowdsecDatabase, id: number, message: string) => db.insertAlert({
+      $id: id,
+      $uuid: `alert-${id}`,
+      $created_at: '2026-01-01T00:00:00.000Z',
+      $scenario: 'crowdsecurity/ssh-bf',
+      $source_ip: `192.0.2.${id}`,
+      $message: message,
+      $raw_data: JSON.stringify({ id, message }),
+    });
+    // Statements stay prepared across the rebuild, like those of the app and its query workers.
+    const search = app.db.prepare('SELECT COUNT(*) AS count FROM alerts_fts WHERE alerts_fts MATCH ?');
+    const matches = (term: string) => (search.get(term) as { count: number }).count;
+
+    insertAlert(app, 1, 'first searchable alert');
+    expect(matches('first')).toBe(1);
+
+    syncWorker.beginDeferredSearchIndexUpdates(false, true);
+    expect(matches('first')).toBe(0);
+    insertAlert(syncWorker, 2, 'second searchable alert');
+    syncWorker.rebuildSearchIndexes();
+    expect(matches('searchable')).toBe(2);
+
+    insertAlert(app, 3, 'third searchable alert');
+    insertAlert(app, 1, 'replaced alert');
+    expect(matches('searchable')).toBe(2);
+    expect(matches('replaced')).toBe(1);
+    app.db.exec("INSERT INTO alerts_fts(alerts_fts) VALUES ('integrity-check')");
+
+    app.close();
+    syncWorker.close();
+  });
+
+  test('restores the default write buffer of the search tables after a rebuild', () => {
+    const db = createTestDatabase();
+    db.insertAlert({
+      $id: 1,
+      $uuid: 'alert-1',
+      $created_at: '2026-01-01T00:00:00.000Z',
+      $scenario: 'crowdsecurity/ssh-bf',
+      $source_ip: '192.0.2.1',
+      $message: 'searchable alert',
+      $raw_data: JSON.stringify({ id: 1 }),
+    });
+
+    db.rebuildSearchIndexes();
+
+    for (const table of ['alerts_fts', 'decisions_fts']) {
+      expect(db.db.prepare(`SELECT v FROM ${table}_config WHERE k = 'hashsize'`).get()).toEqual({ v: 1024 * 1024 });
+    }
+    db.close();
+  });
 });

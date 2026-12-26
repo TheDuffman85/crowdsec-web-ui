@@ -143,12 +143,29 @@ describe('Notifications page configuration', () => {
     expect(screen.getByLabelText('Topic')).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText('Type'), 'mqtt');
-    expect(screen.getByLabelText('Broker URL')).toBeInTheDocument();
-    expect(screen.getByLabelText('Connect Timeout (ms)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Topic')).toHaveAttribute('placeholder', 'crowdsec/notifications');
+    expect(screen.getByText(/the broker set up under Settings → Integrations/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText('Type'), 'webhook');
     expect(screen.getByText('Query Parameters')).toBeInTheDocument();
     expect(screen.getByLabelText('Body Template')).toBeInTheDocument();
+  });
+
+  test('says that nothing is sent through an integration that is turned off', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNotificationSettings).mockResolvedValue(buildSettings({ turned_off_types: ['mqtt', 'telegram'] }));
+    render(<Notifications />);
+    const hint = /turned off under Settings → Integrations/;
+    // The destination in the list.
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /add destination/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).queryByText(hint)).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Type'), 'telegram');
+    expect(within(dialog).getByText(hint)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect chat' })).toBeDisabled();
   });
 
   test('submits the email subject prefix from the destination form', async () => {
@@ -257,6 +274,11 @@ describe('Notifications page configuration', () => {
 
   test('shows unchanged placeholder for stored secrets when editing', async () => {
     const user = userEvent.setup();
+    vi.mocked(fetchNotificationSettings).mockResolvedValueOnce(buildSettings({ channels: [{
+      id: 'channel-1', name: 'Gotify', type: 'gotify', enabled: true,
+      config: { gotifyUrl: 'https://gotify.example.com', gotifyToken: '(stored)', gotifyPriorityOverride: 'auto' }, configured_secrets: ['gotifyToken'],
+      created_at: '2026-03-28T12:00:00.000Z', updated_at: '2026-03-28T12:00:00.000Z',
+    }] }));
     render(<Notifications />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Edit destination' })).toBeInTheDocument());
@@ -360,17 +382,10 @@ describe('Notifications page configuration', () => {
           type: 'mqtt',
           enabled: true,
           config: {
-            brokerUrl: 'mqtt://broker.example.com:1883',
-            username: 'ops',
-            password: '(stored)',
-            clientId: '',
-            keepaliveSeconds: 60,
-            connectTimeoutMs: 10000,
-            qos: 1,
             topic: 'crowdsec/notifications',
             retainEvents: false,
           },
-          configured_secrets: ['password'],
+          configured_secrets: [],
           created_at: '2026-03-28T12:00:00.000Z',
           updated_at: '2026-03-28T12:00:00.000Z',
         },
@@ -668,17 +683,10 @@ describe('Notifications page configuration', () => {
           type: 'mqtt',
           enabled: true,
           config: {
-            brokerUrl: 'mqtt://broker.example.com:1883',
-            username: 'ops',
-            password: '(stored)',
-            clientId: '',
-            keepaliveSeconds: 60,
-            connectTimeoutMs: 10000,
-            qos: 1,
             topic: 'crowdsec/notifications',
             retainEvents: false,
           },
-          configured_secrets: ['password'],
+          configured_secrets: [],
           created_at: '2026-03-28T12:00:00.000Z',
           updated_at: '2026-03-28T12:00:00.000Z',
         },

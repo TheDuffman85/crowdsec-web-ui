@@ -208,7 +208,9 @@ const controller = createApp({
     headers: { 'content-type': 'text/plain; version=0.0.4' },
   }),
   notificationFetchImpl: async () => new Response('ok', { status: 200 }),
-  mqttPublishImpl: async () => {},
+  mqttOpen: async () => ({
+    publish: async () => {}, subscribe: async () => () => {}, closed: new Promise(() => {}), close: async () => {},
+  }),
 });
 
 await controller.statistics.run();

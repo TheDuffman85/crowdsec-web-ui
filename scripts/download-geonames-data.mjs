@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import localReverseGeocoder from 'local-reverse-geocoder';
-import { makeGeoNamesSnapshotsImmutable } from './geonames-snapshot.mjs';
+import { compactGeoNamesSnapshots, makeGeoNamesSnapshotsImmutable } from './geonames-snapshot.mjs';
 
 const dumpDirectory = path.resolve(
   process.env.GEONAMES_DUMP_DIR || process.argv[2] || 'geonames',
@@ -22,6 +23,12 @@ localReverseGeocoder.init(
   () => {
     try {
       makeGeoNamesSnapshotsImmutable(dumpDirectory);
+      compactGeoNamesSnapshots(dumpDirectory);
+      fs.writeFileSync(
+        path.join(dumpDirectory, 'ATTRIBUTION.txt'),
+        'Place names by GeoNames (https://www.geonames.org), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).\n'
+        + 'Changes: columns that CrowdSec Web UI does not use were removed.\n',
+      );
       console.log('Immutable GeoNames cities5000 snapshot is ready.');
     } catch (error) {
       console.error(error);

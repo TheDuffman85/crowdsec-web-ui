@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi, type MockInstance } from 'vitest';
-import { EXPORT_BATCH_SIZE, acceptsGzip } from '../../app/export-routes';
+import { EXPORT_BATCH_SIZE } from '../../app/export-routes';
+import { acceptsGzip } from '../../app/export-stream';
 import { buildExportBatchQuery, type ExportBatchPart } from '../../database';
 import { ALERT_RECORD_COLUMNS, DECISION_RECORD_COLUMNS } from '../../normalized-record';
 import {

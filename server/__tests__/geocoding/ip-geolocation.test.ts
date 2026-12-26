@@ -9,6 +9,7 @@ import {
   parseIpValue,
   type IpDatabaseReader,
 } from '../../ip-geolocation';
+import { MmdbFileChangedError } from '../../mmdb-file-reader';
 
 function withDatabaseFiles(files: string[], run: (directory: string) => void): void {
   const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
@@ -210,7 +211,7 @@ describe('IP geolocator', () => {
     }
   });
 
-  test('prepare reads the bundled database format without blocking file reads', async () => {
+  test('an unreadable database is reported without loading files', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
     const readFileSync = vi.spyOn(fs, 'readFileSync');
     const readFile = vi.spyOn(fs.promises, 'readFile');
@@ -220,7 +221,7 @@ describe('IP geolocator', () => {
       const locator = createIpGeolocator({ directory, warn });
       // At startup even metadata needs the files.
       await locator.prepare!({ metadataOnly: true });
-      expect(readFile).toHaveBeenCalledWith(path.join(directory, 'dbip-city-lite.mmdb'));
+      expect(readFile).not.toHaveBeenCalled();
       expect(readFileSync).not.toHaveBeenCalledWith(path.join(directory, 'dbip-city-lite.mmdb'));
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
       expect(locator.status().available).toBe(false);
@@ -229,6 +230,55 @@ describe('IP geolocator', () => {
       readFile.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  test('prepare warms both databases once until they are closed', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'ipgeo-'));
+    try {
+      for (const file of ['dbip-city-lite.mmdb', 'dbip-asn-lite.mmdb']) writeFileSync(path.join(directory, file), '');
+      const warm = vi.fn(async () => { throw new Error('disk error'); });
+      const close = vi.fn();
+      const locator = createIpGeolocator({
+        directory,
+        openDatabase: () => ({ ...fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord }), warm, close }),
+        idleTimeoutMs: 20,
+      });
+      await locator.prepare!({ metadataOnly: true });
+      expect(warm).not.toHaveBeenCalled();
+      // Reading ahead is only an optimization, so its failure does not matter.
+      await locator.prepare!();
+      await locator.prepare!();
+      expect(warm).toHaveBeenCalledTimes(2);
+      expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+      await expect.poll(() => close.mock.calls.length).toBe(2);
+      await locator.prepare!();
+      expect(warm).toHaveBeenCalledTimes(4);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('reopens a database that was rewritten in place', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
+      const stale = { ...fakeReader('DBIP-City-Lite', {}), close: vi.fn() };
+      stale.get = vi.fn(() => { throw new MmdbFileChangedError('dbip-city-lite.mmdb'); });
+      const openDatabase = vi.fn()
+        .mockReturnValueOnce(stale)
+        .mockReturnValue(fakeReader('DBIP-City-Lite', { '1.2.3.4': cityRecord }));
+      const locator = createIpGeolocator({ directory, openDatabase });
+      expect(locator.lookup('1.2.3.4')?.countryCode).toBe('DE');
+      expect(openDatabase).toHaveBeenCalledTimes(2);
+      expect(stale.close).toHaveBeenCalledTimes(1);
+    });
+    withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
+      const openDatabase = vi.fn(() => ({
+        ...fakeReader('DBIP-City-Lite', {}),
+        get: () => { throw new MmdbFileChangedError('dbip-city-lite.mmdb'); },
+      }));
+      // Gives up after one retry instead of reopening forever.
+      expect(createIpGeolocator({ directory, openDatabase }).lookup('1.2.3.4')).toBeNull();
+      expect(openDatabase).toHaveBeenCalledTimes(2);
+    });
   });
 
   test('can be turned off', () => {

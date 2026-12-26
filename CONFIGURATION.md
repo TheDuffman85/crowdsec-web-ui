@@ -46,7 +46,7 @@ Use `CONFIG_FILE` only to select another existing file. [`config.example.yaml`](
 
 ### Settings managed by configuration
 
-You can manage refresh settings, [statistics](#long-term-statistics), sidebar visibility, password login, and OIDC in Settings or in the application configuration. A value set in `config.yaml` or through its `CONFIG_*` variable takes precedence and is locked in Settings. Hover over the lock icon to see which variable or config path sets the value. Leave it unset to manage it in Settings. Manual decision scenarios from the config are always offered and can't be removed in Settings, but more can be added there.
+You can manage refresh settings, [statistics](#long-term-statistics), sidebar visibility, password login, OIDC, and the [Telegram bot](#telegram-bot) in Settings or in the application configuration. A value set in `config.yaml` or through its `CONFIG_*` variable takes precedence and is locked in Settings. Hover over the lock icon to see which variable or config path sets the value. Leave it unset to manage it in Settings. Manual decision scenarios from the config are always offered and can't be removed in Settings, but more can be added there.
 
 To manage a locked value in Settings again, remove it from both the environment and `config.yaml`, then restart; the last value saved in Settings applies again. `CONFIG_*` values are written into `config.yaml` when the file is first created, and on every start with `CONFIG_PERSIST_OVERRIDES: "true"`, so removing the variable alone may not unlock the setting.
 
@@ -60,7 +60,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, dismissed findings, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
 | `storage.cacheDir` | `storage.dataDir` | Location of `cache.db`, the alert and decision cache. It is rebuilt from LAPI when lost, so it can live on fast local storage. | `CONFIG_STORAGE_CACHE_DIR` |
 | `storage.geonamesDir` | `/app/geonames` in Docker; `./geonames` locally | Local GeoNames snapshot used for location labels. | `CONFIG_STORAGE_GEONAMES_DIR` |
-| `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. Set to `""` to turn it off; the databases need about 150 MB of memory once loaded. | `CONFIG_STORAGE_IP_GEO_DIR` |
+| `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. Set to `""` to turn it off. The databases are read from disk as needed and take only a few MB of memory; replace a file by moving the new one into place rather than overwriting it. | `CONFIG_STORAGE_IP_GEO_DIR` |
 | `storage.walEnabled` | `true` | Enables SQLite write-ahead logging for `cache.db` and `statistics.db`. Set to `false` for filesystems that do not support WAL. `state.db` always uses a rollback journal. | `CONFIG_STORAGE_WAL_ENABLED` |
 | `storage.incrementalVacuumEnabled` | `true` | Uses bounded incremental vacuum while idle. Applies when `cache.db` or `statistics.db` is created. | `CONFIG_STORAGE_INCREMENTAL_VACUUM_ENABLED` |
 | `storage.journalSizeLimit` | `128MiB` | Retained WAL size after checkpoints. This does not cap transactions; use `unlimited` to disable trimming. Ignored when WAL is disabled. | `CONFIG_STORAGE_JOURNAL_SIZE_LIMIT` |
@@ -110,9 +110,25 @@ Date patterns require one day, month, and year token in any order: `d`/`dd` (day
 | `notifications.allowPrivateAddresses` | `true` | Allows private, loopback, and link-local notification destinations. | `CONFIG_NOTIFICATIONS_ALLOW_PRIVATE_ADDRESSES` |
 | `notifications.debugPayloads` | `false` | Logs truncated rendered payloads after failed notification delivery. | `CONFIG_NOTIFICATIONS_DEBUG_PAYLOADS` |
 
+### Telegram settings
+
+All of these except `telegram.serverUrl` can also be set under **Settings → Integrations**. See [Telegram bot](#telegram-bot).
+
+| YAML field | Default | Purpose | Environment override |
+| --- | --- | --- | --- |
+| `telegram.botToken` | Unset | Token of your bot from [@BotFather](https://t.me/BotFather). | `CONFIG_TELEGRAM_BOT_TOKEN` or `CONFIG_TELEGRAM_BOT_TOKEN_FILE` |
+| `telegram.serverUrl` | `https://api.telegram.org` | Bot API server. Change it only for a [self-hosted Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) you trust: it receives the token and can act as every connected user. | `CONFIG_TELEGRAM_SERVER_URL` |
+| `telegram.webUiUrl` | Unset | Address of this web UI. Adds a button to bot messages that opens it. | `CONFIG_TELEGRAM_WEB_UI_URL` |
+| `telegram.actions.view` | `false` | Lets connected users list and search decisions and alerts. The other actions need it. | `CONFIG_TELEGRAM_ACTIONS_VIEW` |
+| `telegram.actions.deleteDecisions` | `false` | Lets administrators and operators delete decisions. | `CONFIG_TELEGRAM_ACTIONS_DELETE_DECISIONS` |
+| `telegram.actions.addDecisions` | `false` | Lets administrators add bans. | `CONFIG_TELEGRAM_ACTIONS_ADD_DECISIONS` |
+| `telegram.actions.deleteAlerts` | `false` | Lets administrators delete alerts, including their decisions. | `CONFIG_TELEGRAM_ACTIONS_DELETE_ALERTS` |
+| `telegram.linkExpiry.localDays` | `90` | Days after the last web UI sign-in until the Telegram access of a local account pauses, up to `3650`, or `never`. | `CONFIG_TELEGRAM_LINK_EXPIRY_LOCAL_DAYS` |
+| `telegram.linkExpiry.ssoDays` | `90` | The same for SSO accounts, up to `365`. | `CONFIG_TELEGRAM_LINK_EXPIRY_SSO_DAYS` |
+
 ### Audit log
 
-User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.delete`) are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
+User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to the Telegram bot (`telegram.settings-update`) and MQTT settings (`mqtt.settings-update`), without the token or password, are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
 
 ```
 [audit] {"time":"2026-08-17T01:30:00.000Z","user":"tommy","role":"admin","action":"decision.add","ip":"192.0.2.10","type":"ban","scenario":"manual/web-ui","duration":"4h","reason":"manual","instances":["CrowdSec"],"outcome":"success"}
@@ -123,6 +139,8 @@ User actions that change CrowdSec state (adding decisions, deleting decisions an
 ```
 [audit] {"time":"2026-08-17T01:29:12.000Z","user":"tommy","role":"admin","action":"user.login","outcome":"success","method":"oidc","target_user_id":3}
 ```
+
+Actions made through the [Telegram bot](#telegram-bot) name the connected web UI user and have `"source":"telegram"`.
 
 Outcomes are `success`, `partial`, `failure`, or `queued`. Alert deletions handled by the persistent deletion queue are recorded as `queued`, because CrowdSec may complete them after the HTTP request returns. Multi-target actions include `target_results` or `instance_results` so successful, failed, and queued targets remain distinguishable. The Alerts page sends large deletions in batches of 2,000 alerts, and each batch has its own audit entry.
 
@@ -425,9 +443,9 @@ When `auth.passwordLogin.enabled` is set, it overrides the Settings value and th
 
 Use **Settings → Profile** to choose your language, theme, and which of the Statistics, Metrics, and Allowlists links appear in the sidebar. Display preferences follow your account across browsers. With dashboard authentication disabled, the browser stores the theme locally. **Profile** remains editable in read-only mode.
 
-Local accounts can also manage their password, TOTP, passkeys, and, when OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in).
+Local accounts can also manage their password, TOTP, passkeys, and, when OIDC is configured, their [linked SSO identity](#linking-local-and-sso-sign-in). When an administrator has turned on [Telegram bot](#telegram-bot) actions, every user can connect their Telegram account here.
 
-Operators and read-only users see only **Profile**. Administrators also see **General**, **Authentication**, **Users**, **Branding**, and **Export**. In deployment-wide read-only mode, administrators can still view **Users** but cannot edit accounts.
+Operators and read-only users see only **Profile**. Administrators also see **General**, **Authentication**, **Users**, **Integrations**, **Branding**, and **Export**. In deployment-wide read-only mode, administrators can still view **Users** but cannot edit accounts.
 
 ### Users
 
@@ -443,6 +461,7 @@ Administrators manage accounts under **Settings → Users**:
 - Reset a local user's TOTP and passkeys, for example after a lost phone. The user's sessions end and both can be set up again.
 - Delete users. OIDC users are listed after their first sign-in; their role comes from the identity provider, so they can only be deleted. A deleted OIDC user is added again on the next sign-in if the identity provider still allows it. An OIDC user the group settings deny is shown as read-only and no longer counts as an administrator until an allowed sign-in restores the role.
 - Remove the SSO link of an account shown as **Local + SSO**. These accounts are managed like local accounts, and the local sign-in stays.
+- Disconnect a user's [Telegram account](#telegram-bot), shown by a **Telegram** badge.
 
 Each user shows the time and method (password, passkey, or SSO) of the last completed sign-in. Sign-ins from before this was recorded are not known, so these accounts show no sign-in until the next one.
 
@@ -694,7 +713,8 @@ The background job runs every `jobInterval` and works for at most `jobTimeBudget
 - Hide a finding you have already dealt with through its eye icon, for good or for 30 days. It stays hidden when its counts change. Quiet machines, returning IPs, and wide scanners can only be hidden for 30 days, so that new activity or a later outage is not missed. Findings about AppSec in-band blocks can also be dismissed all at once. **Dismissed** below the list shows hidden findings that currently apply and restores them. Dismissed findings are stored with your account, or shared when dashboard authentication is disabled. With several instances, a finding dismissed under **All instances** is hidden everywhere; one dismissed on a single instance is only hidden there, except for findings about a machine, which are hidden in both views.
 - Scenarios configured for manual decisions are excluded from findings about new scenarios and missing remediations on that instance. Other instances can still report them.
 - **Remediation coverage** measures the share of attacking IPs that received a ban, captcha, or another decision. Select a scenario to filter the page. Bot detection shows flagged and rejected challenges and the share of affected IPs that received a remediation.
-- Rankings show attacking IPs, attacked machines, targets, countries, and networks. Choose the top 10, 20, or 50. Links to individual alerts work while their details remain cached.
+- Rankings show attacking IPs, attacked machines, targets, endpoints, countries, and networks. Choose the top 10, 20, or 50. Links to individual alerts work while their details remain cached.
+- **Top Endpoints** ranks the paths requested in HTTP alerts, read from the `httpUriPath`, `target_uri`, `http_path`, or `uri` field of their events or, without one, of their alert context. It appears once such alerts are collected; alerts archived by older versions have no endpoints. Counts are alerts, not requests, and an alert counts for each of its paths. Because decisions do not record paths, **View Decisions** is unavailable while an endpoint is selected.
 
 Choose individual/all instances, live/simulation mode, Top 10/20/50, calendar presets or custom dates. Dates are calendar days of the configured `ui.timeZone`, or of the server's own zone when it is `browser` (UTC in the Docker image unless `TZ` is set), because the archive stores whole days. Changing the zone applies to newly collected data; days already archived keep the day they were counted on. Today is a partial day, not a rolling 24-hour window. Ranges within today and yesterday chart activity by hour, longer or older ranges by day. Comparisons and new-IP counts are only shown when the preceding period is fully covered.
 
@@ -704,7 +724,7 @@ Counts represent the first captured observation. Deleting alerts or expiring dec
 
 Collection starts with the alerts and decisions in the cache. Enabling it again backfills available records. Disabling collection finishes pending work and retains summaries until expiry. Chart gaps indicate missing coverage.
 
-Reducing retention permanently removes older summaries. The archive stores counts and relationships between IPs, machines, and scenarios. It omits alert bodies and events.
+Reducing retention permanently removes older summaries. The archive stores counts and relationships between IPs, machines, and scenarios. It also stores the requested paths of HTTP alerts, up to 50 per alert and 256 characters each, without their query strings. It omits alert bodies and other event data.
 
 **Delete cache** preserves statistics. **Settings → General → Danger Zone → Delete all statistics** permanently removes all summaries. If collection is enabled, it then rebuilds what it can from the cache. See [backups](DEPLOYMENT.md#persistence-and-alert-history) before resetting the archive.
 
@@ -752,11 +772,12 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 
 | Destination | Settings |
 | --- | --- |
-| Apprise | Apprise API URL, then either a configuration key with optional tags (`POST /notify/{key}`, URLs stay on the Apprise server) or notification URLs sent with each request (`POST /notify`, stored encrypted). Optional basic auth for a reverse proxy, title prefix, and notification type (`auto`, `info`, `success`, `warning`, `failure`). Auto type maps `info` to `info`, `warning` to `warning`, and `critical` to `failure`. Use it to reach any [Apprise-supported service](https://github.com/caronc/apprise/wiki) such as Matrix, Discord, Slack, Telegram, or Pushover. |
+| Apprise | Apprise API URL, then either a configuration key with optional tags (`POST /notify/{key}`, URLs stay on the Apprise server) or notification URLs sent with each request (`POST /notify`, stored encrypted). Optional basic auth for a reverse proxy, title prefix, and notification type (`auto`, `info`, `success`, `warning`, `failure`). Auto type maps `info` to `info`, `warning` to `warning`, and `critical` to `failure`. Use it to reach any [Apprise-supported service](https://github.com/caronc/apprise/wiki) such as Matrix, Discord, Slack, or Pushover. |
 | Email | SMTP host/port/security (`Plain SMTP`, `STARTTLS`, `SMTPS / Implicit TLS`), optional user/password, from address, comma-separated recipients, importance (`auto`, `normal`, `important`), and optional insecure TLS for trusted self-signed SMTP endpoints. Auto importance maps `info` to `normal` and `warning`/`critical` to `important`. The `EHLO` name comes from [`server.hostname`](#server-storage-ui-and-updates). |
 | Gotify | Gotify URL, app token, and priority (`auto` or explicit integer). Auto priority maps `info` to `5`, `warning` to `7`, and `critical` to `10`. |
 | ntfy | Server URL, topic, optional access token, and priority (`auto`, `min`, `low`, `default`, `high`, `urgent`). Auto priority maps `info` to `default`, `warning` to `high`, and `critical` to `urgent`. |
-| MQTT | Generic publish-only output with broker URL, optional username/password/client ID, QoS `0` or `1`, keepalive, connect timeout, topic, and retain flag. It does not include Home Assistant discovery, entity sync, or command handling. |
+| Telegram | Chat ID or public `@name`, optional topic ID, and silent delivery. Messages are sent by the bot set up under **Settings → Integrations**, so there is no token per destination. **Connect chat** fills in the IDs of a private chat, group, or topic. For a channel, make the bot an administrator and enter the channel's ID or `@name`. |
+| MQTT | Topic and retain flag. Messages are sent to the broker set up under **Settings → Integrations**; see [MQTT and Home Assistant](#mqtt-and-home-assistant). |
 | Webhook | Custom HTTP delivery with method (`POST`, `PUT`, `PATCH`), URL, optional query parameters/headers, auth (none, bearer token, or basic auth), body mode (`JSON`, `Text`, `Form`), timeout, retries, retry delay, and optional insecure TLS for trusted self-signed HTTPS endpoints. |
 
 #### Payloads and security
@@ -767,4 +788,107 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 - Destination secrets are masked and encrypted by `notifications.secretKey`, or an auto-generated key stored in `state.db`.
 - `notifications.allowPrivateAddresses: false` blocks private, loopback, and link-local destinations; default: `true`. Hostnames are checked when the connection is made, so a DNS change cannot point a destination at a blocked address. IPv4 addresses embedded in IPv6 forms (for example `::ffff:7f00:1`) are blocked like their IPv4 equivalents.
 - Apprise, Gotify, and ntfy follow only same-origin `307`/`308` redirects, and each redirect target is checked again.
-- Telegram is not supported natively; use Apprise to reach it. Home Assistant discovery/state and inbound MQTT commands are not supported.
+- Telegram messages are plain text with a bold title, cut at 4,096 characters. If Telegram asks to slow down for up to 60 seconds, the message is sent again after that time, at most twice.
+
+### Turning an integration off
+
+[MQTT](#mqtt-and-home-assistant) and [Telegram](#telegram-bot) each have a switch under **Settings → Integrations** that turns everything about them off and on again. Everything stays set up in the meantime:
+
+- Their notifications are not sent, as if the destinations were disabled, and are not sent later either. The notifications still appear in the web UI.
+- The Telegram bot answers nobody. Connected users stay connected, and commands sent during that time are not run later. If Telegram answers slowly or cannot be reached right after the bot is turned on again, commands from the first few seconds and buttons pressed until then can be ignored too, because they cannot be told apart from older ones. Send them again.
+- The published dashboard data is removed from the MQTT broker, and Home Assistant removes its sensors. They come back with the same topics and entities.
+
+The switch also works when `config.yaml` sets the Telegram bot.
+
+## MQTT and Home Assistant
+
+The web UI connects to one MQTT broker. It sends [notifications](#destinations) there and can publish the numbers of the dashboard, which Home Assistant can add as sensors. It only publishes: nobody can change anything in CrowdSec through MQTT.
+
+### Connect a broker
+
+1. Enter the broker under **Settings → Integrations** and choose **Test connection**. The URL starts with `mqtt://`, `mqtts://`, `ws://`, or `wss://`; username and password have their own fields. The password is stored encrypted.
+2. For notifications, add an **MQTT** destination under **Notifications** and enter a topic.
+3. Turn on **Publish dashboard data** and choose what to publish.
+4. Turn on **Add to Home Assistant**. Home Assistant needs its [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) connected to the same broker.
+
+The web UI connects for each notification, and stays connected while it publishes dashboard data. `notifications.allowPrivateAddresses` also applies to the broker.
+
+Older versions stored a broker with every MQTT destination. The first start of this version moves the broker of the first enabled destination to **Settings → Integrations**. Destinations with another broker or login are turned off, because there is only one broker now, and the log names them. If a destination cannot be moved, for example because the encryption key has changed, it sends nothing until the broker is saved under **Settings → Integrations**.
+
+### Published data
+
+All topics start with the base topic, by default `crowdsec`. Every installation on a broker needs its own base topic.
+
+| Topic | Content |
+| --- | --- |
+| `crowdsec/status` | `online`, or `offline` when the web UI is stopped or has lost its connection |
+| `crowdsec/alerts` | `{"count": 42, "simulated": 2, "period": "168h"}` |
+| `crowdsec/decisions` | `{"count": 7, "simulated": 0}` |
+| `crowdsec/top/<list>` | `{"entries": [{"label": "Germany", "value": "DE", "count": 12}], "period": "168h"}` with up to ten entries. Lists: `countries`, `scenarios`, `as`, `ips`, `targets`, and `machines`. |
+| `crowdsec/instances/<id>/…` | The same topics for a single instance, with **Also publish each instance on its own** |
+
+- `count` includes simulated entries; `simulated` says how many. Decisions are counted without duplicates, once per instance.
+- `period` is [`crowdsec.sync.lookback`](#global-synchronization), the time the alerts are from.
+- Messages are retained and sent when a value changes. Expired decisions are noticed within a minute.
+- As long as the history of a counted instance is not completely synchronized, for example after the first start, the last published values stay. Data of other instances published on their own is not affected.
+- MQTT notification destinations cannot use these topics.
+- Everyone who can read these topics sees the data, whatever [instances](#instance-access) their account in the web UI has. The top lists contain IP addresses and the names of your machines. Limit access on the broker or leave lists out.
+
+### Home Assistant
+
+Home Assistant adds one device with a sensor for each chosen value, and one more device per instance if instances are published on their own. The state of a top list is its first entry; the attribute `entries` contains the whole list. The sensors become unavailable when the web UI is offline.
+
+Turning off a value, publishing, or MQTT, or removing the broker, removes its topics and sensors. If the old broker cannot be reached at that moment, the web UI tries again every hour for up to 30 days.
+
+## Telegram bot
+
+One bot serves [notifications](#destinations) and, if you turn it on, all users of the web UI. The web UI fetches messages from Telegram itself, so it needs outbound HTTPS access to `api.telegram.org` but no public address, webhook, or open port.
+
+### Set up
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token.
+2. Paste it under **Settings → Integrations** and save. The token is checked with Telegram and stored encrypted.
+3. For notifications, add a **Telegram** destination under **Notifications** and choose **Connect chat**.
+4. To use the bot for more than notifications, turn on **Bot actions**.
+
+Every installation needs its own bot. If two use the same one, Telegram delivers messages to only one of them, and Settings shows a warning.
+
+### Bot actions
+
+All actions are off by default, and the bot then only sends notifications. Turning an action off takes effect at once and keeps users connected.
+
+| Action | Who can use it |
+| --- | --- |
+| View decisions and alerts | Every connected user. The other actions need it. |
+| Delete decisions | Administrators and operators |
+| Add decisions | Administrators |
+| Delete alerts | Administrators |
+
+The bot never allows more than the web UI does. Every command runs as the connected user and follows their current role, [instance access](#instance-access), read-only mode, and the allowlist check. Bulk deletions, bans that override an allowlist, and settings are only available in the web UI. Bot actions need dashboard authentication; without it, only notifications work.
+
+| Command | What it does |
+| --- | --- |
+| `/decisions [search]`, `/alerts [search]` | Lists five entries per page, with buttons for details and deleting. Uses the same search syntax as the web UI. |
+| `/ban <ip> [duration] [reason]` | Adds a ban, for example `/ban 192.0.2.10 24h port scan`. |
+| `/unban <ip>` | Finds the active decisions of an IP to delete. |
+| `/disconnect` | Disconnects the Telegram account. |
+
+Every change must be confirmed within 60 seconds. The bot answers commands only in private chats, and it does not run commands that were sent while the web UI was offline.
+
+### Connect a user
+
+1. Under **Settings → Profile**, choose **Connect Telegram** and confirm with your password. SSO users need to have signed in within the last 10 minutes.
+2. Open the bot with the link or QR code and press **Start**. The link works once, for 5 minutes.
+3. Check the Telegram account shown in the web UI and confirm.
+
+Each user can connect one Telegram account, and each Telegram account belongs to one user. New connections can only view. Turn on **Allow changes from Telegram** in your profile to use the other actions.
+
+Access lasts 90 days and starts over with every sign-in to the web UI. If your account has both a local and an SSO sign-in, the connection uses the role of the one you connected with, and only that sign-in extends the connection or gives it more access. The bot sends a reminder 7 days and 1 day before it pauses. Administrators can change the limit for local and SSO accounts, and users can choose a shorter one. SSO connections stop working when the identity provider in the settings is changed or removed. Access ends at once when the account is disabled or deleted, its password or authenticator app is changed, its MFA is reset, or the user or an administrator disconnects it.
+
+### Security
+
+- Anyone who can use an unlocked Telegram app of a connected user can use the bot as that user. Turn on Telegram's two-step verification and an app passcode.
+- Bot messages, including IP addresses, pass through Telegram's servers and are not end-to-end encrypted.
+- Everyone in a group sees the notifications sent there, whatever their role in the web UI.
+- When someone is removed only at the identity provider, their Telegram access lasts until it expires. To end it at once, disconnect them under **Settings → Users**.
+- Anyone who has the bot token can read messages sent to the bot and write to your users as the bot, but cannot run commands as them. Replace a leaked token with @BotFather's `/revoke`.

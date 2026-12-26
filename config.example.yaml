@@ -93,6 +93,22 @@
 #   allowPrivateAddresses: true
 #   debugPayloads: false
 
+# telegram:
+#   Set these here only to lock them in Settings; everything except serverUrl
+#   can also be set under Settings > Integrations.
+#   botToken:
+#     file: /run/secrets/telegram_bot_token
+#   serverUrl: https://api.telegram.org # A self-hosted Bot API server can act as every connected user.
+#   webUiUrl: https://crowdsec.example.com # Adds a button to bot messages.
+#   actions: # Everything is off unless turned on. The last three need view.
+#     view: false
+#     deleteDecisions: false
+#     addDecisions: false
+#     deleteAlerts: false
+#   linkExpiry: # Days after a user's last sign-in to the web UI.
+#     localDays: 90 # Or never.
+#     ssoDays: 90 # At most 365.
+
 # audit:
 #   enabled: true
 #   Audit entries describe user actions (added and removed decisions and

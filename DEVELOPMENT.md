@@ -10,8 +10,8 @@ Contributor setup, build metadata, verification, and implementation notes for Cr
 
 | Tool | Version |
 | --- | --- |
-| Node.js | `24.24.0` (LTS) |
-| pnpm | `12.28.0` |
+| Node.js | `26.15.1` (LTS) |
+| pnpm | `12.30.1` |
 | CrowdSec | A reachable LAPI for normal development |
 
 ### Install dependencies
@@ -26,7 +26,7 @@ pnpm run geoip:data
 
 ### GeoNames data
 
-- `geocoder:data` downloads the `cities5000` and admin-1 extracts used for location labels.
+- `geocoder:data` downloads the `cities5000` and admin-1 extracts used for location labels and empties the columns the app does not read. The remaining columns keep their position, so unmodified GeoNames files work as well. When `server/geonames-index.ts` needs another column, add it to `usedColumns` in `scripts/geonames-snapshot.mjs`.
 - Delete `geonames/` and rerun the command to refresh the local snapshot.
 - Packaged images contain a build-time snapshot and never download it at runtime.
 - GeoNames data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the world map always credits GeoNames.
@@ -34,6 +34,7 @@ pnpm run geoip:data
 ### IP geolocation data
 
 - `geoip:data` downloads the monthly DB-IP Lite City and ASN databases into `ipgeo/`, falling back to the previous month early in a month.
+- `scripts/compact-mmdb.mjs` then reduces them without changing any lookup result: it drops unused fields such as translations, merges networks that no longer differ, and stores identical parts of the search tree once. The result is a regular MMDB file. The download then compares both versions over the whole address space and fails, without falling back to an older release, if a lookup would return anything else. When `server/ip-geolocation.ts` reads another field, add it to `usedFields` and `comparableRecord` there.
 - Rerun the command to refresh them. Packaged images bundle the databases of their build month.
 - Sync fills only fields CrowdSec left empty and records each filled field in `geo_source`, for example `{ latitude: 'ip-database' }` or `{ cn: 'instance' }`. Copying enrichment between alerts of the same IP only uses fields CrowdSec supplied.
 - CrowdSec data always takes precedence: decisions of an alert with a CrowdSec country or coordinates are not looked up, database coordinates are dropped when they lie in another country than CrowdSec named, and allowlist map entries use CrowdSec's location of the same address from cached alerts first. Server tests use a disabled geolocator, so local downloads never change their results.
@@ -192,6 +193,8 @@ Keep these invariants when changing filters:
 - If active filters can exclude the global primary, rank only internal IDs and ranking columns, then load full records after the page is bounded. The first request caches a bounded 20-page ID window; consecutive pages must not repeat the window function. Keep filtered totals and promotion semantics in the same ranking pass.
 - Grouped Alerts must stay opt-in at no cost to other paths: no schema, index, or sync work. Alerts are read newest first in short batches on the isolated facet worker, because the first alert seen of a session is its last activity and only the head of the list is needed. A session is returned only when nothing newer can still grow. Never add an exact session total or a window function over all matching alerts; both read the complete result set again after every data publication. Page windows grow by a factor of five from 200 sessions, and decision totals are loaded only for the requested page. Expanding a session reads its alerts through the paginated alert endpoint on demand. A refresh re-reads an expanded session only when its row changed, one session at a time, so open sessions cost nothing while idle.
 - Dashboard row indexes carry a durable SQLite change epoch and revision. Normal refreshes patch cached Alert and Decision records from `dashboard_record_changes`; bulk rebuild epochs force one safe full rebuild. Keep update triggers limited to Dashboard-relevant columns, prune journal entries only through the oldest retained cache revision, and never discard the previous complete index during normal invalidation. Empty-cache and oversized-journal invalidations reset the epoch so installations that do not use Dashboard cannot accumulate an unbounded journal.
+- The unfiltered Dashboard loads only primary and expired decisions; the first filtered request adds the active duplicates to that table instead of reading every decision again. Once a table holds them (`completeDecisions`), both modes share it, so never keep a second copy per scope and never drop duplicates from a shared table.
+- Conditions on free text, `machine`, and `target` need the table row of every candidate. The planner has no statistics and would look each one up through an index, so searches over the whole cache read the table in order (`NOT INDEXED`), and decision searches with few active decisions seek them by expiration first. These hints must only change how rows are found, never which rows match.
 - Post-refresh Dashboard warming is background work. Full-build batches must yield while a foreground Alerts or Decisions list query is active so analytics cache preparation cannot multiply paging latency.
 
 When changing this flow, cover persistence/query synchronization in `client/src/lib/__tests__/quickFilters.test.ts`, page integration in the Alerts, Decisions, and Dashboard tests, structured-search semantics in `server/__tests__/search/search.test.ts`, duplicate-group planning in `server/__tests__/app/search-sql.test.ts`, bounded page-window reuse in `server/__tests__/app/api-responses.test.ts`, and Dashboard/API consistency in `server/__tests__/app/api-dashboard.test.ts`.
@@ -232,8 +235,14 @@ CrowdSec Web UI keeps normalized alert and decision history in SQLite.
 - SQLite reads and sync writes run in persistent subprocesses. Native SQLite statements cannot be interrupted reliably by terminating a JavaScript worker thread. On timeout, kill the owning subprocess and wait for its exit before admitting another writer; retiring read processes still count toward pool capacity until exit.
 - Keep transaction ownership and atomic publication intact. Never recover by clearing the refresh promise while its transaction is still running. Reconciliation metadata and data commit together, and failed refreshes retain their previous cursor.
 - Publication waits expire after the larger of `storage.queryTimeout` and `storage.analyticsQueryTimeout`, plus 30 seconds. Expired writers are removed from the lock queue before rollback, so they cannot later acquire and leak the publication lock.
-- GeoNames initialization and lookups fall back to coordinates after 30 seconds. A late successful initialization remains usable by future requests. MQTT delivery has a deadline covering connect, publish acknowledgement, and forced teardown.
+- GeoNames initialization and lookups fall back to coordinates after 30 seconds. A late successful initialization remains usable by future requests. Connecting to the MQTT broker, each publish acknowledgement, and closing the connection have their own deadlines.
 - Recovery tests must interrupt executing SQL as well as drop acknowledgements. Cover subsequent successful refreshes, queued writes, stale callbacks, startup/shutdown, and reader/writer ordering. Do not replace these checks with tests that only assert a timeout error.
+
+### Memory
+
+- Idle helper processes exit after a minute. The sync worker reports its size with every response and exits after 3 seconds without work once it is larger than 160 MB, because the C library does not return the memory of a large batch and the regular refresh interval is shorter than the idle limit. It must stay while a transaction or a deferred-index window is open.
+- V8 keeps the emptied pages of a grown heap. `server/heap-trimmer.ts` runs a full collection when the event loop is quiet and enough memory has built up since the last one. It belongs to the process entry points, not to `createApp`.
+- IP geolocation databases are read through a 4 MiB block cache (`server/mmdb-file-reader.ts`) and must not be loaded into memory. Await `prepare()` before a batch of lookups, so that they find the file in the operating system's cache.
 
 ### Write and deletion safety
 

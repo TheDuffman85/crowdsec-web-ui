@@ -7,9 +7,12 @@ import type {
 } from '../../shared/contracts';
 import { sendSmtpMail } from '../smtp';
 import type { SmtpTlsMode } from '../smtp';
-import { publishMqttNotification, type MqttPublishConfig } from './mqtt-client';
+import { checkMqttTopic } from '../../shared/mqtt';
+import type { MqttMessage } from '../mqtt/client';
 import { renderTemplate, validateTemplate } from './webhook-template';
 import type { OutboundLookup } from './outbound-guard';
+import { TELEGRAM_CHAT_ID_PATTERN } from '../../shared/telegram';
+import type { TelegramNotification } from '../telegram/notification';
 
 export const STORED_SECRET_SENTINEL = '(stored)';
 
@@ -30,9 +33,15 @@ export interface NotificationProviderPayload {
   app_name: string;
 }
 
+/** Such a destination must not send to the common broker, which can be another one. */
+export const UNMIGRATED_MQTT_DESTINATION = 'This destination still has its own MQTT broker. Save the broker under Settings → Integrations first.';
+
 export interface NotificationProviderContext {
   fetchImpl: FetchLike;
-  mqttPublishImpl?: (config: MqttPublishConfig, payload: string) => Promise<void>;
+  /** Publishes on the installation's MQTT broker, whose login never reaches a destination. */
+  publishMqtt?: (message: MqttMessage) => Promise<void>;
+  /** Sends through the installation's Telegram bot, whose token never reaches a destination. */
+  sendTelegram?: (notification: TelegramNotification) => Promise<void>;
   assertHostAllowed: (host: string, label: string) => Promise<void>;
   assertUrlAllowed: (value: string, label: string) => Promise<void>;
   // Validating DNS lookup that sockets must connect through, so the checked address is the one used.
@@ -168,14 +177,6 @@ function validateHttpUrl(value: string, label: string): string | null {
   } catch {
     return `${label} must be a valid URL`;
   }
-}
-
-function validateMqttTopic(topic: string, label: string): string | null {
-  if (!topic.trim()) return `${label} is required`;
-  if (topic.includes('#') || topic.includes('+')) return `${label} must not contain MQTT wildcards`;
-  if (topic.startsWith('/') || topic.endsWith('/')) return `${label} must not start or end with a slash`;
-  if (topic.includes('//')) return `${label} must not contain empty topic levels`;
-  return null;
 }
 
 function severityToImportance(severity: NotificationSeverity): 'normal' | 'important' {
@@ -906,82 +907,37 @@ const providers: Record<NotificationChannelType, NotificationProvider> = {
   },
   mqtt: {
     type: 'mqtt',
-    secretFields: ['password'],
+    // The broker belongs to the installation, so a destination holds only the topic.
+    secretFields: [],
     getDefaultConfig() {
-      return {
-        brokerUrl: '',
-        username: '',
-        password: '',
-        clientId: '',
-        keepaliveSeconds: 60,
-        connectTimeoutMs: 10000,
-        qos: 1,
-        topic: '',
-        retainEvents: false,
-      };
+      return { topic: '', retainEvents: false };
     },
     normalizeConfig(config, existingConfig) {
       const raw = asRecord(config);
       const existing = existingConfig ? this.normalizeConfig(existingConfig) : this.getDefaultConfig();
-      const incomingPassword = rawStringValue(raw.password);
       return {
-        brokerUrl: stringValue(raw.brokerUrl, stringValue(existing.brokerUrl)),
-        username: rawStringValue(raw.username, rawStringValue(existing.username)),
-        password: isStoredSecret(incomingPassword)
-          ? rawStringValue(existing.password)
-          : incomingPassword,
-        clientId: rawStringValue(raw.clientId, rawStringValue(existing.clientId)),
-        keepaliveSeconds: numberValue(raw.keepaliveSeconds, numberValue(existing.keepaliveSeconds, 60), 1, 3600),
-        connectTimeoutMs: numberValue(raw.connectTimeoutMs, numberValue(existing.connectTimeoutMs, 10000), 1000, 120000),
-        qos: numberValue(raw.qos, numberValue(existing.qos, 1), 0, 1) === 0 ? 0 : 1,
         topic: stringValue(raw.topic, stringValue(existing.topic)),
         retainEvents: booleanValue(raw.retainEvents, booleanValue(existing.retainEvents)),
+        // From before there was one broker for all, and only there if moving it to the settings failed.
+        ...(raw.brokerUrl ? { brokerUrl: stringValue(raw.brokerUrl) } : {}),
       };
     },
-    maskConfig(config) {
-      return {
-        ...config,
-        password: maskSecret(rawStringValue(config.password)),
-      };
+    maskConfig({ brokerUrl: _brokerUrl, ...config }) {
+      return config;
     },
     validateConfig(config) {
-      const normalized = this.normalizeConfig(config);
-      const brokerUrl = stringValue(normalized.brokerUrl);
-      if (!brokerUrl) return 'MQTT broker URL is required';
-      try {
-        const parsed = new URL(brokerUrl);
-        if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(parsed.protocol)) {
-          return 'MQTT broker URL must use mqtt://, mqtts://, ws://, or wss://';
-        }
-        if (!parsed.hostname) {
-          return 'MQTT broker URL must include a hostname';
-        }
-      } catch {
-        return 'Invalid MQTT broker URL';
-      }
-      const topicError = validateMqttTopic(stringValue(normalized.topic), 'MQTT topic');
-      if (topicError) return topicError;
-      return null;
+      return checkMqttTopic(stringValue(this.normalizeConfig(config).topic), 'MQTT topic');
     },
     async send(channel, payload, context) {
+      if (!context.publishMqtt) throw createNotificationSendError('MQTT is not available');
       const config = this.normalizeConfig(channel.config);
-      await context.assertUrlAllowed(stringValue(config.brokerUrl), 'MQTT broker URL');
-      const publisher = context.mqttPublishImpl || publishMqttNotification;
-      await publisher({
-        brokerUrl: stringValue(config.brokerUrl),
-        username: rawStringValue(config.username) || undefined,
-        password: rawStringValue(config.password) || undefined,
-        clientId: rawStringValue(config.clientId) || undefined,
-        keepaliveSeconds: numberValue(config.keepaliveSeconds, 60),
-        connectTimeoutMs: numberValue(config.connectTimeoutMs, 10000),
-        qos: numberValue(config.qos, 1) === 0 ? 0 : 1,
-        topic: stringValue(config.topic),
-        retainEvents: booleanValue(config.retainEvents),
-        lookup: context.lookup,
-      }, JSON.stringify(payload));
+      if (config.brokerUrl) throw createNotificationSendError(UNMIGRATED_MQTT_DESTINATION);
+      await context.publishMqtt({
+        topic: stringValue(config.topic), payload: JSON.stringify(payload), retain: booleanValue(config.retainEvents),
+      });
     },
-    getConfiguredSecrets(config) {
-      return rawStringValue(config.password) ? ['password'] : [];
+    getConfiguredSecrets() {
+      return [];
     },
   },
   ntfy: {
@@ -1074,6 +1030,52 @@ const providers: Record<NotificationChannelType, NotificationProvider> = {
       if (rawStringValue(config.ntfyToken)) secrets.push('ntfyToken');
       if (rawStringValue(config.ntfyPassword)) secrets.push('ntfyPassword');
       return secrets;
+    },
+  },
+  telegram: {
+    type: 'telegram',
+    // The bot token belongs to the installation, so a destination holds only the chat.
+    secretFields: [],
+    getDefaultConfig() {
+      return { telegramChatId: '', telegramTopicId: '', telegramSilent: false };
+    },
+    normalizeConfig(config, existingConfig) {
+      const raw = asRecord(config);
+      const existing = existingConfig ? this.normalizeConfig(existingConfig) : this.getDefaultConfig();
+      const id = (value: unknown, fallback: AlertMetaValue) => (typeof value === 'number' ? String(value) : stringValue(value, String(fallback ?? '')));
+      const silent = raw.telegramSilent ?? existing.telegramSilent;
+      return {
+        telegramChatId: id(raw.telegramChatId, existing.telegramChatId),
+        telegramTopicId: id(raw.telegramTopicId, existing.telegramTopicId),
+        telegramSilent: silent === true || silent === 'true',
+      };
+    },
+    maskConfig(config) {
+      return { ...config };
+    },
+    validateConfig(config) {
+      const normalized = this.normalizeConfig(config);
+      const chatId = stringValue(normalized.telegramChatId);
+      if (!chatId) return 'Telegram chat ID is required';
+      if (!TELEGRAM_CHAT_ID_PATTERN.test(chatId)) return 'Telegram chat ID must be a number, such as -1001234567890, or a public name, such as @mychannel';
+      const topicId = stringValue(normalized.telegramTopicId);
+      if (topicId && !/^[1-9]\d{0,9}$/.test(topicId)) return 'Telegram topic ID must be a positive number';
+      return null;
+    },
+    async send(channel, payload, context) {
+      if (!context.sendTelegram) throw createNotificationSendError('Telegram is not available');
+      const config = this.normalizeConfig(channel.config);
+      await context.sendTelegram({
+        chatId: stringValue(config.telegramChatId),
+        topicId: stringValue(config.telegramTopicId),
+        silent: config.telegramSilent === true,
+        title: payload.title,
+        message: payload.message,
+        test: payload.metadata.kind === 'test',
+      });
+    },
+    getConfiguredSecrets() {
+      return [];
     },
   },
   webhook: {

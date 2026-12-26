@@ -605,4 +605,52 @@ instances:
     expect(existsSync(generatedConfigFile)).toBe(false);
   });
 
+  test('reads Telegram settings from YAML and environment overrides, and sets nothing by default', () => {
+    const token = '123456789:AAabcdefghijklmnopqrstuvwxyz0123456';
+    const configFile = createMissingConfigPath();
+    const defaults = createRuntimeConfigImpl({}, { defaultConfigFile: configFile });
+    expect(defaults.telegram).toEqual({ serverUrl: 'https://api.telegram.org', actions: {} });
+    const base = readFileSync(configFile, 'utf8');
+    // The generated file shows every setting without turning anything on.
+    expect(base).toMatch(/# telegram:/);
+    expect(parseYaml(base).telegram).toBeUndefined();
+
+    writeFileSync(configFile, `${base}
+telegram:
+  botToken: { file: ${createTempSecret(`${token}\n`)} }
+  serverUrl: http://telegram.internal:8081/
+  webUiUrl: https://crowdsec.example.com/ui/
+  actions: { view: true, deleteDecisions: false }
+  linkExpiry: { localDays: never, ssoDays: 30 }
+`);
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile }).telegram).toEqual({
+      botToken: token, serverUrl: 'http://telegram.internal:8081', webUiUrl: 'https://crowdsec.example.com/ui',
+      actions: { view: true, deleteDecisions: false }, localExpiryDays: null, ssoExpiryDays: 30,
+    });
+    const overridden = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_TELEGRAM_ACTIONS_VIEW: 'false', CONFIG_TELEGRAM_LINK_EXPIRY_LOCAL_DAYS: '14' });
+    expect(overridden.telegram).toMatchObject({ actions: { view: false }, localExpiryDays: 14 });
+    expect(overridden.configEnvironmentOverrides).toContainEqual({ name: 'CONFIG_TELEGRAM_ACTIONS_VIEW', path: ['telegram', 'actions', 'view'] });
+  });
+
+  test.each([
+    [{ CONFIG_TELEGRAM_BOT_TOKEN: 'not-a-token' }, 'telegram.botToken is not a valid bot token'],
+    [{ CONFIG_TELEGRAM_SERVER_URL: 'ftp://example.com' }, 'telegram.serverUrl must be an http or https URL'],
+    [{ CONFIG_TELEGRAM_WEB_UI_URL: 'https://user:pass@example.com' }, 'telegram.webUiUrl must be an http or https URL'],
+    [{ CONFIG_TELEGRAM_ACTIONS_VIEW: 'maybe' }, 'telegram.actions.view must be a boolean'],
+    [{ CONFIG_TELEGRAM_LINK_EXPIRY_LOCAL_DAYS: '0' }, 'telegram.linkExpiry.localDays'],
+    [{ CONFIG_TELEGRAM_LINK_EXPIRY_SSO_DAYS: '366' }, 'telegram.linkExpiry.ssoDays must be at most 365'],
+    [{ CONFIG_TELEGRAM_LINK_EXPIRY_SSO_DAYS: 'never' }, 'telegram.linkExpiry.ssoDays'],
+  ])('rejects invalid Telegram settings %o', (env, message) => {
+    const configFile = createMissingConfigPath();
+    createRuntimeConfigImpl({}, { defaultConfigFile: configFile });
+    let failure: Error | null = null;
+    try {
+      createRuntimeConfigImpl({ CONFIG_FILE: configFile, ...env });
+    } catch (error) {
+      failure = error as Error;
+    }
+    expect(failure?.message).toContain(message);
+    expect(failure?.message).not.toContain('not-a-token');
+  });
+
 });
