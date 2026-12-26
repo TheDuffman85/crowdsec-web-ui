@@ -94,6 +94,10 @@
 #   allowPrivateAddresses: true
 #   debugPayloads: false
 
+# discord:
+#   botToken:
+#     file: /run/secrets/discord_bot_token
+
 # telegram:
 #   Set these here only to lock them in Settings; everything except serverUrl
 #   can also be set under Settings > Integrations.

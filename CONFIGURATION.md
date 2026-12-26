@@ -111,6 +111,12 @@ Date patterns require one day, month, and year token in any order: `d`/`dd` (day
 | `notifications.allowPrivateAddresses` | `true` | Allows private, loopback, and link-local notification destinations. | `CONFIG_NOTIFICATIONS_ALLOW_PRIVATE_ADDRESSES` |
 | `notifications.debugPayloads` | `false` | Logs truncated rendered payloads after failed notification delivery. | `CONFIG_NOTIFICATIONS_DEBUG_PAYLOADS` |
 
+### Discord settings
+
+| YAML field | Default | Purpose | Environment override |
+| --- | --- | --- | --- |
+| `discord.botToken` | Unset | Credential for the [Discord bot](#discord-bot). Leave unset to manage it in **Settings → Integrations**. | `CONFIG_DISCORD_BOT_TOKEN` or `CONFIG_DISCORD_BOT_TOKEN_FILE` |
+
 ### Telegram settings
 
 All of these except `telegram.serverUrl` can also be set under **Settings → Integrations**. See [Telegram bot](#telegram-bot).
@@ -129,7 +135,7 @@ All of these except `telegram.serverUrl` can also be set under **Settings → In
 
 ### Audit log
 
-User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to the Telegram bot (`telegram.settings-update`) and MQTT settings (`mqtt.settings-update`), without the token or password, are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
+User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to Discord (`discord.settings-update`), Telegram (`telegram.settings-update`) and MQTT settings (`mqtt.settings-update`), without the token or password, are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
 
 ```
 [audit] {"time":"2026-08-17T01:30:00.000Z","user":"tommy","role":"admin","action":"decision.add","ip":"192.0.2.10","type":"ban","scenario":"manual/web-ui","duration":"4h","reason":"manual","instances":["CrowdSec"],"outcome":"success"}
@@ -774,6 +780,7 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 | Destination | Settings |
 | --- | --- |
 | Apprise | Apprise API URL, then either a configuration key with optional tags (`POST /notify/{key}`, URLs stay on the Apprise server) or notification URLs sent with each request (`POST /notify`, stored encrypted). Optional basic auth for a reverse proxy, title prefix, and notification type (`auto`, `info`, `success`, `warning`, `failure`). Auto type maps `info` to `info`, `warning` to `warning`, and `critical` to `failure`. Use it to reach any [Apprise-supported service](https://github.com/caronc/apprise/wiki) such as Matrix, Discord, Slack, or Pushover. |
+| Discord | Channel ID, optional embed fields, dashboard link and mentions by severity. All destinations share the [Discord bot](#discord-bot) configured under **Settings → Integrations**. |
 | Email | SMTP host/port/security (`Plain SMTP`, `STARTTLS`, `SMTPS / Implicit TLS`), optional user/password, from address, comma-separated recipients, importance (`auto`, `normal`, `important`), and optional insecure TLS for trusted self-signed SMTP endpoints. Auto importance maps `info` to `normal` and `warning`/`critical` to `important`. The `EHLO` name comes from [`server.hostname`](#server-storage-ui-and-updates). |
 | Gotify | Gotify URL, app token, and priority (`auto` or explicit integer). Auto priority maps `info` to `5`, `warning` to `7`, and `critical` to `10`. |
 | ntfy | Server URL, topic, optional access token, and priority (`auto`, `min`, `low`, `default`, `high`, `urgent`). Auto priority maps `info` to `default`, `warning` to `high`, and `critical` to `urgent`. |
@@ -793,13 +800,26 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 
 ### Turning an integration off
 
-[MQTT](#mqtt-and-home-assistant) and [Telegram](#telegram-bot) each have a switch under **Settings → Integrations** that turns everything about them off and on again. Everything stays set up in the meantime:
+[Discord](#discord-bot), [MQTT](#mqtt-and-home-assistant) and [Telegram](#telegram-bot) each have a switch under **Settings → Integrations** that turns everything about them off and on again. Everything stays set up in the meantime:
 
 - Their notifications are not sent, as if the destinations were disabled, and are not sent later either. The notifications still appear in the web UI.
 - The Telegram bot answers nobody. Connected users stay connected, and commands sent during that time are not run later. If Telegram answers slowly or cannot be reached right after the bot is turned on again, commands from the first few seconds and buttons pressed until then can be ignored too, because they cannot be told apart from older ones. Send them again.
 - The published dashboard data is removed from the MQTT broker, and Home Assistant removes its sensors. They come back with the same topics and entities.
 
-The switch also works when `config.yaml` sets the Telegram bot.
+The switches also work when `config.yaml` sets the Discord or Telegram bot token.
+
+## Discord bot
+
+One bot sends notifications to the Discord channels you choose. It only needs outbound HTTPS access to `discord.com`. It does not listen for commands or read channel messages.
+
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications). Install it on your server and grant **View Channel**, **Send Messages** and **Embed Links** in the destination channel.
+2. Under **Settings → Integrations → Discord**, paste the bot token and save. The web UI checks the bot identity with Discord before replacing the saved token. The token is stored encrypted in `state.db`. You can also supply it through [configuration](#discord-settings).
+3. In Discord, turn on **Developer Mode**, right-click the channel and choose **Copy Channel ID**.
+4. Under **Notifications → Add Destination**, choose **Discord**, paste the ID and give the destination a name. Preview the embed, save it and send a test. Assign the destination to a rule to receive alerts.
+
+Use **Appearance and visible fields** to choose which details appear in the embed. An individual IP can include links to CrowdSec Intelligence, AbuseIPDB and VirusTotal. Hiding that address also hides its links. Choose a channel whose members may see the alert data.
+
+Mentions are off by default. For each severity, you can enter `@here`, `@everyone`, `<@userID>` or `<@&roleID>`, subject to Discord permissions. Destination and rule tests never mention anyone. If Discord asks the bot to wait up to 60 seconds, delivery retries at most twice. Tests report the rate limit immediately.
 
 ## MQTT and Home Assistant
 

@@ -21,6 +21,7 @@ export type AuditAction =
   | 'user.telegram-update'
   | 'user.telegram-unlink'
   | 'user.delete'
+  | 'discord.settings-update'
   | 'telegram.settings-update'
   | 'mqtt.settings-update';
 export type AuditOutcome = 'success' | 'partial' | 'failure' | 'queued';

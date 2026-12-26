@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidDateFormat, type DateFormat } from '../shared/date-format';
 import { parseDurationMs } from '../shared/duration';
+import { DISCORD_TOKEN_PATTERN } from '../shared/discord';
 import { TELEGRAM_BOT_TOKEN_PATTERN, TELEGRAM_DEFAULT_SERVER_URL, type TelegramConfig } from '../shared/telegram';
 import type { ManagedSettingSource } from '../shared/contracts';
 export type { DateFormat } from '../shared/date-format';
@@ -179,6 +180,7 @@ export interface RuntimeConfig {
   notificationSecretKey?: string;
   notificationAllowPrivateAddresses: boolean;
   notificationDebugPayloads: boolean;
+  discordBotToken?: string;
   telegram: TelegramConfig;
   timeZone: string | null;
   timeFormat: TimeFormat;
@@ -630,6 +632,11 @@ function createRuntimeConfigFromParsedConfig(parsed: ParsedConfigFile): RuntimeC
   runtimeConfig.sqliteJournalSizeLimitBytes = parsed.sqliteJournalSizeLimitBytes;
   runtimeConfig.manualDecisionScenarios = parsed.manualDecisionScenarios;
   runtimeConfig.manualDecisionDefaultDuration = parsed.manualDecisionDefaultDuration;
+  const discordBotToken = resolveSecretEnv('DISCORD_BOT_TOKEN', parsed.environment)?.trim();
+  if (discordBotToken && !DISCORD_TOKEN_PATTERN.test(discordBotToken)) {
+    throw new Error('Configuration error: discord.botToken is not a valid Discord bot token.');
+  }
+  runtimeConfig.discordBotToken = discordBotToken || undefined;
   const telegramBotToken = resolveSecretEnv('TELEGRAM_BOT_TOKEN', parsed.environment)?.trim();
   if (telegramBotToken && !TELEGRAM_BOT_TOKEN_PATTERN.test(telegramBotToken)) {
     throw new Error('Configuration error: telegram.botToken is not a valid bot token. Copy it from @BotFather; it looks like 123456789:ABC...');

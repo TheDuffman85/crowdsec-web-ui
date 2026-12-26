@@ -82,6 +82,8 @@ import { registerSavedFilterRoutes } from './app/saved-filters';
 import { registerDismissedFindingRoutes } from './app/dismissed-findings';
 import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
+import { createDiscordService } from './discord/service';
+import { registerDiscordRoutes } from './discord/routes';
 import { createTelegramService } from './telegram/service';
 import { registerTelegramRoutes } from './telegram/routes';
 import type { MqttOpen } from './mqtt/client';
@@ -549,10 +551,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     locationResolver: attackLocationResolver,
   });
   const notificationService = createNotificationService({
+    sendDiscord: (destination, payload) => discordService.sendNotification(destination, payload),
     sendTelegram: (notification) => telegramService.sendNotification(notification),
     publishMqtt: (message) => mqttService.publish(message),
     checkMqttTopic: (topic) => mqttService.checkNotificationTopic(topic),
     describeTurnedOff: (type) => {
+      if (type === 'discord') return discordService.describeTurnedOff();
       if (type === 'telegram') return telegramService.describeTurnedOff();
       return type === 'mqtt' ? mqttService.describeTurnedOff() : null;
     },
@@ -598,6 +602,13 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     enabled: config.auditEnabled,
     logFile: config.auditLogFile,
     getActor: (context) => dashboardAuth.getSession(context),
+  });
+  const discordService = createDiscordService({
+    config,
+    database,
+    secretStore: notificationSecretStore,
+    fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
+    writeDatabase: writeState,
   });
   const telegramService = createTelegramService({
     config,
@@ -1500,6 +1511,15 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     writeDatabase: writeState,
   });
 
+  registerDiscordRoutes({
+    app,
+    basePath: config.basePath,
+    service: discordService,
+    auth: dashboardAuth,
+    auditLog,
+    ensureCanManageSettings,
+  });
+
   registerTelegramRoutes({
     app,
     basePath: config.basePath,
@@ -2098,6 +2118,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       pendingAlertDeletionStopped = true;
       stopRefreshScheduler();
       stopHeartbeatScheduler();
+      discordService.stop();
       telegramService.stop();
       void mqttService.stop();
       clearPendingAlertDeletionTimeout();
