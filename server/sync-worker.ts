@@ -21,7 +21,7 @@ type WorkerRequest = {
   };
 };
 
-installTimestampedConsole();
+installTimestampedConsole(process.argv[3]);
 const workerOptions = workerData as {
   dbPath: string;
   walEnabled?: boolean;

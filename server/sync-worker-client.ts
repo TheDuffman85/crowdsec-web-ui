@@ -444,7 +444,7 @@ export class DatabaseSyncWorker {
     pending.phaseStartedAt = Date.now();
     const logStillRunning = (delayMs: number) => {
       pending.phaseLogTimer = setTimeout(() => {
-        console.log(
+        console.warn(
           `Database maintenance (${pending.type}): ${pending.phase} still running after ${formatSeconds(Date.now() - pending.phaseStartedAt)}`,
         );
         logStillRunning(SLOW_PHASE_REPEAT_LOG_MS);

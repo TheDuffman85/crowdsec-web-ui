@@ -19,6 +19,7 @@
 #   port: 3000
 #   basePath: ""
 #   hostname: crowdsec.example.com # Name announced to remote services, such as the SMTP EHLO name; defaults to localhost.
+#   logLevel: info # Lowest level written to the application log: info, warn, or error. Does not affect audit entries.
 
 # statistics:
 #   enabled: true # Durable historical attack and decision summaries; on for new installations, opt-in for existing ones.

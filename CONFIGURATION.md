@@ -57,6 +57,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `server.port` | `3000` | HTTP listen port. | `CONFIG_SERVER_PORT` |
 | `server.basePath` | `""` | Optional URL prefix such as `/crowdsec`; no trailing slash. | `CONFIG_SERVER_BASE_PATH` |
 | `server.hostname` | Unset (`localhost`) | Hostname or IP address this installation identifies itself with to remote services. Email destinations announce it in SMTP `EHLO`; set a FQDN for mail servers that reject `localhost`. It is not a listen address. | `CONFIG_SERVER_HOSTNAME` |
+| `server.logLevel` | `info` | Lowest level written to the application log: `info`, `warn`, or `error`. `warn` hides routine messages such as the background refresh, but also the startup summary and notices that a problem is resolved. The few lines about loading the configuration are always written. [Audit entries](#audit-log) are controlled by `audit.enabled` only. | `CONFIG_SERVER_LOG_LEVEL` |
 | `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, dismissed findings, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
 | `storage.cacheDir` | `storage.dataDir` | Location of `cache.db`, the alert and decision cache. It is rebuilt from LAPI when lost, so it can live on fast local storage. | `CONFIG_STORAGE_CACHE_DIR` |
 | `storage.geonamesDir` | `/app/geonames` in Docker; `./geonames` locally | Local GeoNames snapshot used for location labels. | `CONFIG_STORAGE_GEONAMES_DIR` |
@@ -146,7 +147,7 @@ Outcomes are `success`, `partial`, `failure`, or `queued`. Alert deletions handl
 
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
-| `audit.enabled` | `true` | Writes audit entries for user actions to the application log. | `CONFIG_AUDIT_ENABLED` |
+| `audit.enabled` | `true` | Writes audit entries for user actions to the application log, whatever `server.logLevel` is. | `CONFIG_AUDIT_ENABLED` |
 | `audit.logFile` | Unset | Also appends audit entries as JSON lines to this file. | `CONFIG_AUDIT_LOG_FILE` |
 
 ### Alert handling

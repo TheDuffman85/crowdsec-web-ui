@@ -1,5 +1,6 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { getLogLevel } from './logging';
 
 // SQLite is synchronous native code: terminating a JS worker thread cannot
 // interrupt a running statement. A persistent process gives timeouts an actual
@@ -16,7 +17,7 @@ export class DatabaseWorker extends EventEmitter {
 
   constructor(url: URL, options: { workerData: unknown; execArgv: string[] }) {
     super();
-    this.child = fork(url, [JSON.stringify(options.workerData)], {
+    this.child = fork(url, [JSON.stringify(options.workerData), getLogLevel()], {
       execArgv: options.execArgv,
       serialization: 'advanced',
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],

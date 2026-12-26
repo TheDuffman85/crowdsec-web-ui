@@ -26,7 +26,7 @@ type WorkerData = {
 };
 
 const { dbPath } = workerData as WorkerData;
-installTimestampedConsole();
+installTimestampedConsole(process.argv[3]);
 const database = new BetterSqlite3(dbPath, {
   fileMustExist: true,
   readonly: true,

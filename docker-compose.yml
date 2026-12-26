@@ -30,6 +30,7 @@ services:
       # Server, storage, UI, and updates
       # CONFIG_SERVER_PORT: "3000"
       # CONFIG_SERVER_BASE_PATH: ""
+      # CONFIG_SERVER_LOG_LEVEL: info
       # CONFIG_STORAGE_DATA_DIR: /app/data
       # CONFIG_STORAGE_GEONAMES_DIR: /app/geonames
       # CONFIG_STORAGE_IP_GEO_DIR: /app/ipgeo

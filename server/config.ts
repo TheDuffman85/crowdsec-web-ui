@@ -1,6 +1,5 @@
 import { DEFAULT_STATISTICS_SETTINGS, type StatisticsSettings } from '../shared/statistics';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { isValidDateFormat, type DateFormat } from '../shared/date-format';
 import { parseDurationMs } from '../shared/duration';
@@ -24,6 +23,7 @@ import {
 import { ConfigurationEnvironmentError, ConfigurationLoadError, isConfigurationError } from './config-error';
 import { resolveSecretEnv } from './env-secrets';
 import { hasLegacyConnectionEnvironment, loadInstancesConfig, type CrowdsecInstanceConfig } from './instances-config';
+import type { LogLevel } from './logging';
 
 export type AlertFilterMode = 'default' | 'new' | 'legacy';
 export type TimeFormat = 'browser' | '12h' | '24h';
@@ -102,6 +102,8 @@ export interface RuntimeConfig {
   port: number;
   basePath: string;
   hostname?: string;
+  /** Lowest level written to the application log; audit entries ignore it. */
+  logLevel: LogLevel;
   crowdsecUrl: string;
   crowdsecAuth: CrowdsecAuthConfig;
   crowdsecAuthMode: CrowdsecAuthConfig['mode'];
@@ -200,16 +202,6 @@ export function parseTimeZone(value: string | undefined): string | null {
   } catch {
     throw new Error(`Invalid TZ value "${timeZone}". Use an IANA time zone such as Europe/Berlin or UTC.`);
   }
-}
-
-const HOSTNAME_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-
-export function parseHostname(value: string | undefined): string | undefined {
-  const hostname = value?.trim();
-  if (!hostname) return undefined;
-  if (net.isIP(hostname)) return hostname;
-  if (hostname.length <= 253 && hostname.split('.').every((label) => HOSTNAME_LABEL_PATTERN.test(label))) return hostname;
-  throw new Error(`Invalid server.hostname value "${hostname}". Use a hostname such as crowdsec.example.com or an IP address.`);
 }
 
 export function parseTimeFormat(value: string | undefined): TimeFormat {
@@ -490,7 +482,7 @@ function createRuntimeConfigFromEnvironment(env: NodeJS.ProcessEnv): RuntimeConf
   const runtimeConfig: RuntimeConfig = {
     port: Number(env.PORT || 3000),
     basePath: (env.BASE_PATH || '').replace(/\/$/, ''),
-    hostname: parseHostname(env.SERVER_HOSTNAME),
+    logLevel: 'info',
     crowdsecUrl: env.CROWDSEC_URL || 'http://crowdsec:8080',
     crowdsecAuth,
     crowdsecAuthMode: crowdsecAuth.mode,
@@ -628,6 +620,8 @@ function warnDeprecatedEnvironment(
 
 function createRuntimeConfigFromParsedConfig(parsed: ParsedConfigFile): RuntimeConfig {
   const runtimeConfig = createRuntimeConfigFromEnvironment(parsed.environment);
+  runtimeConfig.hostname = parsed.hostname;
+  runtimeConfig.logLevel = parsed.logLevel;
   runtimeConfig.statistics = parsed.statistics;
   runtimeConfig.statisticsManaged = parsed.statisticsManaged;
   runtimeConfig.instances = parsed.instances;

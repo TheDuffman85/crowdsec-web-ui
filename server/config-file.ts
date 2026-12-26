@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { isMap, isSeq, parse as parseYaml, parseDocument as parseYamlDocument, stringify as stringifyYaml } from 'yaml';
 import type { RuntimeConfig } from './config';
@@ -11,11 +12,14 @@ import {
 } from '../shared/telegram';
 import { ConfigurationEnvironmentError } from './config-error';
 import { parseInstancesConfig, parseManualDecisionScenarios, type CrowdsecInstanceConfig } from './instances-config';
+import { isLogLevel, LOG_LEVELS, type LogLevel } from './logging';
 
 type UnknownRecord = Record<string, unknown>;
 type ConfigPath = readonly (string | number)[];
 
 export interface ParsedConfigFile {
+  hostname?: string;
+  logLevel: LogLevel;
   statistics: StatisticsSettings;
   statisticsManaged: Array<keyof StatisticsSettings>;
   environment: NodeJS.ProcessEnv;
@@ -210,6 +214,24 @@ function applySecretReference(
   env[`${targetName}_FILE`] = file;
 }
 
+const HOSTNAME_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+function parseHostname(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const hostname = string(value, 'server.hostname', true).trim();
+  if (!hostname) return undefined;
+  if (net.isIP(hostname)) return hostname;
+  if (hostname.length <= 253 && hostname.split('.').every((label) => HOSTNAME_LABEL_PATTERN.test(label))) return hostname;
+  throw new Error(`Configuration error: Invalid server.hostname value "${hostname}". Use a hostname such as crowdsec.example.com or an IP address.`);
+}
+
+function parseLogLevel(value: unknown): LogLevel {
+  if (value === undefined) return 'info';
+  const level = string(value, 'server.logLevel').trim().toLowerCase();
+  if (isLogLevel(level)) return level;
+  throw new Error(`Configuration error: server.logLevel must be one of: ${LOG_LEVELS.join(', ')}.`);
+}
+
 export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.ProcessEnv): ParsedConfigFile {
   const root = record(parsed, 'config');
   knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
@@ -220,10 +242,11 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   }
 
   const server = section(root, 'server');
-  knownKeys(server, ['port', 'basePath', 'hostname'], 'server');
+  knownKeys(server, ['port', 'basePath', 'hostname', 'logLevel'], 'server');
   setInteger(env, server, 'port', 'PORT', 'server');
   setString(env, server, 'basePath', 'BASE_PATH', 'server', true);
-  setString(env, server, 'hostname', 'SERVER_HOSTNAME', 'server', true);
+  const hostname = parseHostname(server.hostname);
+  const logLevel = parseLogLevel(server.logLevel);
 
   const storage = section(root, 'storage');
   knownKeys(storage, [
@@ -362,6 +385,8 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     statisticsManaged: Object.keys(section(root, 'statistics')) as Array<keyof StatisticsSettings>,
     environment: env,
     instances: parseInstancesConfig({ instances: root.instances }, sourceEnv),
+    ...(hostname ? { hostname } : {}),
+    logLevel,
     sqliteWalEnabled,
     sqliteIncrementalVacuumEnabled,
     sqliteJournalSizeLimitBytes,
@@ -467,7 +492,7 @@ const INITIAL_CONFIG_HEADER = [
 export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
   ['statistics', ['enabled', 'retentionDays', 'jobInterval', 'jobTimeBudget']],
-  ['server', ['port', 'basePath', 'hostname']],
+  ['server', ['port', 'basePath', 'hostname', 'logLevel']],
   ['storage', [
     'dataDir', 'cacheDir', 'geonamesDir', 'ipGeoDir', 'walEnabled', 'incrementalVacuumEnabled', 'journalSizeLimit',
     'queryTimeout', 'analyticsQueryTimeout', 'maintenanceTimeout',
@@ -670,7 +695,7 @@ function generatedInstances(env: NodeJS.ProcessEnv, config: RuntimeConfig): unkn
 export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: RuntimeConfig): UnknownRecord {
   const document: UnknownRecord = {
     statistics: { ...config.statistics },
-    server: { port: config.port, basePath: config.basePath, ...(config.hostname ? { hostname: config.hostname } : {}) },
+    server: { port: config.port, basePath: config.basePath, logLevel: config.logLevel },
     storage: {
       dataDir: config.dbDir,
       cacheDir: config.dbCacheDir ?? config.dbDir,
@@ -792,6 +817,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_SERVER_PORT', ['server', 'port']],
   ['CONFIG_SERVER_BASE_PATH', ['server', 'basePath']],
   ['CONFIG_SERVER_HOSTNAME', ['server', 'hostname']],
+  ['CONFIG_SERVER_LOG_LEVEL', ['server', 'logLevel']],
   ['CONFIG_STORAGE_DATA_DIR', ['storage', 'dataDir']],
   ['CONFIG_STORAGE_CACHE_DIR', ['storage', 'cacheDir']],
   ['CONFIG_STORAGE_GEONAMES_DIR', ['storage', 'geonamesDir']],

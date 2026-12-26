@@ -5,7 +5,7 @@ import type { StatisticsDetailRequest, StatisticsFilters } from '../shared/stati
 import { installTimestampedConsole } from './logging';
 
 const options = JSON.parse(process.argv[2]);
-installTimestampedConsole();
+installTimestampedConsole(process.argv[3]);
 process.once('disconnect', () => process.exit(0));
 try { setPriority(0, 10); } catch { /* Scheduling priority is best effort across platforms. */ }
 const store = new StatisticsStore(options.dbPath, options);

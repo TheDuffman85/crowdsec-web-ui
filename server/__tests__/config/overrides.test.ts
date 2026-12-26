@@ -193,6 +193,68 @@ describe('configuration overrides', () => {
     }
   });
 
+  test('applies and validates CONFIG_SERVER_LOG_LEVEL', () => {
+    const generatedConfigFile = createMissingConfigPath();
+    createRuntimeConfigImpl({}, { defaultConfigFile: generatedConfigFile });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(createRuntimeConfigImpl({}, { defaultConfigFile: generatedConfigFile }).logLevel).toBe('info');
+      for (const [value, expected] of [['info', 'info'], ['warn', 'warn'], [' ERROR ', 'error']]) {
+        expect(createRuntimeConfigImpl({ CONFIG_SERVER_LOG_LEVEL: value }, { defaultConfigFile: generatedConfigFile }).logLevel).toBe(expected);
+      }
+      expect(() => createRuntimeConfigImpl({ CONFIG_SERVER_LOG_LEVEL: 'verbose' }, { defaultConfigFile: generatedConfigFile }))
+        .toThrow(ConfigurationLoadError);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test.each([
+    ['logLevel', 'verbose', 'server.logLevel must be one of: info, warn, error.'],
+    ['hostname', 'bad host', 'Invalid server.hostname value "bad host".'],
+  ])('never writes an invalid server.%s to the config file', (key, value, message) => {
+    const name = key === 'logLevel' ? 'CONFIG_SERVER_LOG_LEVEL' : 'CONFIG_SERVER_HOSTNAME';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      for (const override of [{ [name]: value }, { CONFIG_SERVER: `{${key}: ${value}}` }]) {
+        const newFile = createMissingConfigPath();
+        expect(() => createRuntimeConfigImpl(override, { defaultConfigFile: newFile })).toThrow(message);
+        expect(existsSync(newFile)).toBe(false);
+
+        const existingFile = createMissingConfigPath();
+        createRuntimeConfigImpl({}, { defaultConfigFile: existingFile });
+        const saved = readFileSync(existingFile, 'utf8');
+        let error: unknown;
+        try {
+          createRuntimeConfigImpl({ ...override, CONFIG_PERSIST_OVERRIDES: 'true' }, { defaultConfigFile: existingFile });
+        } catch (caught) {
+          error = caught;
+        }
+        expect(error).toBeInstanceOf(ConfigurationLoadError);
+        expect((error as Error).message).toContain(message);
+        expect(readFileSync(existingFile, 'utf8')).toBe(saved);
+        expect(createRuntimeConfigImpl({}, { defaultConfigFile: existingFile })).toMatchObject({ logLevel: 'info', hostname: undefined });
+      }
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test('ignores server variables without the CONFIG_ prefix', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const undocumented = { SERVER_LOG_LEVEL: 'debug', SERVER_HOSTNAME: 'bad host' };
+    try {
+      expect(createRuntimeConfigImpl(undocumented, { defaultConfigFile: createMissingConfigPath() }))
+        .toMatchObject({ logLevel: 'info', hostname: undefined });
+      expect(createRuntimeConfigImpl(
+        { ...undocumented, CONFIG_SERVER_LOG_LEVEL: 'warn', CONFIG_SERVER_HOSTNAME: 'crowdsec.example.com' },
+        { defaultConfigFile: createMissingConfigPath() },
+      )).toMatchObject({ logLevel: 'warn', hostname: 'crowdsec.example.com' });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   test('applies CONFIG_AUDIT_ overrides', () => {
     const generatedConfigFile = createMissingConfigPath();
     createRuntimeConfigImpl({}, { defaultConfigFile: generatedConfigFile });
