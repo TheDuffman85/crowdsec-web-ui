@@ -606,7 +606,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
     auth: dashboardAuth,
     auditLog,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
     handleRequest: (request, env) => app.fetch(request, env),
     isValidIpOrRange: (value) => isValidIpOrRange(value),
   });
@@ -616,7 +616,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     secretStore: notificationSecretStore,
     outboundGuard: notificationOutboundGuard,
     queryWorker: analyticsQueryWorker,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
     isComplete: (instanceIds) => cache.isInitialized
       && instanceIds.every((id) => !historicalInstanceSyncPending.has(id) && syncService.isHistoryComplete(id)),
     acquireRead: () => acquirePublishedRevisionRead(),
@@ -1508,7 +1508,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     auth: dashboardAuth,
     auditLog,
     ensureCanManageSettings,
-    writeDatabase: (operation) => syncWorker.runExclusive(operation),
+    writeDatabase: writeState,
   });
 
   registerMqttRoutes({

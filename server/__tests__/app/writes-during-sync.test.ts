@@ -1,10 +1,13 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { createController, destroyTempDir, sampleAlert } from './harness';
 
 const API = 'http://localhost/crowdsec/api';
 
 test('users can sign in and save settings while a refresh waits for LAPI', async () => {
-  const alert = sampleAlert({ id: 700, uuid: 'alert-700' });
+  // The refresh only covers the current hour, so a fixed time keeps the alert out of the previous one.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-03-28T12:30:00.000Z'));
+  const alert = sampleAlert({ id: 700, uuid: 'alert-700', created_at: '2026-03-28T12:29:59.000Z' });
   let holdLapi = false;
   let releaseLapi!: () => void;
   const lapiReleased = new Promise<void>((resolve) => { releaseLapi = resolve; });
@@ -39,6 +42,8 @@ test('users can sign in and save settings while a refresh waits for LAPI', async
       ['PUT', '/config/theme', { theme: 'dark' }],
       ['POST', '/notification-channels', { name: 'ntfy', type: 'ntfy', enabled: true, config: { topic: 'test' } }],
       ['PUT', '/branding', { appName: 'My CrowdSec' }],
+      ['PUT', '/telegram/settings', { enabled: false }],
+      ['DELETE', '/mqtt/settings', undefined],
     ];
     const outcomes: string[] = [];
     for (const [method, path, body] of requests) {
@@ -55,6 +60,7 @@ test('users can sign in and save settings while a refresh waits for LAPI', async
     const alerts = await controller.fetch(new Request(`${API}/alerts?page=1`, { headers: { cookie } }));
     expect((await alerts.json() as { data: Array<{ id: number }> }).data.map((item) => item.id)).toEqual([700]);
   } finally {
+    vi.useRealTimers();
     releaseLapi();
     controller.stopBackgroundTasks();
     database.close();
