@@ -199,6 +199,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     syncStatus,
     syncInstanceDelta,
     syncWorker,
+    writeState,
     summarizeCrowdsecMetrics,
     toDecisionListItem,
     toFailure,
@@ -1033,9 +1034,9 @@ app.put(`${config.basePath}/api/config/allowlists-sidebar`, ensureAuth, async (c
     }
 
     if (userId) {
-      await syncWorker.runExclusive(() => database.setUserPreference(userId, 'allowlists_sidebar_visible', String(body.visible)));
+      await writeState(() => database.setUserPreference(userId, 'allowlists_sidebar_visible', String(body.visible)));
     } else {
-      await syncWorker.runExclusive(() => saveAllowlistsSidebarVisible(database, body.visible));
+      await writeState(() => saveAllowlistsSidebarVisible(database, body.visible));
       state.allowlistsSidebarVisible = body.visible;
     }
 
@@ -1058,9 +1059,9 @@ app.put(`${config.basePath}/api/config/statistics-sidebar`, ensureAuth, async (c
     }
 
     if (userId) {
-      await syncWorker.runExclusive(() => database.setUserPreference(userId, 'statistics_sidebar_visible', String(body.visible)));
+      await writeState(() => database.setUserPreference(userId, 'statistics_sidebar_visible', String(body.visible)));
     } else {
-      await syncWorker.runExclusive(() => saveStatisticsSidebarVisible(database, body.visible));
+      await writeState(() => saveStatisticsSidebarVisible(database, body.visible));
       state.statisticsSidebarVisible = body.visible;
     }
 
@@ -1082,9 +1083,9 @@ app.put(`${config.basePath}/api/config/metrics-sidebar`, ensureAuth, async (cont
 
     const userId = preferenceUserId(context);
     if (userId) {
-      await syncWorker.runExclusive(() => database.setUserPreference(userId, 'metrics_sidebar_visible', String(body.visible)));
+      await writeState(() => database.setUserPreference(userId, 'metrics_sidebar_visible', String(body.visible)));
     } else {
-      await syncWorker.runExclusive(() => saveMetricsSidebarVisible(database, body.visible));
+      await writeState(() => saveMetricsSidebarVisible(database, body.visible));
       state.metricsSidebarVisible = body.visible;
     }
 
@@ -1118,7 +1119,7 @@ app.put(`${config.basePath}/api/config/manual-decision-scenarios`, ensureAuth, a
       return context.json({ error: `At most ${MAX_CUSTOM_MANUAL_DECISION_SCENARIOS} scenarios can be added` }, 400);
     }
 
-    await syncWorker.runExclusive(() => saveManualDecisionScenarios(database, scenarios));
+    await writeState(() => saveManualDecisionScenarios(database, scenarios));
     state.manualDecisionScenarios = scenarios;
     console.log(`Manual decision scenarios updated: ${scenarios.join(', ') || '(none)'}`);
 
@@ -1147,7 +1148,7 @@ app.put(`${config.basePath}/api/config/manual-decision-default-duration`, ensure
       return context.json({ error: 'Invalid duration. Use a positive whole number followed by s, m, h or d, e.g. "4h", "30m", "7d"' }, 400);
     }
 
-    await syncWorker.runExclusive(() => saveManualDecisionDefaultDuration(database, duration));
+    await writeState(() => saveManualDecisionDefaultDuration(database, duration));
     state.manualDecisionDefaultDuration = duration;
     console.log(`Manual decision default duration updated: ${duration}`);
 
@@ -1179,7 +1180,7 @@ app.put(`${config.basePath}/api/config/refresh-interval`, ensureAuth, async (con
     const nextInterval = parseRefreshInterval(interval);
     const previous = getIntervalName(state.refreshIntervalMs);
     state.refreshIntervalMs = nextInterval;
-    await syncWorker.runExclusive(() => savePersistedConfig(database, { refresh_interval_ms: nextInterval }));
+    await writeState(() => savePersistedConfig(database, { refresh_interval_ms: nextInterval }));
     startRefreshScheduler();
     console.log(`Refresh interval changed: ${previous} -> ${interval} (${nextInterval}ms)`);
 
@@ -1209,7 +1210,7 @@ app.put(`${config.basePath}/api/config/manual-refresh`, ensureAuth, async (conte
     }
 
     state.manualRefreshEnabled = body.enabled;
-    await syncWorker.runExclusive(() => savePersistedConfig(database, {
+    await writeState(() => savePersistedConfig(database, {
       manual_refresh_enabled: state.manualRefreshEnabled,
     }));
     console.log(`Manual refresh ${state.manualRefreshEnabled ? 'enabled' : 'disabled'}`);
@@ -1320,7 +1321,7 @@ app.put(`${config.basePath}/api/config/language`, ensureAuth, async (context) =>
     }
 
     const userId = preferenceUserId(context);
-    await syncWorker.runExclusive(() => {
+    await writeState(() => {
       if (userId) database.setUserPreference(userId, 'language', normalizedLanguage);
       // The instance-wide language is used for notification texts, so only administrators change it.
       if (!userId || dashboardAuth.getPermissions(context).can_manage_settings) {
@@ -1344,7 +1345,7 @@ app.put(`${config.basePath}/api/config/theme`, ensureAuth, async (context) => {
     return context.json({ error: 'Invalid theme preference' }, 400);
   }
   const userId = preferenceUserId(context);
-  if (userId) await syncWorker.runExclusive(() => database.setUserPreference(userId, 'theme', theme));
+  if (userId) await writeState(() => database.setUserPreference(userId, 'theme', theme));
   return context.json({ success: true, theme });
 });
 
