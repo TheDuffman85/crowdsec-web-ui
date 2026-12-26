@@ -667,6 +667,21 @@ instances:
     expect(existsSync(generatedConfigFile)).toBe(false);
   });
 
+  test('keeps the Discord bot optional and supports managed tokens and secret files', () => {
+    const configFile = createMissingConfigPath();
+    const token = 'discord.fake_token.for-tests';
+    const defaults = createRuntimeConfigImpl({}, { defaultConfigFile: configFile });
+    expect(defaults.discordBotToken).toBeUndefined();
+    const base = readFileSync(configFile, 'utf8');
+    expect(parseYaml(base).discord).toBeUndefined();
+    writeFileSync(configFile, `${base}\ndiscord:\n  botToken: { env: MY_BOT }\n`);
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile, MY_BOT: token }).discordBotToken).toBe(token);
+    const override = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_DISCORD_BOT_TOKEN_FILE: createTempSecret(token) });
+    expect(override.discordBotToken).toBe(token);
+    expect(override.configEnvironmentOverrides).toContainEqual({ name: 'CONFIG_DISCORD_BOT_TOKEN_FILE', path: ['discord', 'botToken'] });
+    expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_DISCORD_BOT_TOKEN: 'invalid' })).toThrow('discord.botToken');
+  });
+
   test('reads Telegram settings from YAML and environment overrides, and sets nothing by default', () => {
     const token = '123456789:AAabcdefghijklmnopqrstuvwxyz0123456';
     const configFile = createMissingConfigPath();

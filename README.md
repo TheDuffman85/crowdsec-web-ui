@@ -22,7 +22,7 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
 - **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and CSV or JSON exports.
-- **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
+- **Monitoring** includes Prometheus metrics and notifications through Apprise, [Discord](CONFIGURATION.md#discord-bot), Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
 - **[MQTT and Home Assistant](CONFIGURATION.md#mqtt-and-home-assistant)** receive alert counts, active decisions, and top lists, with sensors that Home Assistant adds by itself.
 - **[Telegram bot](CONFIGURATION.md#telegram-bot)** lets users look up alerts and decisions and, if you turn it on, ban or unban IPs with the rights of their account.
 - **Access control** includes local accounts, TOTP, passkeys, OIDC, and per-user instance restrictions.

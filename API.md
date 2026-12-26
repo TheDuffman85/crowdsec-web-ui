@@ -497,9 +497,11 @@ Channel create/update body:
 }
 ```
 
-Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `webhook`.
+Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `discord`, `webhook`.
 
 An `mqtt` channel has the config `topic` and `retainEvents`. It uses the broker from `/api/mqtt/settings`; a `brokerUrl` is refused, and so is a topic of the published dashboard data.
+
+A `discord` channel requires `discordChannelId` as a decimal **string** to preserve the full ID. It uses the installation bot from [Discord settings](#discord). Optional fields are `author`, `footer`, `dashboardUrl` (HTTPS), `mentionsInfo`, `mentionsWarning`, `mentionsCritical` and `hiddenFields`. The latter accepts an array of keys from `source`, `scenario`, `machine`, `events_count`, `value`, `type`, `country` and `stop_at`. Each mentions field accepts a comma- or space-separated list of `@everyone`, `@here`, `<@userID>` and `<@&roleID>`. Tests suppress all mentions.
 
 A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 
@@ -517,13 +519,24 @@ Rule create/update body:
 }
 ```
 
-`GET /api/notifications/settings` also lists in `turned_off_types` the types (`mqtt`, `telegram`) whose integration is turned off. Their channels are treated like disabled ones, and tests report why nothing is sent.
+`GET /api/notifications/settings` also lists in `turned_off_types` the types (`mqtt`, `telegram`, `discord`) whose integration is turned off. Their channels are treated like disabled ones, and tests report why nothing is sent.
 
 `mark_read_on_delivery` is optional. When `true`, notifications are saved as read if every enabled destination accepted them; they stay unread when a delivery fails or no destination is enabled. If omitted, new rules use `false` and updates keep the saved value.
 
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 
 Supported severities: `info`, `warning`, `critical`.
+
+## Discord
+
+Both routes require permission to manage settings.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/discord/settings` | Return `settings.enabled`, `tokenConfigured`, `botUsername` (when verified in the UI) and `managed`. The token is never returned. |
+| PUT | `/api/discord/settings` | Update `enabled` and/or `botToken` and return the same response as GET. Omit the token to keep it or send an empty string to remove it. |
+
+The server checks a replacement token with Discord before saving it. A token supplied by configuration is locked (`409` on replacement or removal). The switch still works. Changes are audited as `discord.settings-update` without credentials.
 
 ## MQTT
 

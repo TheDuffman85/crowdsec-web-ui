@@ -11,6 +11,7 @@ import { checkMqttTopic } from '../../shared/mqtt';
 import type { MqttMessage } from '../mqtt/client';
 import { renderTemplate, validateTemplate } from './webhook-template';
 import type { OutboundLookup } from './outbound-guard';
+import { discordConfig, validateDiscordConfig, type DiscordConfig } from '../../shared/discord';
 import { TELEGRAM_CHAT_ID_PATTERN } from '../../shared/telegram';
 import type { TelegramNotification } from '../telegram/notification';
 
@@ -40,6 +41,7 @@ export interface NotificationProviderContext {
   fetchImpl: FetchLike;
   /** Publishes on the installation's MQTT broker, whose login never reaches a destination. */
   publishMqtt?: (message: MqttMessage) => Promise<void>;
+  sendDiscord?: (config: DiscordConfig, payload: NotificationProviderPayload) => Promise<void>;
   /** Sends through the installation's Telegram bot, whose token never reaches a destination. */
   sendTelegram?: (notification: TelegramNotification) => Promise<void>;
   assertHostAllowed: (host: string, label: string) => Promise<void>;
@@ -1030,6 +1032,22 @@ const providers: Record<NotificationChannelType, NotificationProvider> = {
       if (rawStringValue(config.ntfyToken)) secrets.push('ntfyToken');
       if (rawStringValue(config.ntfyPassword)) secrets.push('ntfyPassword');
       return secrets;
+    },
+  },
+  discord: {
+    type: 'discord',
+    secretFields: [],
+    getDefaultConfig: () => discordConfig(),
+    normalizeConfig: (config, existing) => discordConfig({ ...existing, ...config }),
+    maskConfig: (config) => discordConfig(config),
+    validateConfig: validateDiscordConfig,
+    getConfiguredSecrets: () => [],
+    async send(channel, payload, context) {
+      if (!context.sendDiscord) throw createNotificationSendError('Discord is not available');
+      const config = discordConfig(channel.config);
+      const error = validateDiscordConfig(config);
+      if (error) throw createNotificationSendError(error);
+      await context.sendDiscord(config, payload);
     },
   },
   telegram: {

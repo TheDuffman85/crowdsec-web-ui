@@ -26,6 +26,7 @@ import { UsersSettings } from "../components/UsersSettings";
 import { ExternalLinksSettings } from "../components/ExternalLinksSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
 import { TelegramLinkSettings } from "../components/TelegramLinkSettings";
+import { DiscordSettings } from "../components/DiscordSettings";
 import { TelegramSettings } from "../components/TelegramSettings";
 import { MqttSettings } from "../components/MqttSettings";
 import { THEME_MODES, type BrandingTheme } from "../../../shared/branding-theme";
@@ -1712,6 +1713,12 @@ export function Settings() {
             {activeTab === 'integrations' && (
                 <TabPanel idPrefix="settings" id="integrations" className="space-y-6">
                     <TelegramSettings
+                        inputClass={inputClass}
+                        labelClass={labelClass}
+                        renderManagedLock={renderManagedLock}
+                        showToast={showToast}
+                    />
+                    <DiscordSettings
                         inputClass={inputClass}
                         labelClass={labelClass}
                         renderManagedLock={renderManagedLock}
