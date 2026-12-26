@@ -23,7 +23,7 @@ const UTF8_BOM = '\uFEFF';
 /** The list filters, as repeated in the JSON file and the audit entry. */
 const FILTER_PARAMETERS = [
   'instance', 'q', 'ip', 'country', 'scenario', 'as', 'target', 'date', 'dateStart', 'dateEnd',
-  'simulation', 'alert_id', 'include_expired', 'hide_duplicates',
+  'simulation', 'alert_id', 'include_expired', 'expires_within', 'hide_duplicates',
 ];
 const AUDIT_FILTER_MAX_LENGTH = 500;
 

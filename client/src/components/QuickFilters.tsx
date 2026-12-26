@@ -18,6 +18,7 @@ import {
 import { fetchFacet } from '../lib/api';
 import { getBrowserTimeZone, useDateTime } from '../lib/dateTime';
 import { useI18n } from '../lib/i18n';
+import { DECISION_EXPIRY_WINDOWS, type DecisionExpiryWindow } from '../../../shared/duration';
 import {
     compileAlertSearch,
     compileDecisionSearch,
@@ -53,7 +54,7 @@ interface QuickFiltersProps {
     unavailableSectionOrder?: QuickFilterSectionId[];
     filters: Record<string, string>;
     searchAst: SearchNode | null;
-    onSelectionChange: (field: FacetField, selection: SearchFacetSelection) => void;
+    onSelectionChange: (field: FacetField, selection: SearchFacetSelection, expiresWithin?: DecisionExpiryWindow) => void;
     dateRange: SearchDateRange;
     onDateRangeChange: (range: SearchDateRange) => void;
     onClearAll: () => void;
@@ -107,13 +108,14 @@ export function QuickFilters({
             definition.field,
             getSearchFacetSelection(searchAst, definition.field),
         ) ?? getSearchFacetSelection(searchAst, definition.field);
-        return count + getActiveSelectionCount(definition, selection);
+        return count + getActiveSelectionCount(definition, selection, filters.expires_within);
     }, Number(Boolean(dateRange.start))
         + Number(Boolean(dateRange.end))
         + getSimulationActiveCount(simulation?.value)), [
         dateRange.end,
         dateRange.start,
         fields,
+        filters.expires_within,
         getSelection,
         searchAst,
         simulation?.value,
@@ -849,7 +851,7 @@ interface FacetGroupProps {
     open: boolean;
     enabled: boolean;
     onToggle: () => void;
-    onSelectionChange: (field: FacetField, selection: SearchFacetSelection) => void;
+    onSelectionChange: QuickFiltersProps['onSelectionChange'];
     getSelection?: QuickFiltersProps['getSelection'];
     formatValue?: QuickFiltersProps['formatValue'];
     getSearchValues?: QuickFiltersProps['getSearchValues'];
@@ -944,7 +946,7 @@ function FacetGroup({
         definition.field,
         getSearchFacetSelection(searchAst, definition.field),
     ) ?? getSearchFacetSelection(searchAst, definition.field);
-    const activeCount = getActiveSelectionCount(definition, selection);
+    const activeCount = getActiveSelectionCount(definition, selection, filters.expires_within);
 
     useEffect(() => {
         const timeout = window.setTimeout(() => setDebouncedSearch(search.trim()), 300);
@@ -1168,6 +1170,29 @@ function FacetGroup({
             </div>
             {open && (
                 <div className="pb-2 pl-2">
+                    {page === 'decisions' && definition.field === 'status' && (
+                        <fieldset className="mb-2">
+                            <legend className="mb-2 text-xs font-medium text-gray-600 dark:text-gray-300">
+                                {t('pages.decisions.expiresWithin')}
+                            </legend>
+                            <div className="grid grid-cols-4 gap-2">
+                                {DECISION_EXPIRY_WINDOWS.map((duration) => {
+                                    const selected = filters.expires_within === duration;
+                                    return (
+                                        <button
+                                            key={duration}
+                                            type="button"
+                                            aria-pressed={selected}
+                                            onClick={() => onSelectionChange('status', { included: [], excluded: [] }, selected ? undefined : duration)}
+                                            className="min-h-11 rounded-md border border-gray-300 text-sm font-medium hover:border-primary-400 aria-pressed:border-primary-600 aria-pressed:bg-primary-50 aria-pressed:text-primary-700 dark:border-gray-600 dark:aria-pressed:border-primary-400 dark:aria-pressed:bg-primary-900 dark:aria-pressed:text-primary-100"
+                                        >
+                                            {duration}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </fieldset>
+                    )}
                     {searchOpen && (
                         <input
                             type="search"
@@ -1387,7 +1412,9 @@ function mergeFacetValues(current: FacetValue[], next: FacetValue[]): FacetValue
 function getActiveSelectionCount(
     definition: QuickFilterDefinition,
     selection: SearchFacetSelection,
+    expiresWithin?: string,
 ): number {
+    if (definition.field === 'status' && expiresWithin) return 1;
     const selectionCount = selection.included.length + selection.excluded.length;
     if (!definition.defaultSelection) return selectionCount;
     if (facetSelectionsEqual(selection, definition.defaultSelection)) return 0;

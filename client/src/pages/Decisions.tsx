@@ -30,6 +30,7 @@ import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/Resiza
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import { getDecisionExpirationState } from "../lib/decisionExpiration";
+import { getDecisionExpiryWindow, type DecisionExpiryWindow } from "../../../shared/duration";
 import { DEFAULT_MANUAL_DECISION_DURATION, TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
 import {
     loadStoredTableColumnOrders,
@@ -242,7 +243,8 @@ export function Decisions() {
     useRecentFilter(queryParam ?? '', 'decisions', quickFiltersOpen);
     const dateStartParam = searchParams.get("dateStart") ?? "";
     const dateEndParam = searchParams.get("dateEnd") ?? "";
-    const includeExpiredParam = searchParams.get("include_expired") === "true";
+    const expiresWithin = getDecisionExpiryWindow(searchParams.get('expires_within'));
+    const includeExpiredParam = !expiresWithin && searchParams.get("include_expired") === "true";
     const simulationFilter = simulationsEnabled ? parseSimulationFilter(searchParams.get("simulation")) : 'all';
     // Default: hide duplicates unless explicitly set to false OR viewing a specific alert's decisions
     const showDuplicates = searchParams.get("hide_duplicates") === "false" || !!alertIdFilter;
@@ -514,10 +516,11 @@ export function Decisions() {
         if (dateEndParam) filters.dateEnd = dateEndParam;
         if (alertIdFilter) filters.alert_id = alertIdFilter;
         if (includeExpiredParam) filters.include_expired = 'true';
+        if (expiresWithin) filters.expires_within = expiresWithin;
         if (requestedSimulationFilter !== 'all') filters.simulation = requestedSimulationFilter;
         if (showDuplicates) filters.hide_duplicates = 'false';
         return filters;
-    }, [alertIdFilter, alertInstanceFilter, appliedQuery, dateEndParam, dateStartParam, includeExpiredParam, searchParams, showDuplicates, simulationFilter]);
+    }, [alertIdFilter, alertInstanceFilter, appliedQuery, dateEndParam, dateStartParam, expiresWithin, includeExpiredParam, searchParams, showDuplicates, simulationFilter]);
     const facetFilters = useMemo(
         () => buildServerFilters(simulationFilter),
         [buildServerFilters, simulationFilter],
@@ -651,7 +654,7 @@ export function Decisions() {
         compiledSearch.ok ? compiledSearch.ast : null,
         simulationFilter,
     );
-    const applyFacetSelection = useCallback((field: FacetField, requestedSelection: SearchFacetSelection) => {
+    const applyFacetSelection = useCallback((field: FacetField, requestedSelection: SearchFacetSelection, expiryWindow?: DecisionExpiryWindow) => {
         if (!applicableQuickFilterFields.has(field)) {
             updatePersistedQuickFilters((current) => setStoredQuickFilterSelection(
                 current,
@@ -667,6 +670,8 @@ export function Decisions() {
         const nextParams = new URLSearchParams(searchParams);
         let selection = requestedSelection;
         if (field === 'status') {
+            if (expiryWindow) nextParams.set('expires_within', expiryWindow);
+            else nextParams.delete('expires_within');
             const includesActive = selection.included.includes('active');
             const includesExpired = selection.included.includes('expired');
             const excludesActive = selection.excluded.includes('active');
@@ -794,6 +799,7 @@ export function Decisions() {
         nextParams.delete('dateStart');
         nextParams.delete('dateEnd');
         nextParams.delete('include_expired');
+        nextParams.delete('expires_within');
         nextParams.delete('simulation');
         if (nextQuery) nextParams.set('q', nextQuery);
         else nextParams.delete('q');
@@ -999,6 +1005,17 @@ export function Decisions() {
         return () => window.clearInterval(intervalId);
     }, []);
 
+    // Time alone can bring new decisions into the window, even without a cache update.
+    useEffect(() => {
+        if (!expiresWithin) return;
+        const timer = window.setInterval(() => {
+            if (document.hidden || inFlightLoadKeysRef.current.size) return;
+            void loadDecisionsRef.current({ isBackground: true, preserveLoadedPages: true })
+                .finally(() => setFacetRefreshKey((key) => key + 1));
+        }, 60_000);
+        return () => window.clearInterval(timer);
+    }, [expiresWithin]);
+
     const lastDecisionElementRef = useCallback((node: HTMLTableRowElement | null) => {
         if (initialLoading || backgroundLoading || loadingMore || !hasMoreDecisions) return;
         if (observer.current) observer.current.disconnect();
@@ -1094,7 +1111,7 @@ export function Decisions() {
             page: 1,
             preserveLoadedPages: true,
             refreshConfig: true,
-        }).finally(() => setFacetRefreshKey(refreshSignal));
+        }).finally(() => setFacetRefreshKey((key) => key + 1));
     }, [refreshSignal]);
 
     useEffect(() => {
@@ -1331,6 +1348,7 @@ export function Decisions() {
             }
         }
         const next = new URLSearchParams(searchParams);
+        next.delete('expires_within');
         if (includeExpiredParam) next.delete('include_expired');
         else next.set('include_expired', 'true');
         setSearchParams(next);
@@ -1375,7 +1393,10 @@ export function Decisions() {
         });
     };
 
-    const visibleDecisions = filteredDecisions;
+    const visibleDecisions = expiresWithin
+        ? filteredDecisions.filter((decision) => !visibleExpiredDecisionIds.has(decisionKey(decision)))
+        : filteredDecisions;
+    const visibleTotal = totalDecisions - (filteredDecisions.length - visibleDecisions.length);
     const selectedDecisionCount = selectedFilteredDecisionIds.length;
     const deleteActionTitle = pendingDeleteAction?.kind === "single"
         ? t('pages.decisions.deleteDecisionTitle')
@@ -1389,8 +1410,8 @@ export function Decisions() {
     const summaryText = initialLoading && !hasLoadedDecisions
         ? t('pages.decisions.loading')
         : totalDecisions !== totalUnfilteredDecisions
-            ? t('pages.decisions.summaryFiltered', { count: visibleDecisions.length, total: totalDecisions, unfiltered: totalUnfilteredDecisions })
-            : t('pages.decisions.summary', { count: visibleDecisions.length, total: totalDecisions });
+            ? t('pages.decisions.summaryFiltered', { count: visibleDecisions.length, total: visibleTotal, unfiltered: totalUnfilteredDecisions })
+            : t('pages.decisions.summary', { count: visibleDecisions.length, total: visibleTotal });
     const tableBusy = initialLoading || backgroundLoading || loadingMore;
     const quickFilterProps = {
         page: 'decisions' as const,
@@ -1519,6 +1540,9 @@ export function Decisions() {
                     {/* On phones the result count gets its own row below the buttons */}
                     <div className="order-last flex basis-full flex-wrap items-center gap-x-2 gap-y-1 sm:contents">
                         <span className="mr-auto">{summaryText}</span>
+                        {expiresWithin && (
+                            <FilterContextAction label={`${t('pages.decisions.expiresWithin')} ${expiresWithin}`} onClear={() => removeParam('expires_within')} />
+                        )}
                         {alertIdFilter && (
                             <FilterContextAction label={`${t('tableColumns.alert')} #${alertIdFilter.split(',').join(', #')}`} onClear={() => removeParam('alert_id')} />
                         )}

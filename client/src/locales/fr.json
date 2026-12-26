@@ -1093,6 +1093,7 @@
   "pages.decisions.duration": "Durée",
   "pages.decisions.durationPresets": "Durées prédéfinies",
   "pages.decisions.durationDefaultHint": "Par défaut : {duration}. Ou saisissez une autre valeur, par ex. 30m, 3d ou 90d.",
+  "pages.decisions.expiresWithin": "Expire dans",
   "pages.decisions.expired": "(Expirée)",
   "pages.decisions.filterPlaceholder": "Filtrer les décisions...",
   "pages.decisions.loading": "Chargement des décisions...",

@@ -146,6 +146,28 @@ describe('filtered export', () => {
     ]);
   });
 
+  test('exports upcoming expirations in list order after choosing the longest matching ban', async () => {
+    const { controller, database } = start();
+    seedDecision(database, 1, { ip: '192.0.2.1', stopAt: ahead(12) });
+    seedDecision(database, 2, { ip: '192.0.2.2', stopAt: ahead(8) });
+    seedDecision(database, 3, { ip: '192.0.2.3', stopAt: ahead(4) });
+    seedDecision(database, 4, { ip: '192.0.2.2', stopAt: ahead(90) });
+    database.refreshDecisionDuplicateFlags(new Date().toISOString(), true);
+
+    for (const [filters, expected] of [
+      ['', [30, 10]],
+      ['&country=DE', [30, 10]],
+      ['&hide_duplicates=false', [30, 20, 10]],
+    ] as const) {
+      const query = `&expires_within=15m${filters}`;
+      const data = await exportJson(controller, 'decisions', query);
+      expect(data.filters).toMatchObject({ expires_within: '15m' });
+      expect(data.decisions.map((row: Row) => row.id)).toEqual(expected);
+      const list = await controller.fetch(request(`decisions?page=1${query}`));
+      expect((await list.json() as Row).data.map((row: Row) => row.id)).toEqual(expected);
+    }
+  });
+
   test('keeps the rows selected at the start while the cache changes during the download', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { controller, database } = start();

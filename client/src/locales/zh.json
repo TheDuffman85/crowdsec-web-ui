@@ -1093,6 +1093,7 @@
   "pages.decisions.duration": "时长",
   "pages.decisions.durationPresets": "预设时长",
   "pages.decisions.durationDefaultHint": "默认：{duration}。也可以输入其他值，例如 30m、3d 或 90d。",
+  "pages.decisions.expiresWithin": "到期时间范围",
   "pages.decisions.expired": "（已过期）",
   "pages.decisions.filterPlaceholder": "筛选决策...",
   "pages.decisions.loading": "加载决策中...",

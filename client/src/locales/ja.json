@@ -1093,6 +1093,7 @@
   "pages.decisions.duration": "期間",
   "pages.decisions.durationPresets": "期間のプリセット",
   "pages.decisions.durationDefaultHint": "既定: {duration}。ほかの値も入力できます (例: 30m、3d、90d)。",
+  "pages.decisions.expiresWithin": "有効期限までの時間",
   "pages.decisions.expired": "(期限切れ)",
   "pages.decisions.filterPlaceholder": "決定を絞り込み...",
   "pages.decisions.loading": "決定を読み込み中...",

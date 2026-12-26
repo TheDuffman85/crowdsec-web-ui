@@ -1093,6 +1093,7 @@
   "pages.decisions.duration": "अवधि",
   "pages.decisions.durationPresets": "पहले से तय अवधियाँ",
   "pages.decisions.durationDefaultHint": "डिफ़ॉल्ट: {duration}। या कोई अन्य मान लिखें, जैसे 30m, 3d या 90d।",
+  "pages.decisions.expiresWithin": "इस अवधि में समाप्ति",
   "pages.decisions.expired": "(समाप्त)",
   "pages.decisions.filterPlaceholder": "निर्णय फ़िल्टर करें...",
   "pages.decisions.loading": "निर्णय लोड हो रहे हैं...",

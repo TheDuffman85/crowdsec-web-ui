@@ -337,6 +337,172 @@ describe('createApp search API', () => {
     destroyTempDir();
   });
 
+  test.each([
+    ['15m', 15 * 60_000],
+    ['1h', 60 * 60_000],
+    ['24h', 24 * 60 * 60_000],
+    ['7d', 7 * 24 * 60 * 60_000],
+  ] as const)('moves the %s expiry window and facet counts without a sync', async (window, duration) => {
+    const now = Date.parse('2026-03-24T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    try {
+      seedAlert(database, sampleAlert({
+        decisions: [0, 10_000, duration, duration + 1, null].map((offset, index) => ({
+          id: index + 1,
+          type: 'ban',
+          value: `192.0.2.${index + 1}`,
+          stop_at: offset === null ? '2026-03-24T12:05:invalid' : new Date(now + offset).toISOString(),
+        })),
+      }));
+      const base = 'http://localhost/crowdsec/api/decisions';
+      const list = async () => {
+        const response = await controller.fetch(new Request(`${base}?page=1&expires_within=${window}`));
+        expect(response.status).toBe(200);
+        const body = await response.json() as PaginatedResponse<DecisionListItem>;
+        expect(body.pagination.total).toBe(body.data.length);
+        return body.data.map((item) => item.id);
+      };
+      const statuses = async () => {
+        const response = await controller.fetch(new Request(`${base}/facets?field=status&expires_within=${window}`));
+        expect(response.status).toBe(200);
+        return (await response.json() as { values: unknown[] }).values;
+      };
+      expect(await list()).toEqual([2, 3]);
+      expect(await statuses()).toEqual([expect.objectContaining({ value: 'active', count: 2 })]);
+      vi.setSystemTime(now + 9_999);
+      expect(await list()).toEqual([2, 3]);
+      vi.setSystemTime(now + 10_000);
+      expect(await list()).toEqual([3]);
+      vi.setSystemTime(now + 60_000);
+      expect(await list()).toEqual([3, 4]);
+      expect(await statuses()).toEqual([expect.objectContaining({ value: 'active', count: 2 })]);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+      vi.useRealTimers();
+    }
+  });
+
+  test('caches expiry counts and facets within a minute and refreshes both at the next minute', async () => {
+    const now = Date.parse('2026-03-24T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    const queryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+    const facetQueryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+    const counts = vi.spyOn(queryWorker, 'get');
+    const pages = vi.spyOn(queryWorker, 'all');
+    const facets = vi.spyOn(facetQueryWorker, 'all');
+    const { controller } = createController({
+      database, queryWorker, facetQueryWorker,
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date(now).toISOString() },
+    });
+    try {
+      seedAlert(database, sampleAlert({ decisions: [
+        { id: 1, type: 'ban', value: '192.0.2.1', stop_at: '2026-03-24T12:15:30.000Z' },
+      ] }));
+      const check = async (total: number) => {
+        const base = 'http://localhost/crowdsec/api/decisions';
+        const list = await controller.fetch(new Request(`${base}?page=1&expires_within=15m`));
+        expect(await list.json()).toMatchObject({ pagination: { total } });
+        const facet = await controller.fetch(new Request(`${base}/facets?field=action&expires_within=15m`));
+        expect(await facet.json()).toMatchObject({ values: total ? [{ value: 'ban', count: total }] : [] });
+      };
+      await check(0);
+      expect(pages.mock.calls.some(([sql]) => sql.includes('INDEXED BY idx_decisions_stop_at'))).toBe(true);
+      expect(counts.mock.calls.some(([sql]) => sql.includes('ranked_filtered_decisions'))).toBe(false);
+      expect(facets).toHaveBeenCalledTimes(1);
+      counts.mockClear();
+      vi.setSystemTime(now + 59_999);
+      await check(0);
+      expect(counts).not.toHaveBeenCalled();
+      expect(facets).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(now + 60_000);
+      await check(1);
+      expect(counts).toHaveBeenCalled();
+      expect(facets).toHaveBeenCalledTimes(2);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+      vi.useRealTimers();
+    }
+  });
+
+  test('hides a short ban when a longer one covers the same IP unless other filters exclude it', async () => {
+    const now = Date.now();
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date(now).toISOString() },
+    });
+    try {
+      seedAlert(database, sampleAlert({ decisions: [
+        { id: 1, type: 'ban', value: '192.0.2.1', origin: 'cscli', stop_at: new Date(now + 600_000).toISOString() },
+        { id: 2, type: 'ban', value: '192.0.2.1', origin: 'crowdsec', stop_at: new Date(now + 7 * 86_400_000).toISOString() },
+      ] }));
+      database.refreshDecisionDuplicateFlags(new Date(now).toISOString(), true);
+      const base = 'http://localhost/crowdsec/api/decisions';
+      for (const [filters, visible] of [
+        ['', false],
+        ['&hide_duplicates=false', true],
+        ['&q=action%3Dban', false],
+        ['&q=origin%3Dcscli', true],
+      ] as const) {
+        const query = `expires_within=15m${filters}`;
+        const list = await controller.fetch(new Request(`${base}?page=1&${query}`));
+        expect(await list.json(), filters).toMatchObject({ data: visible ? [{ id: 1 }] : [], pagination: { total: Number(visible) } });
+        const facet = await controller.fetch(new Request(`${base}/facets?field=status&${query}`));
+        expect(await facet.json(), filters).toMatchObject({ values: visible ? [{ value: 'active', count: 1 }] : [] });
+      }
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
+  test('filters by expiry after duplicate promotion and orders both pages by nearest expiry', async () => {
+    const now = Date.now();
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date(now).toISOString() },
+    });
+    try {
+      const decision = (id: number, minutes: number, ip = id) => ({
+        id, type: 'ban', value: `192.0.2.${ip}`, stop_at: new Date(now + minutes * 60_000).toISOString(),
+      });
+      seedAlert(database, sampleAlert({
+        decisions: [
+          ...Array.from({ length: 11 }, (_, i) => decision(i + 1, i + 1)),
+          decision(12, 90, 1),
+          decision(17, 13),
+          decision(13, 12, 2),
+          decision(14, -1),
+          { ...decision(15, 5), simulated: true },
+          { ...decision(16, 5), type: 'captcha' },
+        ],
+      }));
+      const list = async (page: number, duplicates: boolean) => {
+        const response = await controller.fetch(new Request(
+          `http://localhost/crowdsec/api/decisions?page=${page}&page_size=10&expires_within=15m&include_expired=true&simulation=live&q=action%3Dban&hide_duplicates=${!duplicates}`,
+        ));
+        expect(response.status).toBe(200);
+        const body = await response.json() as PaginatedResponse<DecisionListItem>;
+        expect(body.pagination.total).toBe(duplicates ? 13 : 11);
+        return body.data.map((item) => item.id);
+      };
+      expect(await list(1, false)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
+      expect(await list(2, false)).toEqual([17]);
+      expect(await list(1, true)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(await list(2, true)).toEqual([11, 13, 17]);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
   test('keeps the longest active decision visible when duplicate values are hidden', async () => {
     const createdAt = new Date().toISOString();
     const shortStopAt = new Date(Date.now() + 14 * 60 * 60 * 1_000).toISOString();

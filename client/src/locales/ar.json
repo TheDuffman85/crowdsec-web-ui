@@ -1093,6 +1093,7 @@
   "pages.decisions.duration": "المدة",
   "pages.decisions.durationPresets": "مدد جاهزة",
   "pages.decisions.durationDefaultHint": "الافتراضي: {duration}. أو أدخل قيمة أخرى، مثلاً 30m أو 3d أو 90d.",
+  "pages.decisions.expiresWithin": "تنتهي الصلاحية خلال",
   "pages.decisions.expired": "(منتهي)",
   "pages.decisions.filterPlaceholder": "تصفية القرارات...",
   "pages.decisions.loading": "جارٍ تحميل القرارات...",
