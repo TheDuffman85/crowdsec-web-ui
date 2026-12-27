@@ -923,7 +923,7 @@ async function queryPaginatedDecisions(
 
     let counts: { unfilteredTotal: number; total: number };
     let rows: DecisionQueryRow[];
-    if (query.dynamicDedup) {
+    if (query.pageCteSql) {
       const window = await queryDynamicDecisionPageWindow(
         query,
         pageRequest,
@@ -935,15 +935,15 @@ async function queryPaginatedDecisions(
         pageIndex * pageRequest.pageSize,
         (pageIndex + 1) * pageRequest.pageSize,
       );
-      rows = await queryDecisionRowsByInternalIds(pageInternalIds, '0', filters);
+      rows = await queryDecisionRowsByInternalIds(pageInternalIds, query.dynamicDedup ? '0' : '(is_duplicate = 1)', filters);
       counts = {
         total: window.total,
         unfilteredTotal: window.unfilteredTotal,
       };
     } else {
       const offset = (pageRequest.page - 1) * pageRequest.pageSize;
-      // Read only the first matching rows in expiry order. Counts and facets
-      // scan the whole range and benefit from the covering index instead.
+      // Without other filters, the first rows in expiry order are the page. Counts and
+      // facets scan the whole range and benefit from the covering index instead.
       const pageFromSql = query.expiresThrough
         ? 'decisions AS decisions INDEXED BY idx_decisions_stop_at'
         : query.fromSql;
@@ -973,6 +973,7 @@ async function queryPaginatedDecisions(
         total: counts.total,
         total_pages: Math.ceil(counts.total / pageRequest.pageSize),
         unfiltered_total: counts.unfilteredTotal,
+        ...(query.expiresThrough ? { as_of: now } : {}),
       },
       selectable_ids: data
         .filter((decision) => !isDecisionListItemExpired(decision))
@@ -1323,6 +1324,7 @@ function buildDecisionListQuery(
   baseWhere: SqlWhere;
   filteredWhere: SqlWhere;
   cteSql: string;
+  /** Set when pages are read from a window of matching IDs; defines `filtered_decisions`. */
   pageCteSql: string;
   expiresThrough?: string;
   fromSql: string;
@@ -1384,12 +1386,24 @@ function buildDecisionListQuery(
     const countFromSql = filters.showDuplicates && !expiresThrough
       ? 'decisions AS decisions'
       : 'decisions AS decisions INDEXED BY idx_decisions_duplicate_filters';
+    // Reading in expiry order would look up every row of the window when few match a filter.
+    // The count has to find all matches anyway, so one pass provides the page IDs too.
+    const readsPageWindow = expiresThrough && (
+      searchAst || !readsWholeCache(filters) || filters.simulation !== 'all' || filters.alertIds.length > 0
+      || filters.dateStart || filters.dateEnd
+      || filters.ip || filters.country || filters.scenario || filters.as || filters.target
+    );
     return {
       expiresThrough,
       baseWhere,
       filteredWhere,
       cteSql: '',
-      pageCteSql: '',
+      pageCteSql: readsPageWindow ? `
+        WITH filtered_decisions AS MATERIALIZED (
+          SELECT id, created_at, stop_at FROM ${countFromSql}
+          ${filteredWhere.toSql()}
+        )
+      ` : '',
       fromSql: expiresThrough ? countFromSql : `decisions AS decisions ${pageIndex}`.trim(),
       countFromSql,
       candidatesSql,

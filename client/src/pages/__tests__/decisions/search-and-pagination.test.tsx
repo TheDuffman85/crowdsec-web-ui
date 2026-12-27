@@ -137,7 +137,7 @@ describe('Decisions page search and pagination', () => {
     expect(await screen.findByRole('button', { name: 'Show duplicate decisions' })).toHaveAttribute('aria-pressed', 'false');
   });
 
-  test('applies one expiry window at a time and clears it with the expiration controls', async () => {
+  test('selects one expiry window in the toolbar, apart from the quick filters', async () => {
     const user = userEvent.setup();
     const latestFilters = () => vi.mocked(api.fetchDecisionsPaginated).mock.calls.at(-1)?.[2];
     render(
@@ -147,30 +147,129 @@ describe('Decisions page search and pagination', () => {
     );
     await screen.findByText('1.2.3.4');
     const inactive = screen.getByRole('button', { name: 'Show inactive decisions' });
-    const filters = screen.getByRole('button', { name: 'Filters' });
-    await user.click(filters);
-    const drawer = screen.getByRole('dialog', { name: 'Quick filters' });
-    await user.click(within(drawer).getByRole('button', { name: 'Expiration' }));
-    const group = within(drawer).getByRole('group', { name: 'Expires within' });
+    const expiry = screen.getByRole('combobox', { name: 'Expiration' });
+    expect(within(expiry).getAllByRole('option').map((option) => option.textContent)).toEqual(['All', '15m', '1h', '24h', '7d']);
     for (const duration of ['15m', '1h', '24h', '7d']) {
-      const preset = within(group).getByRole('button', { name: duration });
-      await user.click(preset);
+      await user.selectOptions(expiry, duration);
       await waitFor(() => expect(latestFilters()).toMatchObject({
         expires_within: duration, q: 'action=ban', instance: 'west', hide_duplicates: 'false',
       }));
       expect(latestFilters()?.include_expired).toBeUndefined();
       expect(inactive).toHaveAttribute('aria-pressed', 'false');
-      expect(within(group).getByRole('button', { pressed: true })).toBe(preset);
+      expect(expiry).toHaveValue(duration);
     }
-    await user.click(within(drawer).getByRole('button', { name: 'Clear Expiration' }));
+
+    // Clearing the quick filters keeps the window, like it keeps the duplicates.
+    await user.click(screen.getByRole('button', { name: 'Clear all filters' }));
+    await waitFor(() => expect(latestFilters()?.q).toBeUndefined());
+    expect(latestFilters()).toMatchObject({ expires_within: '7d', hide_duplicates: 'false' });
+    expect(screen.queryByRole('button', { name: 'Clear all filters' })).not.toBeInTheDocument();
+
+    await user.selectOptions(expiry, 'All');
     await waitFor(() => expect(latestFilters()?.expires_within).toBeUndefined());
-    expect(latestFilters()?.q).toBe('action=ban');
-    await user.click(within(group).getByRole('button', { name: '1h' }));
-    await user.click(within(drawer).getByRole('button', { name: 'Close filters' }));
-    expect(screen.getByRole('button', { name: 'Clear Expires within 1h' })).toBeVisible();
+    await user.selectOptions(expiry, '1h');
     await user.click(inactive);
     await waitFor(() => expect(latestFilters()?.include_expired).toBe('true'));
     expect(latestFilters()?.expires_within).toBeUndefined();
+    expect(expiry).toHaveValue('');
+  });
+
+  test('replaces an explicit status search when an expiry window is selected', async () => {
+    const user = userEvent.setup();
+    const latestFilters = () => vi.mocked(api.fetchDecisionsPaginated).mock.calls.at(-1)?.[2];
+    render(
+      <MemoryRouter initialEntries={['/decisions?include_expired=true&q=action%3Dban%20AND%20status%3Dexpired']}>
+        <Decisions />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(latestFilters()?.q).toBe('action=ban AND status=expired'));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Expiration' }), '24h');
+    await waitFor(() => expect(latestFilters()).toMatchObject({ expires_within: '24h', q: 'action=ban' }));
+    expect(latestFilters()?.include_expired).toBeUndefined();
+  });
+
+  describe('scrolling an expiry window', () => {
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+    const shownIds = () => screen.queryAllByText(/^10\.1\.0\.\d+$/).map((cell) => Number(cell.textContent?.split('.')[3]));
+    const summary = () => screen.getByTestId('decisions-summary').textContent;
+    const fetchPage = () => vi.mocked(api.fetchDecisionsPaginated);
+
+    /** Serves 120 decisions. `expiresAfter` gives the seconds until each ends, `clockOffset` how far the server is ahead. */
+    async function open(expiresAfter: (id: number) => number, clockOffset = 0) {
+      const triggerIntersection = installControlledIntersectionObserver();
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      const start = Date.now();
+      const all = range(1, 120).map((id) => ({
+        id,
+        created_at: new Date(start).toISOString(),
+        value: `10.1.0.${id}`,
+        expired: false,
+        is_duplicate: false,
+        detail: { origin: 'manual', expiration: new Date(start + clockOffset + expiresAfter(id) * 1_000).toISOString() },
+      }));
+      const serve = (page: number, pageSize = 50) => {
+        const now = Date.now() + clockOffset;
+        const active = all.filter((decision) => Date.parse(decision.detail.expiration) > now);
+        const response = toPaginatedDecisions(active, page, pageSize, 500);
+        response.pagination.as_of = new Date(now).toISOString();
+        return response;
+      };
+      fetchPage().mockReset().mockImplementation(async (page, pageSize) => serve(page, pageSize));
+      render(
+        <MemoryRouter initialEntries={['/decisions?expires_within=15m']}>
+          <Decisions />
+        </MemoryRouter>,
+      );
+      await waitFor(() => expect(shownIds()).toEqual(range(1, 50)));
+      return { serve, scroll: () => act(async () => triggerIntersection()), wait: (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms)) };
+    }
+
+    test('loads the next rows without a gap and keeps the total right after some expired', async () => {
+      const { scroll, wait } = await open((id) => id);
+      await wait(10_000);
+      expect(summary()).toContain('Showing 40 of 110 decisions');
+      await scroll();
+      await waitFor(() => expect(shownIds()).toEqual(range(11, 60)));
+      expect(summary()).toContain('Showing 50 of 110 decisions');
+      await scroll();
+      await waitFor(() => expect(shownIds()).toEqual(range(11, 110)));
+      await scroll();
+      await waitFor(() => expect(shownIds()).toEqual(range(11, 120)));
+      expect(summary()).toContain('Showing 110 of 110 decisions');
+      await wait(5_000);
+      expect(summary()).toContain('Showing 105 of 105 decisions');
+    });
+
+    test('reads an earlier page when rows expire while the next one is requested', async () => {
+      const { scroll, serve } = await open((id) => id);
+      fetchPage().mockClear();
+      fetchPage().mockImplementationOnce(async (page, pageSize) => {
+        vi.setSystemTime(Date.now() + 3_000);
+        return serve(page, pageSize);
+      });
+      await scroll();
+      await waitFor(() => expect(fetchPage().mock.calls.map(([page]) => page)).toEqual([2, 1]));
+      await waitFor(() => expect(shownIds()).toEqual(range(4, 53)));
+    });
+
+    test('does not skip rows when the clock of the browser is behind the server', async () => {
+      // The browser still shows rows that the server has dropped.
+      const { scroll, wait } = await open((id) => id, 30_000);
+      await wait(10_000);
+      expect(shownIds()).toEqual(range(1, 50));
+      await scroll();
+      await waitFor(() => expect(shownIds()).toEqual(range(11, 60)));
+      expect(summary()).toContain('Showing 50 of 110 decisions');
+    });
+
+    test('loads more rows when all loaded ones expire at once', async () => {
+      const { wait } = await open((id) => id <= 50 ? 5 : 600);
+      fetchPage().mockClear();
+      await wait(5_000);
+      await waitFor(() => expect(shownIds()).toEqual(range(51, 100)));
+      expect(fetchPage().mock.calls).toEqual([[1, 50, expect.anything(), { background: true }]]);
+      expect(summary()).toContain('Showing 50 of 70 decisions');
+    });
   });
 
   test('refreshes a linked expiry window without a sync and stops when cleared', async () => {
@@ -188,13 +287,14 @@ describe('Decisions page search and pagination', () => {
       </MemoryRouter>,
     );
     await screen.findByText('192.0.2.33');
-    expect(within(screen.getByRole('button', { name: 'Filters' })).getByText('1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Clear all filters' })).not.toBeInTheDocument();
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(screen.queryByText('192.0.2.33')).not.toBeInTheDocument();
     fetchPage.mockClear();
     await act(async () => vi.advanceTimersByTimeAsync(58_000));
-    expect(fetchPage).toHaveBeenCalledWith(1, 50, expect.objectContaining({ expires_within: '15m' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Clear all filters' }));
+    // Marked as automatic, so an open tab neither keeps the server active nor synchronizes it.
+    expect(fetchPage.mock.calls).toEqual([[1, 50, expect.objectContaining({ expires_within: '15m' }), { background: true }]]);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Expiration' }), { target: { value: '' } });
     await waitFor(() => expect(fetchPage.mock.calls.at(-1)?.[2]?.expires_within).toBeUndefined());
     fetchPage.mockClear();
     await act(async () => vi.advanceTimersByTimeAsync(60_000));

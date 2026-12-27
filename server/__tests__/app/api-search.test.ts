@@ -363,6 +363,7 @@ describe('createApp search API', () => {
         expect(response.status).toBe(200);
         const body = await response.json() as PaginatedResponse<DecisionListItem>;
         expect(body.pagination.total).toBe(body.data.length);
+        expect(body.pagination.as_of).toBe(new Date().toISOString());
         return body.data.map((item) => item.id);
       };
       const statuses = async () => {
@@ -424,6 +425,55 @@ describe('createApp search API', () => {
       await check(1);
       expect(counts).toHaveBeenCalled();
       expect(facets).toHaveBeenCalledTimes(2);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+      destroyTempDir();
+      vi.useRealTimers();
+    }
+  });
+
+  test('reads filtered expiry pages and their count in one cached pass', async () => {
+    const now = Date.parse('2026-03-24T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    const queryWorker = new DatabaseQueryWorker({ dbPath: database.cachePath });
+    const windows = vi.spyOn(queryWorker, 'get');
+    const pages = vi.spyOn(queryWorker, 'all');
+    const { controller } = createController({
+      database, queryWorker,
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date(now).toISOString() },
+    });
+    try {
+      const decision = (id: number, minutes: number, value: string) => ({
+        id, type: 'ban', value, stop_at: new Date(now + minutes * 60_000).toISOString(),
+      });
+      seedAlert(database, sampleAlert({ decisions: [
+        decision(1, 10, '192.0.2.1'), decision(2, 5, '192.0.2.1'), decision(3, 4, '192.0.2.2'), decision(4, 90, '192.0.2.1'),
+      ] }));
+      database.refreshDecisionDuplicateFlags(new Date(now).toISOString(), true);
+      const list = async (filters: string) => {
+        const response = await controller.fetch(new Request(
+          `http://localhost/crowdsec/api/decisions?page=1&expires_within=1h&${filters}`,
+        ));
+        const body = await response.json() as PaginatedResponse<DecisionListItem>;
+        expect(body.pagination.total).toBe(body.data.length);
+        return body.data.map((item) => [item.id, item.is_duplicate]);
+      };
+      for (const [filters, expected] of [
+        ['hide_duplicates=false&q=ip%3D192.0.2.1', [[2, true], [1, true]]],
+        ['q=ip%3D192.0.2.2', [[3, false]]],
+        ['q=ip%3D192.0.2.1', []],
+        ['hide_duplicates=false&q=ip%3D192.0.2.9', []],
+      ] as const) {
+        windows.mockClear();
+        pages.mockClear();
+        expect(await list(filters), filters).toEqual(expected);
+        expect(pages.mock.calls.some(([sql]) => sql.includes('idx_decisions_stop_at')), filters).toBe(false);
+        windows.mockClear();
+        expect(await list(filters), filters).toEqual(expected);
+        expect(windows, filters).not.toHaveBeenCalled();
+      }
     } finally {
       controller.stopBackgroundTasks();
       database.close();

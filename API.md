@@ -248,6 +248,8 @@ Supported decision query parameters: `instance`, `include_expired`, `expires_wit
 
 - `include_expired=true` includes expired decisions within the configured lookback window.
 - Paginated lists, facets and filtered exports accept `expires_within=15m`, `1h`, `24h`, or `7d`. Only active decisions qualify, even with `include_expired=true`. The upper bound is inclusive and rounded down to the minute. For example, at 12:03:45, `expires_within=1h` matches decisions ending after 12:03:45 and through 13:03:00. Lists and exports show the earliest expiry first.
+- With `expires_within`, `pagination.as_of` is the server time the page was evaluated at. Rows expire off the top of this order, so a client that loads page after page can use it to tell how far later rows have moved up.
+- Reads a client repeats by itself can send `X-Background-Read: 1`. They do not count as activity for `crowdsec.sync.idleThreshold`, and do not start a synchronization when scheduled refreshes are disabled.
 - With duplicates hidden, the expiry window applies to the longest active decision matching the other filters for each instance, value and simulation state. If bans on the same IP end in 10 minutes and 7 days, the IP stays out of `expires_within=15m`. With `hide_duplicates=false`, the shorter ban appears.
 - Paginated rows include `message`, the linked alert's message, when it has one. The non-paginated list omits it.
 - Duplicate decisions are hidden by default in paginated results. Deduplication is applied after all filters except `expires_within`, so the preferred matching row remains visible even when the globally preferred row does not match. Set `hide_duplicates=false` or filter by `alert_id` to show every row.

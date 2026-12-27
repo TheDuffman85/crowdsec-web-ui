@@ -5,6 +5,7 @@ import type {
   SlimAlert,
   DecisionListItem,
 } from '../../shared/contracts';
+import { BACKGROUND_READ_HEADER } from '../../shared/contracts';
 import type { SearchParseError } from '../../shared/search';
 import { matchesIpSearchValue } from '../../shared/search';
 import { getDecisionExpiryWindow, parseDurationMs } from '../../shared/duration';
@@ -24,6 +25,10 @@ type HonoContext = any;
 const FACET_DEFAULT_LIMIT = 10;
 const FACET_MAX_LIMIT = 50;
 const FACET_MAX_OFFSET = 500;
+
+export function isBackgroundRead(context: HonoContext): boolean {
+  return context.req.method === 'GET' && context.req.header(BACKGROUND_READ_HEADER) === '1';
+}
 
 export function getPageRequest(context: HonoContext): PageRequest | null {
   if (!context.req.query('page')) {

@@ -30,7 +30,7 @@ import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/Resiza
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import { getDecisionExpirationState } from "../lib/decisionExpiration";
-import { getDecisionExpiryWindow, type DecisionExpiryWindow } from "../../../shared/duration";
+import { DECISION_EXPIRY_WINDOWS, getDecisionExpiryWindow, type DecisionExpiryWindow } from "../../../shared/duration";
 import { DEFAULT_MANUAL_DECISION_DURATION, TABLE_COLUMN_DEFINITIONS, formatAlertMessage } from "../../../shared/contracts";
 import {
     loadStoredTableColumnOrders,
@@ -69,7 +69,7 @@ import {
     type SearchDateRange,
     type SearchParseError,
 } from "../../../shared/search";
-import { Trash2, Gavel, X, ExternalLink, Shield, ShieldBan, AlertCircle, Columns3, Copy, History, Loader2 } from "lucide-react";
+import { Trash2, Gavel, X, ExternalLink, Shield, ShieldBan, AlertCircle, Clock, Columns3, Copy, History, Loader2 } from "lucide-react";
 import type { ApiPermissionError, BulkDeleteResult, DecisionListItem, FacetField, InstanceEntityRef, InstanceOperationResult, InstanceSummary, TableColumnId, TableColumnPreferences } from '../types';
 import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
@@ -79,6 +79,9 @@ type DecisionDeleteAction =
     | { kind: "single"; ref: InstanceEntityRef; ownerInstanceId?: string }
     | { kind: "selected"; refs: InstanceEntityRef[] }
     | { kind: "ip"; ip: string };
+
+const MAX_GAP_READS = 5;
+const REFILL_INTERVAL_MS = 10_000;
 
 function decisionKey(decision: Pick<DecisionListItem, 'id' | 'instance_id'>): string {
     return `${decision.instance_id || 'default'}\u0000${String(decision.id)}`;
@@ -258,6 +261,8 @@ export function Decisions() {
     const inFlightLoadKeysRef = useRef(new Map<string, number>());
     const loadRequestSequenceRef = useRef(0);
     const lastCompletedLoadRef = useRef<{ key: string; completedAt: number } | null>(null);
+    const loadedDecisionsRef = useRef<DecisionListItem[]>([]);
+    const lastRefillRef = useRef(0);
     const loadDecisionsRef = useRef<(options?: {
         isBackground?: boolean;
         page?: number;
@@ -265,6 +270,7 @@ export function Decisions() {
         preserveLoadedPages?: boolean;
         refreshConfig?: boolean;
         forceRefresh?: boolean;
+        automatic?: boolean;
     }) => Promise<void>>(async () => {});
     const lastRefreshSignalRef = useRef(refreshSignal);
     const configRef = useRef<{
@@ -669,9 +675,8 @@ export function Decisions() {
 
         const nextParams = new URLSearchParams(searchParams);
         let selection = requestedSelection;
+        if (expiryWindow) nextParams.set('expires_within', expiryWindow);
         if (field === 'status') {
-            if (expiryWindow) nextParams.set('expires_within', expiryWindow);
-            else nextParams.delete('expires_within');
             const includesActive = selection.included.includes('active');
             const includesExpired = selection.included.includes('expired');
             const excludesActive = selection.excluded.includes('active');
@@ -687,6 +692,8 @@ export function Decisions() {
             } else {
                 nextParams.delete('include_expired');
             }
+            // Expired decisions are never inside an expiry window.
+            if (nextParams.has('include_expired')) nextParams.delete('expires_within');
         }
         updatePersistedQuickFilters((current) => setStoredQuickFilterSelection(
             current,
@@ -799,7 +806,6 @@ export function Decisions() {
         nextParams.delete('dateStart');
         nextParams.delete('dateEnd');
         nextParams.delete('include_expired');
-        nextParams.delete('expires_within');
         nextParams.delete('simulation');
         if (nextQuery) nextParams.set('q', nextQuery);
         else nextParams.delete('q');
@@ -888,6 +894,7 @@ export function Decisions() {
         preserveLoadedPages = false,
         refreshConfig = false,
         forceRefresh = false,
+        automatic = false,
     }: {
         isBackground?: boolean;
         page?: number;
@@ -895,6 +902,8 @@ export function Decisions() {
         preserveLoadedPages?: boolean;
         refreshConfig?: boolean;
         forceRefresh?: boolean;
+        /** Started by time passing, not by the user or a synchronization. */
+        automatic?: boolean;
     } = {}) => {
         const loadKey = JSON.stringify({
             page,
@@ -933,9 +942,34 @@ export function Decisions() {
                 ? parseSimulationFilter(searchParams.get("simulation"))
                 : 'all';
             const filters = buildServerFilters(requestedSimulationFilter);
-            const decisionsResult = await fetchDecisionsPaginated(page, PAGE_SIZE, filters);
+            const fetchPage = (requestedPage: number) => automatic
+                ? fetchDecisionsPaginated(requestedPage, PAGE_SIZE, filters, { background: true })
+                : fetchDecisionsPaginated(requestedPage, PAGE_SIZE, filters);
+            let decisionsResult = await fetchPage(page);
             if (!isCurrentRequest()) return;
             let decisionsData = decisionsResult.data;
+            // Loaded rows the new total no longer counts.
+            let expiredKeys = new Set<string>();
+            if (append && filters.expires_within) {
+                const loaded = loadedDecisionsRef.current;
+                const loadedKeys = new Set(loaded.map(decisionKey));
+                // Rows can expire while a page is requested, and the browser's clock can be off. Compare
+                // with the server's time, and read an earlier page when this one leaves a gap.
+                for (let attempt = 0; ; attempt += 1) {
+                    const { as_of: asOf, page: loadedPage, total_pages: pageCount } = decisionsResult.pagination;
+                    const asOfMs = asOf ? Date.parse(asOf) : Date.now();
+                    expiredKeys = new Set(loaded.filter((decision) => isDecisionExpired(decision, asOfMs)).map(decisionKey));
+                    decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
+                    const nextOffset = loaded.length - expiredKeys.size;
+                    let missingPage: number | null = null;
+                    if ((loadedPage - 1) * PAGE_SIZE > nextOffset) missingPage = Math.floor(nextOffset / PAGE_SIZE) + 1;
+                    else if (decisionsData.length === 0 && loadedPage < pageCount) missingPage = loadedPage + 1;
+                    // The next refresh corrects a list that keeps changing.
+                    if (missingPage === null || attempt === MAX_GAP_READS) break;
+                    decisionsResult = await fetchPage(missingPage);
+                    if (!isCurrentRequest()) return;
+                }
+            }
             let nextPage = decisionsResult.pagination.page;
 
             if (!append && preserveLoadedPages) {
@@ -944,7 +978,7 @@ export function Decisions() {
                 if (maxPageToRefresh > 1) {
                     const remainingPages = await Promise.all(
                         Array.from({ length: maxPageToRefresh - 1 }, (_, index) =>
-                            fetchDecisionsPaginated(index + 2, PAGE_SIZE, filters),
+                            fetchPage(index + 2),
                         ),
                     );
                     decisionsData = [decisionsResult, ...remainingPages].flatMap((result) => result.data);
@@ -953,7 +987,9 @@ export function Decisions() {
             }
 
             if (!isCurrentRequest()) return;
-            setDecisions((current) => append ? [...current, ...decisionsData] : decisionsData);
+            setDecisions((current) => append
+                ? [...current.filter((decision) => !expiredKeys.has(decisionKey(decision))), ...decisionsData]
+                : decisionsData);
             currentPageRef.current = append ? decisionsResult.pagination.page : nextPage;
             setCurrentPage(currentPageRef.current);
             setTotalPages(decisionsResult.pagination.total_pages);
@@ -963,7 +999,7 @@ export function Decisions() {
                 .filter((decision) => !isDecisionExpired(decision, Date.now()))
                 .map(decisionKey);
             setSelectableDecisionIds((current) => append
-                ? Array.from(new Set([...current, ...nextSelectableIds]))
+                ? Array.from(new Set([...current.filter((id) => !expiredKeys.has(id)), ...nextSelectableIds]))
                 : nextSelectableIds);
             if (!append) {
                 setSelectedDecisionIds((current) => current.filter((id) => nextSelectableIds.includes(id)));
@@ -1001,17 +1037,21 @@ export function Decisions() {
     }, [loadDecisions]);
 
     useEffect(() => {
+        loadedDecisionsRef.current = decisions;
+    }, [decisions]);
+
+    useEffect(() => {
         const intervalId = window.setInterval(() => setNowMs(Date.now()), 1_000);
         return () => window.clearInterval(intervalId);
     }, []);
 
     // Time alone can bring new decisions into the window, even without a cache update.
+    // These reads must not keep the server from idling or synchronize it in manual mode.
     useEffect(() => {
         if (!expiresWithin) return;
         const timer = window.setInterval(() => {
             if (document.hidden || inFlightLoadKeysRef.current.size) return;
-            void loadDecisionsRef.current({ isBackground: true, preserveLoadedPages: true })
-                .finally(() => setFacetRefreshKey((key) => key + 1));
+            void loadDecisionsRef.current({ isBackground: true, preserveLoadedPages: true, automatic: true });
         }, 60_000);
         return () => window.clearInterval(timer);
     }, [expiresWithin]);
@@ -1021,11 +1061,18 @@ export function Decisions() {
         if (observer.current) observer.current.disconnect();
         observer.current = new IntersectionObserver((entries) => {
             if (entries[0].isIntersecting) {
-                void loadDecisions({ isBackground: true, page: currentPage + 1, append: true });
+                let page = currentPage + 1;
+                if (expiresWithin) {
+                    // Rows expire off the top of this order, which moves the next ones to an earlier page.
+                    const nowMs = Date.now();
+                    const active = loadedDecisionsRef.current.filter((decision) => !isDecisionExpired(decision, nowMs));
+                    page = Math.min(page, Math.floor(active.length / PAGE_SIZE) + 1);
+                }
+                void loadDecisions({ isBackground: true, page, append: true });
             }
         });
         if (node) observer.current.observe(node);
-    }, [backgroundLoading, currentPage, hasMoreDecisions, initialLoading, loadDecisions, loadingMore]);
+    }, [backgroundLoading, currentPage, expiresWithin, hasMoreDecisions, initialLoading, loadDecisions, loadingMore]);
 
     // Sync "q" param to filter state
     useEffect(() => {
@@ -1111,7 +1158,7 @@ export function Decisions() {
             page: 1,
             preserveLoadedPages: true,
             refreshConfig: true,
-        }).finally(() => setFacetRefreshKey((key) => key + 1));
+        }).finally(() => setFacetRefreshKey(refreshSignal));
     }, [refreshSignal]);
 
     useEffect(() => {
@@ -1354,6 +1401,25 @@ export function Decisions() {
         setSearchParams(next);
     };
 
+    const changeExpiryWindow = (window: DecisionExpiryWindow | undefined) => {
+        // An explicit expiration facet could otherwise contradict the window.
+        if (window && compiledSearch.ok && quickFilterCompatibility.compatible) {
+            const status = getSearchFacetSelection(compiledSearch.ast, 'status');
+            if (status.included.length || status.excluded.length) {
+                applyFacetSelection('status', { included: [], excluded: [] }, window);
+                return;
+            }
+        }
+        const next = new URLSearchParams(searchParams);
+        if (window) {
+            next.set('expires_within', window);
+            next.delete('include_expired');
+        } else {
+            next.delete('expires_within');
+        }
+        setSearchParams(next);
+    };
+
     const toggleDuplicates = () => {
         const next = new URLSearchParams(searchParams);
         if (showDuplicates) next.delete('hide_duplicates');
@@ -1397,6 +1463,17 @@ export function Decisions() {
         ? filteredDecisions.filter((decision) => !visibleExpiredDecisionIds.has(decisionKey(decision)))
         : filteredDecisions;
     const visibleTotal = totalDecisions - (filteredDecisions.length - visibleDecisions.length);
+
+    // Without a visible row nothing can be scrolled into view to load the next ones.
+    const needsRefill = Boolean(expiresWithin) && visibleTotal > 0 && filteredDecisions.length > 0
+        && visibleDecisions.length === 0 && !initialLoading && !backgroundLoading && !loadingMore;
+    useEffect(() => {
+        // Wait between attempts: with a fast browser clock, the new rows can look expired too.
+        if (!needsRefill || document.hidden || Math.abs(nowMs - lastRefillRef.current) < REFILL_INTERVAL_MS) return;
+        lastRefillRef.current = nowMs;
+        void loadDecisionsRef.current({ isBackground: true, automatic: true });
+    }, [needsRefill, nowMs]);
+
     const selectedDecisionCount = selectedFilteredDecisionIds.length;
     const deleteActionTitle = pendingDeleteAction?.kind === "single"
         ? t('pages.decisions.deleteDecisionTitle')
@@ -1482,6 +1559,26 @@ export function Decisions() {
                             <span className="hidden lg:inline">{t('pages.decisions.duplicates')}</span>
                         </button>
                     )}
+                    <div
+                        className={`${visibilityButtonClass} relative has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-primary-500 ${expiresWithin ? 'bg-primary-50! text-primary-700! dark:bg-primary-900/40! dark:text-primary-300!' : ''}`}
+                        title={t('pages.decisions.expiresWithin')}
+                    >
+                        {/* Phones have room for either the icon or the selected window. */}
+                        <Clock size={18} className={expiresWithin ? 'max-sm:hidden' : ''} aria-hidden="true" />
+                        <span className={expiresWithin ? '' : 'hidden lg:inline'} aria-hidden="true">
+                            {expiresWithin ?? t('tableColumns.expiration')}
+                        </span>
+                        {/* The native select covers the segment, so phones open their own picker. */}
+                        <select
+                            aria-label={t('tableColumns.expiration')}
+                            value={expiresWithin ?? ''}
+                            onChange={(event) => changeExpiryWindow(getDecisionExpiryWindow(event.target.value))}
+                            className="absolute inset-0 h-full w-full cursor-pointer bg-white text-base text-gray-900 opacity-0 dark:bg-gray-800 dark:text-gray-100"
+                        >
+                            <option value="">{t('common.all')}</option>
+                            {DECISION_EXPIRY_WINDOWS.map((window) => <option key={window} value={window}>{window}</option>)}
+                        </select>
+                    </div>
                 </div>
                 <div className="contents sm:ml-auto sm:flex sm:min-w-0 sm:flex-1 sm:items-start sm:justify-end sm:gap-2 lg:ml-2">
                     <CollapsibleSearchControls
@@ -1540,9 +1637,6 @@ export function Decisions() {
                     {/* On phones the result count gets its own row below the buttons */}
                     <div className="order-last flex basis-full flex-wrap items-center gap-x-2 gap-y-1 sm:contents">
                         <span className="mr-auto">{summaryText}</span>
-                        {expiresWithin && (
-                            <FilterContextAction label={`${t('pages.decisions.expiresWithin')} ${expiresWithin}`} onClear={() => removeParam('expires_within')} />
-                        )}
                         {alertIdFilter && (
                             <FilterContextAction label={`${t('tableColumns.alert')} #${alertIdFilter.split(',').join(', #')}`} onClear={() => removeParam('alert_id')} />
                         )}
