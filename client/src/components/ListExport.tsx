@@ -66,7 +66,7 @@ function ListExportContent({ page, filters, visibleColumns, instanceNames, group
             .map((field) => field.id),
     ));
     // The page hides both by default, which would silently drop most of a past period's bans.
-    const [includeExpired, setIncludeExpired] = useState(filters.include_expired === 'true');
+    const [includeExpired, setIncludeExpired] = useState(!filters.expires_within && filters.include_expired === 'true');
     const [includeDuplicates, setIncludeDuplicates] = useState(filters.hide_duplicates === 'false');
     const [starting, setStarting] = useState(false);
     const [count, setCount] = useState<{ query: string; total: number } | null>(null);
@@ -103,6 +103,7 @@ function ListExportContent({ page, filters, visibleColumns, instanceNames, group
     if (filters.q) activeFilters.push({ label: t('common.search'), value: filters.q });
     if (filters.dateStart) activeFilters.push({ label: t('components.quickFilters.from'), value: filters.dateStart.replace('T', ' ') });
     if (filters.dateEnd) activeFilters.push({ label: t('components.quickFilters.to'), value: filters.dateEnd.replace('T', ' ') });
+    if (filters.expires_within) activeFilters.push({ label: t('pages.decisions.expiresWithin'), value: filters.expires_within });
     if (filters.alert_id) activeFilters.push({ label: t('tableColumns.alert'), value: filters.alert_id.split(',').map((id) => `#${id}`).join(', ') });
     if (filters.simulation) {
         activeFilters.push({ label: t('pages.dashboard.simulation'), value: t(filters.simulation === 'live' ? 'common.live' : 'pages.dashboard.simulation') });
@@ -148,10 +149,12 @@ function ListExportContent({ page, filters, visibleColumns, instanceNames, group
 
             {page === 'decisions' && (
                 <div className="space-y-2">
-                    <label className={checkboxLabelClass}>
-                        <input type="checkbox" className={checkboxClass} checked={includeExpired} disabled={starting} onChange={(event) => setIncludeExpired(event.target.checked)} />
-                        {t('components.export.includeExpired')}
-                    </label>
+                    {!filters.expires_within && (
+                        <label className={checkboxLabelClass}>
+                            <input type="checkbox" className={checkboxClass} checked={includeExpired} disabled={starting} onChange={(event) => setIncludeExpired(event.target.checked)} />
+                            {t('components.export.includeExpired')}
+                        </label>
+                    )}
                     {/* The decisions of an alert are always listed with their duplicates. */}
                     {!filters.alert_id && (
                         <label className={checkboxLabelClass}>

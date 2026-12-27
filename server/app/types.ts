@@ -52,6 +52,7 @@ export interface DecisionListFilters {
   dateEnd: string;
   simulation: string;
   showDuplicates: boolean;
+  expiresWithinMs?: number;
   timezoneOffsetMinutes: number;
   timeZone: string | null;
 }

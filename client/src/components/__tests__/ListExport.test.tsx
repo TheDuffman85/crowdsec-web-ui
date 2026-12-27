@@ -62,6 +62,20 @@ describe('ListExport', () => {
     expect(screen.queryByRole('button', { name: 'Download' })).not.toBeInTheDocument();
   });
 
+  test('shows and exports the active expiry window without offering expired decisions', async () => {
+    const user = userEvent.setup();
+    const { url, click } = stubDownload();
+    renderExport({ filters: { expires_within: '1h' } });
+    await user.click(screen.getByRole('button', { name: 'Export' }));
+    expect(screen.getByText('Expires within')).toBeInTheDocument();
+    expect(screen.getByText('1h')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'Include expired decisions' })).not.toBeInTheDocument();
+    expect(fetchDecisionsPaginated).toHaveBeenCalledWith(1, 10, { expires_within: '1h' });
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(url().searchParams.get('expires_within')).toBe('1h');
+  });
+
   test('starts with the expired and duplicate setting of the page and can turn it off', async () => {
     const user = userEvent.setup();
     const { url, click } = stubDownload();

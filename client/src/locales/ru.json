@@ -1093,6 +1093,7 @@
   "pages.decisions.duration": "Длительность",
   "pages.decisions.durationPresets": "Готовые длительности",
   "pages.decisions.durationDefaultHint": "По умолчанию: {duration}. Или введите другое значение, например 30m, 3d или 90d.",
+  "pages.decisions.expiresWithin": "Истекает в течение",
   "pages.decisions.expired": "(Истекло)",
   "pages.decisions.filterPlaceholder": "Фильтр решений...",
   "pages.decisions.loading": "Загрузка решений...",

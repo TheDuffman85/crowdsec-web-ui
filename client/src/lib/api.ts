@@ -45,6 +45,7 @@ import type {
   UpsertNotificationRuleRequest,
 } from '../types';
 import type { DismissedFinding } from '../../../shared/statistics';
+import { BACKGROUND_READ_HEADER } from '../../../shared/contracts';
 import { apiUrl } from './basePath';
 import { sessionFetch } from './sessionFetch';
 
@@ -179,12 +180,17 @@ export async function fetchDecisionsPaginated(
     page: number,
     pageSize = 50,
     filters?: Record<string, string>,
+    options: { background?: boolean } = {},
 ): Promise<PaginatedResponse<DecisionListItem>> {
     const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
     for (const [key, value] of Object.entries(filters ?? {})) {
         if (value) params.set(key, value);
     }
-    return fetchJson<PaginatedResponse<DecisionListItem>>(`/api/decisions?${params.toString()}`, undefined, 'Failed to fetch decisions');
+    return fetchJson<PaginatedResponse<DecisionListItem>>(
+        `/api/decisions?${params.toString()}`,
+        options.background ? { headers: { [BACKGROUND_READ_HEADER]: '1' } } : undefined,
+        'Failed to fetch decisions',
+    );
 }
 
 export async function fetchFacet(
