@@ -13,7 +13,7 @@ import { Badge } from "../components/ui/Badge";
 import { TabPanel, Tabs, type TabItem } from "../components/ui/Tabs";
 import { useRefresh } from "../contexts/useRefresh";
 import { useOptionalToast } from "../contexts/useToast";
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateLanguagePreference, updateThemePreference, updateManualDecisionDefaultDuration, updateManualDecisionScenarios, updateManualRefreshSetting, updateMetricsSidebarPreference } from "../lib/api";
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateLanguagePreference, updateThemePreference, updateManualDecisionDefaultDuration, updateManualDecisionScenarios, updateManualRefreshSetting, updateIpInspectorSetting, updateMetricsSidebarPreference } from "../lib/api";
 import { DEFAULT_MANUAL_DECISION_DURATION, DEFAULT_MANUAL_DECISION_SCENARIO, isValidDecisionScenario, isValidDefaultDecisionDuration, type ManagedSettingSource } from "../../../shared/contracts";
 import { apiUrl, withBasePath } from "../lib/basePath";
 import { sessionFetch } from "../lib/sessionFetch";
@@ -69,6 +69,7 @@ const METRICS_SIDEBAR_PREFERENCE_EVENT = 'metrics-sidebar-preference-changed';
 const ALLOWLISTS_SIDEBAR_PREFERENCE_EVENT = 'allowlists-sidebar-preference-changed';
 const STATISTICS_SIDEBAR_PREFERENCE_EVENT = 'statistics-sidebar-preference-changed';
 const MANUAL_REFRESH_SETTING_EVENT = 'manual-refresh-setting-changed';
+const IP_INSPECTOR_SETTING_EVENT = 'ip-inspector-setting-changed';
 
 interface PasskeySummary {
     id: number;
@@ -164,6 +165,7 @@ export function Settings() {
     const [themePreference, setThemePreference] = useState<ThemeMode | null>(null);
     const [refreshInterval, setRefreshInterval] = useState(intervalMs);
     const [manualRefreshEnabled, setManualRefreshEnabled] = useState(false);
+    const [ipInspectorEnabled, setIpInspectorEnabled] = useState(true);
     const [metricsSidebarVisible, setMetricsSidebarVisible] = useState(true);
     const [allowlistsSidebarVisible, setAllowlistsSidebarVisible] = useState(true);
     const [statisticsSidebarVisible, setStatisticsSidebarVisible] = useState(true);
@@ -224,6 +226,7 @@ export function Settings() {
                     setConfig(nextConfig);
                     setRefreshInterval(nextConfig.refresh_interval);
                     setManualRefreshEnabled(nextConfig.manual_refresh_enabled === true);
+                    setIpInspectorEnabled(nextConfig.ip_inspector_enabled !== false);
                     setMetricsSidebarVisible(nextConfig.metrics_sidebar_visible !== false);
                     setAllowlistsSidebarVisible(nextConfig.allowlists_sidebar_visible !== false);
                     setStatisticsSidebarVisible(nextConfig.statistics_sidebar_visible !== false);
@@ -326,6 +329,7 @@ export function Settings() {
     const hasRefreshChange = refreshInterval !== intervalMs;
     const savedManualRefreshEnabled = config?.manual_refresh_enabled === true;
     const hasManualRefreshChange = manualRefreshEnabled !== savedManualRefreshEnabled;
+    const hasIpInspectorChange = ipInspectorEnabled !== (config?.ip_inspector_enabled !== false);
     const savedMetricsSidebarVisible = config?.metrics_sidebar_visible !== false;
     const hasMetricsSidebarChange = metricsSidebarVisible !== savedMetricsSidebarVisible;
     const hasAllowlistsSidebarChange = allowlistsSidebarVisible !== (config?.allowlists_sidebar_visible !== false);
@@ -335,6 +339,7 @@ export function Settings() {
     const passwordLoginManaged = authSettings?.passwordLoginManaged === true;
     const refreshIntervalSource = config?.managed_settings?.refresh_interval;
     const manualRefreshSource = config?.managed_settings?.manual_refresh_enabled;
+    const ipInspectorSource = config?.managed_settings?.ip_inspector_enabled;
     const allowlistsSidebarSource = config?.managed_settings?.allowlists_sidebar_visible;
     const metricsSidebarSource = config?.managed_settings?.metrics_sidebar_visible;
     const statisticsSidebarSource = config?.managed_settings?.statistics_sidebar_visible;
@@ -430,6 +435,14 @@ export function Settings() {
                     manual_refresh_enabled: payload.manual_refresh_enabled,
                 } : current);
                 window.dispatchEvent(new Event(MANUAL_REFRESH_SETTING_EVENT));
+            }
+            if (canManageSettings && hasIpInspectorChange) {
+                const payload = await updateIpInspectorSetting({ enabled: ipInspectorEnabled });
+                setConfig((current) => current ? {
+                    ...current,
+                    ip_inspector_enabled: payload.ip_inspector_enabled,
+                } : current);
+                window.dispatchEvent(new Event(IP_INSPECTOR_SETTING_EVENT));
             }
             if (canManageSettings && hasDefaultDecisionDurationChange && defaultDecisionDurationValid) {
                 const payload = await updateManualDecisionDefaultDuration({ duration: normalizedDefaultDecisionDuration });
@@ -1259,6 +1272,28 @@ export function Settings() {
                                             </div>
                                             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                                 {t("pages.settings.enableManualRefreshHelp")}
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <div className="flex items-start gap-4 rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
+                                        <Switch
+                                            id="settings-ip-inspector"
+                                            checked={ipInspectorEnabled}
+                                            onCheckedChange={setIpInspectorEnabled}
+                                            disabled={!canManageSettings || isSaving || Boolean(ipInspectorSource)}
+                                        />
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5">
+                                                <label htmlFor="settings-ip-inspector" className={labelClass}>
+                                                    {t("pages.settings.enableIpInspector")}
+                                                </label>
+                                                {renderManagedLock(ipInspectorSource)}
+                                            </div>
+                                            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                                {t("pages.settings.enableIpInspectorHelp")}
                                             </p>
                                         </div>
                                     </div>

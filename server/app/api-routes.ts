@@ -1,4 +1,6 @@
 import type { Hono } from 'hono';
+import { isIP } from 'node:net';
+import { inspectDecisions } from './ip-inspector';
 import type {
   AddDecisionRequest,
   AlertRecord,
@@ -10,6 +12,7 @@ import type {
   BulkDeleteRequest,
   CleanupByIpRequest,
   ConfigResponse,
+  IpInspection,
   ManualDecisionLookupRequest,
   ManualDecisionLookupResponse,
   CrowdsecMetricsResponse,
@@ -22,6 +25,7 @@ import type {
   UpdateManualDecisionScenariosRequest,
   UpdateManualDecisionDefaultDurationRequest,
   UpdateManualRefreshSettingRequest,
+  UpdateIpInspectorSettingRequest,
   UpdateMetricsSidebarPreferenceRequest,
   UpdateAllowlistsSidebarPreferenceRequest,
   UpdateStatisticsSidebarPreferenceRequest,
@@ -55,6 +59,7 @@ type AnyError = Error & {
 export interface ApiRouteState {
   refreshIntervalMs: number;
   manualRefreshEnabled: boolean;
+  ipInspectorEnabled: boolean;
   metricsSidebarVisible: boolean;
   allowlistsSidebarVisible: boolean;
   statisticsSidebarVisible: boolean;
@@ -101,6 +106,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
   const state = dependencies.state;
   const instanceAccess = dependencies.instanceAccess;
   const {
+    acquirePublishedRevisionRead,
     ALERT_FACET_FIELDS,
     DECISION_FACET_FIELDS,
     analyticsQueryWorker,
@@ -194,6 +200,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,
     saveStatisticsSidebarVisible,
+    saveIpInspectorEnabled,
     savePersistedConfig,
     startRefreshScheduler,
     syncStatus,
@@ -804,6 +811,9 @@ const managedConfigSettings: Partial<Record<ManagedConfigSetting, ManagedSetting
   ...(config.manualRefreshEnabledManaged
     ? { manual_refresh_enabled: resolveManagedSettingSource(config.configEnvironmentOverrides, 'crowdsec.sync.manualRefreshEnabled') }
     : {}),
+  ...(config.ipInspectorEnabledManaged
+    ? { ip_inspector_enabled: resolveManagedSettingSource(config.configEnvironmentOverrides, 'ui.ipInspectorEnabled') }
+    : {}),
   ...(config.manualDecisionDefaultDuration
     ? { manual_decision_default_duration: resolveManagedSettingSource(config.configEnvironmentOverrides, 'crowdsec.manualDecisions.defaultDuration') }
     : {}),
@@ -863,6 +873,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     refresh_interval: state.refreshIntervalMs,
     manual_refresh_enabled: state.manualRefreshEnabled,
     managed_settings: managedConfigSettings,
+    ip_inspector_enabled: state.ipInspectorEnabled,
     current_interval_name: getIntervalName(state.refreshIntervalMs),
     lapi_status: limited ? lapiClients.get(instances[0].id)!.getStatus() : lapiClient.getStatus(),
     instances: instances.map(instanceSummary),
@@ -1195,6 +1206,28 @@ app.put(`${config.basePath}/api/config/refresh-interval`, ensureAuth, async (con
   } catch (error: any) {
     console.error('Error updating refresh interval:', error.message);
     return context.json({ error: 'Failed to update refresh interval' }, 500);
+  }
+});
+
+app.put(`${config.basePath}/api/config/ip-inspector`, ensureAuth, async (context) => {
+  const readOnlyResponse = ensureCanManageSettings(context);
+  if (readOnlyResponse) return readOnlyResponse;
+  if (config.ipInspectorEnabledManaged) return managedByConfigResponse(context, 'IP Inspector');
+
+  try {
+    const body = await context.req.json<UpdateIpInspectorSettingRequest>();
+    if (typeof body.enabled !== 'boolean') {
+      return context.json({ error: 'enabled must be a boolean' }, 400);
+    }
+
+    await syncWorker.runExclusive(() => saveIpInspectorEnabled(database, body.enabled));
+    state.ipInspectorEnabled = body.enabled;
+    console.log(`IP Inspector ${body.enabled ? 'enabled' : 'disabled'}`);
+
+    return context.json({ success: true, ip_inspector_enabled: body.enabled });
+  } catch (error: any) {
+    console.error('Error updating IP Inspector setting:', error.message);
+    return context.json({ error: 'Failed to update IP Inspector setting' }, 500);
   }
 });
 
@@ -1708,6 +1741,52 @@ app.get(`${config.basePath}/api/stats/decisions`, ensureAuth, ensurePublishedRev
     }
     console.error('Error serving stats decisions from database:', error.message);
     return context.json({ error: 'Failed to retrieve decision statistics' }, 500);
+  }
+});
+
+// Read the decision snapshot without holding a publication lock across live LAPI requests.
+app.get(`${config.basePath}/api/ip-inspector`, ensureAuth, async (context) => {
+  if (!state.ipInspectorEnabled) return context.json({ error: 'IP Inspector is disabled', code: 'IP_INSPECTOR_DISABLED' }, 403);
+  const ip = context.req.query('ip')?.trim() || '';
+  if (ip.includes('%') || !isIP(ip)) return context.json({ error: 'A single IPv4 or IPv6 address is required' }, 400);
+  const instances = instanceAccess.resolve(context, context.req.query('instance'));
+  if (!instances?.length) return context.json(UNKNOWN_INSTANCE, 404);
+
+  try {
+    await prepareOnDemandRefresh(context);
+    await prepareReadCache('IP inspector');
+    const readSnapshot = async () => {
+      const release = await acquirePublishedRevisionRead();
+      try {
+        const decisions = await inspectDecisions(analyticsQueryWorker, instances.map(({ id }) => id), ip, config.simulationsEnabled);
+        return instances.map(({ id, name, icon }) => {
+          const syncedThrough = state.instanceCoverage.get(id) ?? null;
+          const sync = instanceSyncStatuses.get(id);
+          return {
+            instance_id: id,
+            instance_name: name,
+            instance_icon: icon,
+            synced_through: syncedThrough,
+            incomplete: !syncedThrough || !state.cache.isInitialized || state.historicalInstanceSyncPending.has(id)
+              || (sync?.state === 'idle' && !state.cache.isComplete) || sync?.isSyncing === true
+              || sync?.state === 'partial' || sync?.state === 'failed' || !lapiClients.get(id)!.getStatus().isConnected,
+            decisions: decisions.get(id) ?? [],
+          };
+        });
+      } finally {
+        release();
+      }
+    };
+    const [snapshot, checks] = await Promise.all([readSnapshot(), allowlistService.checkValue(instances, ip)]);
+    const results = snapshot.map((instance, index) => {
+      const { status, allowlisted, reason } = checks.results[index];
+      return { ...instance, allowlist: { status, allowlisted, reason } };
+    });
+    context.header('Cache-Control', 'private, no-store');
+    return context.json({ ip, instances: results } satisfies IpInspection);
+  } catch (error) {
+    if (error instanceof QueryWorkerTimeoutError) return context.json({ error: 'IP inspection timed out' }, 504);
+    return context.json({ error: 'Failed to inspect IP' }, 500);
   }
 });
 

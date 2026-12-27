@@ -75,6 +75,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `ui.allowlistsSidebarVisible` | `true` | Shows the Allowlists sidebar link. The `/allowlists` route remains available when hidden. Omit to let each user choose in Settings > Profile. | `CONFIG_UI_ALLOWLISTS_SIDEBAR_VISIBLE` |
 | `ui.statisticsSidebarVisible` | `true` | Shows the Statistics sidebar link. The `/statistics` route remains available when hidden. Omit to let each user choose in Settings > Profile. | `CONFIG_UI_STATISTICS_SIDEBAR_VISIBLE` |
 | `ui.metricsSidebarVisible` | `true` | Shows the Metrics sidebar link. The `/metrics` route remains available when Prometheus metrics are configured. Omit to let each user choose in Settings > Profile. | `CONFIG_UI_METRICS_SIDEBAR_VISIBLE` |
+| `ui.ipInspectorEnabled` | `true` | Enables the IP Inspector. `false` removes its sidebar link, page, icons in Alerts and Decisions, and API. Omit to manage it in Settings > General. | `CONFIG_UI_IP_INSPECTOR_ENABLED` |
 | `ui.syncWarningVisible` | `false` | Shows a warning on the Dashboard, Alerts, and Decisions pages when the selected instance's last sync ended partial or failed, because searches and counts may then miss records. | `CONFIG_UI_SYNC_WARNING_VISIBLE` |
 | `updates.enabled` | `true` in packaged images | Enables the built-in update check. | `CONFIG_UPDATES_ENABLED` |
 

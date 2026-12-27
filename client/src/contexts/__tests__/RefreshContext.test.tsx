@@ -668,3 +668,28 @@ describe('RefreshContext', () => {
     spy.mockRestore();
   });
 });
+
+describe('IP Inspector availability', () => {
+  function Availability() {
+    return <span data-testid="inspector">{String(useRefresh().ipInspectorEnabled)}</span>;
+  }
+
+  test.each([
+    ['is off when the config disables it', { ip_inspector_enabled: false }, 'false'],
+    ['is on when the config enables it', { ip_inspector_enabled: true }, 'true'],
+    ['stays reachable when the first config request fails', null, 'true'],
+  ])('is unknown at first and %s', async (_case, setting, expected) => {
+    const config = await fetchConfig();
+    let settle = () => {};
+    vi.mocked(fetchConfig).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => setting ? resolve({ ...config, ...setting }) : reject(new Error('offline'));
+    }));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(fetchConfig).mockClear();
+    render(<RefreshProvider><Availability /></RefreshProvider>);
+    await waitFor(() => expect(fetchConfig).toHaveBeenCalled());
+    expect(screen.getByTestId('inspector')).toHaveTextContent('undefined');
+    await act(async () => settle());
+    expect(screen.getByTestId('inspector')).toHaveTextContent(expected);
+  });
+});

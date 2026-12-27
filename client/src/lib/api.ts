@@ -22,6 +22,7 @@ import type {
   DecisionListItem,
   FacetField,
   FacetResponse,
+  IpInspection,
   InstanceEntityRef,
   ManualDecisionScenarioSettings,
   MultiInstanceOperationResponse,
@@ -41,6 +42,7 @@ import type {
   UpdateManualDecisionScenariosRequest,
   UpdateManualDecisionDefaultDurationRequest,
   UpdateManualRefreshSettingRequest,
+  UpdateIpInspectorSettingRequest,
   UpsertNotificationChannelRequest,
   UpsertNotificationRuleRequest,
 } from '../types';
@@ -461,6 +463,14 @@ export async function fetchAllowlistEntries(
     );
 }
 
+export function inspectIp(ip: string, instance: string, signal: AbortSignal): Promise<IpInspection> {
+    return fetchJson<IpInspection>(
+        `/api/ip-inspector?${new URLSearchParams({ ip, instance })}`,
+        { signal, cache: 'no-store' },
+        'Failed to inspect IP',
+    );
+}
+
 export async function checkAllowlist(value: string, instanceScope: string): Promise<AllowlistCheckResponse> {
     return fetchJson<AllowlistCheckResponse>(
         `/api/allowlists/check?value=${encodeURIComponent(value)}&instance=${encodeURIComponent(instanceScope)}`,
@@ -530,6 +540,17 @@ export async function updateManualRefreshSetting(data: UpdateManualRefreshSettin
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
     }, 'Failed to update manual refresh setting');
+}
+
+export async function updateIpInspectorSetting(data: UpdateIpInspectorSettingRequest): Promise<{
+    success: boolean;
+    ip_inspector_enabled: boolean;
+}> {
+    return sendJson('/api/config/ip-inspector', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+    }, 'Failed to update IP Inspector setting');
 }
 
 export async function updateManualDecisionScenarios(data: UpdateManualDecisionScenariosRequest): Promise<{

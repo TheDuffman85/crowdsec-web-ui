@@ -5,6 +5,7 @@ import type { CrowdsecDatabase } from '../database';
 const METRICS_SIDEBAR_VISIBLE_META_KEY = 'metrics_sidebar_visible';
 const ALLOWLISTS_SIDEBAR_VISIBLE_META_KEY = 'allowlists_sidebar_visible';
 const STATISTICS_SIDEBAR_VISIBLE_META_KEY = 'statistics_sidebar_visible';
+const IP_INSPECTOR_ENABLED_META_KEY = 'ip_inspector_enabled';
 const MANUAL_DECISION_SCENARIOS_META_KEY = 'manual_decision_scenarios';
 const MANUAL_DECISION_DEFAULT_DURATION_META_KEY = 'manual_decision_default_duration';
 const NOTIFICATION_SECRET_KEY_META_KEY = 'notification_secret_key';
@@ -52,6 +53,20 @@ export function loadStatisticsSidebarVisible(database: CrowdsecDatabase): boolea
 
 export function saveStatisticsSidebarVisible(database: CrowdsecDatabase, visible: boolean): void {
   database.setMeta(STATISTICS_SIDEBAR_VISIBLE_META_KEY, visible ? 'true' : 'false');
+}
+
+export function loadIpInspectorEnabled(database: CrowdsecDatabase): boolean {
+  try {
+    return database.getMeta(IP_INSPECTOR_ENABLED_META_KEY)?.value !== 'false';
+  } catch (error) {
+    console.error('Error loading IP Inspector setting from database:', error);
+    return true;
+  }
+}
+
+/** Throws when the value cannot be stored, so the caller does not report it as saved. */
+export function saveIpInspectorEnabled(database: CrowdsecDatabase, enabled: boolean): void {
+  database.setMeta(IP_INSPECTOR_ENABLED_META_KEY, enabled ? 'true' : 'false');
 }
 
 export function loadManualDecisionScenarios(database: CrowdsecDatabase): string[] {

@@ -728,7 +728,7 @@ export interface UpsertNotificationRuleRequest {
   config: NotificationRuleConfig;
 }
 
-export type ManagedConfigSetting = 'refresh_interval' | 'manual_refresh_enabled' | 'allowlists_sidebar_visible' | 'metrics_sidebar_visible' | 'statistics_sidebar_visible' | 'manual_decision_default_duration';
+export type ManagedConfigSetting = 'refresh_interval' | 'manual_refresh_enabled' | 'ip_inspector_enabled' | 'allowlists_sidebar_visible' | 'metrics_sidebar_visible' | 'statistics_sidebar_visible' | 'manual_decision_default_duration';
 
 /** Where the application config sets a value that Settings cannot change. */
 export interface ManagedSettingSource {
@@ -745,6 +745,8 @@ export interface ConfigResponse {
   lookback_days: number;
   refresh_interval: number;
   manual_refresh_enabled?: boolean;
+  /** Whether the IP Inspector page, its links and its API are available. */
+  ip_inspector_enabled?: boolean;
   /** Settings set by the application config, which Settings cannot change. */
   managed_settings?: Partial<Record<ManagedConfigSetting, ManagedSettingSource>>;
   current_interval_name: string;
@@ -794,6 +796,10 @@ export interface UpdateStatisticsSidebarPreferenceRequest {
 }
 
 export interface UpdateManualRefreshSettingRequest {
+  enabled: boolean;
+}
+
+export interface UpdateIpInspectorSettingRequest {
   enabled: boolean;
 }
 
@@ -1091,6 +1097,30 @@ export interface AllowlistCheckInstanceResult {
   /** CrowdSec's description of the matching entries, for example `10.0.0.0/8 from office (VPN)`. */
   reason?: string;
   error?: string;
+}
+
+export interface InspectedDecision {
+  id: string;
+  alert_id: string | null;
+  value: string;
+  type: string | null;
+  origin: string | null;
+  scenario: string | null;
+  stop_at: string;
+  simulated: boolean;
+}
+
+export interface IpInspection {
+  ip: string;
+  instances: Array<{
+    instance_id: string;
+    instance_name: string;
+    instance_icon?: string;
+    synced_through: string | null;
+    incomplete: boolean;
+    allowlist: Pick<AllowlistCheckInstanceResult, 'status' | 'allowlisted' | 'reason'>;
+    decisions: InspectedDecision[];
+  }>;
 }
 
 export interface AllowlistCheckResponse {
