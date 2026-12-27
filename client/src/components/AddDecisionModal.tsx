@@ -372,6 +372,16 @@ export function AddDecisionModal({
                                 {preset}
                             </button>
                         ))}
+                        <button
+                            type="button"
+                            disabled={inProgress}
+                            title="10 Jahre (3650d)"
+                            aria-pressed={sameDecisionDuration(decision.duration, '3650d')}
+                            onClick={() => updateDecision({ duration: '3650d' })}
+                            className="rounded-md border border-red-300 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 aria-pressed:border-red-500 aria-pressed:bg-red-50 aria-pressed:text-red-700 disabled:cursor-not-allowed disabled:opacity-60 dark:border-red-700/60 dark:text-red-400 dark:hover:bg-red-900/20 dark:aria-pressed:border-red-400 dark:aria-pressed:bg-red-900/40 dark:aria-pressed:text-red-300"
+                        >
+                            Permanent
+                        </button>
                     </div>
                     <p id="add-decision-duration-hint" className="text-xs text-gray-500 mt-1">{t('pages.decisions.durationDefaultHint', { duration: defaultDuration })}</p>
                 </div>

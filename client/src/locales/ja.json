@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "ダッシュボード",
   "components.sidebar.nav.decisions": "決定",
   "components.sidebar.nav.metrics": "メトリクス",
+  "components.sidebar.nav.nodes": "Nodes & Rules",
   "components.sidebar.nav.notifications": "通知",
   "components.sidebar.nav.settings": "設定",
   "components.sidebar.newVersion": "新しいバージョン",

@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "仪表盘",
   "components.sidebar.nav.decisions": "决策",
   "components.sidebar.nav.metrics": "指标",
+  "components.sidebar.nav.nodes": "Nodes & Rules",
   "components.sidebar.nav.notifications": "通知",
   "components.sidebar.nav.settings": "设置",
   "components.sidebar.newVersion": "新版本",

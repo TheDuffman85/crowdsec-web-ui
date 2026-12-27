@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "لوحة التحكم",
   "components.sidebar.nav.decisions": "القرارات",
   "components.sidebar.nav.metrics": "المقاييس",
+  "components.sidebar.nav.nodes": "Nodes & Rules",
   "components.sidebar.nav.notifications": "الإشعارات",
   "components.sidebar.nav.settings": "الإعدادات",
   "components.sidebar.newVersion": "إصدار جديد",

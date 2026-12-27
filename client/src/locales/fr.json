@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "Tableau de bord",
   "components.sidebar.nav.decisions": "Décisions",
   "components.sidebar.nav.metrics": "Métriques",
+  "components.sidebar.nav.nodes": "Nodes & Rules",
   "components.sidebar.nav.notifications": "Notifications",
   "components.sidebar.nav.settings": "Paramètres",
   "components.sidebar.newVersion": "Nouvelle version",

@@ -20,6 +20,7 @@ const Decisions = lazy(async () => ({ default: (await import('./pages/Decisions'
 const Allowlists = lazy(async () => ({ default: (await import('./pages/Allowlists')).Allowlists }));
 const Metrics = lazy(async () => ({ default: (await import('./pages/Metrics')).Metrics }));
 const Notifications = lazy(async () => ({ default: (await import('./pages/Notifications')).Notifications }));
+const Nodes = lazy(async () => ({ default: (await import('./pages/Nodes')).Nodes }));
 const Settings = lazy(async () => ({ default: (await import('./pages/Settings')).Settings }));
 const Login = lazy(async () => ({ default: (await import('./pages/Login')).Login }));
 const Setup = lazy(async () => ({ default: (await import('./pages/Setup')).Setup }));
@@ -133,6 +134,14 @@ function ProtectedAppShell() {
             element={(
               <Suspense fallback={<RouteFallback />}>
                 <Notifications />
+              </Suspense>
+            )}
+          />
+          <Route
+            path="nodes"
+            element={(
+              <Suspense fallback={<RouteFallback />}>
+                <Nodes />
               </Suspense>
             )}
           />

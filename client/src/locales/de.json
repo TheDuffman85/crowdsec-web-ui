@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "Dashboard",
   "components.sidebar.nav.decisions": "Entscheidungen",
   "components.sidebar.nav.metrics": "Metriken",
+  "components.sidebar.nav.nodes": "Nodes & Regeln",
   "components.sidebar.nav.notifications": "Benachrichtigungen",
   "components.sidebar.nav.settings": "Einstellungen",
   "components.sidebar.newVersion": "Neue Version",

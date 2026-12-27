@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "डैशबोर्ड",
   "components.sidebar.nav.decisions": "निर्णय",
   "components.sidebar.nav.metrics": "मेट्रिक्स",
+  "components.sidebar.nav.nodes": "Nodes & Rules",
   "components.sidebar.nav.notifications": "सूचनाएं",
   "components.sidebar.nav.settings": "सेटिंग्स",
   "components.sidebar.newVersion": "नया संस्करण",

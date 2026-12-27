@@ -1,0 +1,61 @@
+name: Build & Publish Go Node Agent
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'agent/**'
+      - '.github/workflows/agent-release.yml'
+  workflow_dispatch:
+
+jobs:
+  build-agent:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.24'
+          cache-dependency-path: agent/go.mod
+
+      - name: Run Go unit tests
+        working-directory: agent
+        run: go test -v -race ./...
+
+      - name: Build static Linux binaries (amd64 & arm64)
+        working-directory: agent
+        run: |
+          SHA8="$(echo "${GITHUB_SHA}" | cut -c1-8)"
+          BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.commitSHA=${SHA8} -X main.buildDate=${BUILD_DATE}" -o dist/crowdsec-node-agent-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.commitSHA=${SHA8} -X main.buildDate=${BUILD_DATE}" -o dist/crowdsec-node-agent-linux-arm64 .
+          (cd dist && sha256sum crowdsec-node-agent-linux-amd64 crowdsec-node-agent-linux-arm64 > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish agent binaries to GitHub Release (agent-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="agent-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              agent/dist/crowdsec-node-agent-linux-amd64 \
+              agent/dist/crowdsec-node-agent-linux-arm64 \
+              agent/dist/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              agent/dist/crowdsec-node-agent-linux-amd64 \
+              agent/dist/crowdsec-node-agent-linux-arm64 \
+              agent/dist/SHA256SUMS.txt \
+              --title "CrowdSec Node Agent (Go Binary)" \
+              --notes "Static Linux amd64 & arm64 binaries for \`crowdsec-node-agent\`. Install with:\n\`\`\`bash\ncurl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/agent/install.sh | sudo bash\n\`\`\`"
+          fi

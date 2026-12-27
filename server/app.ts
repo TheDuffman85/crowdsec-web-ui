@@ -87,6 +87,8 @@ import { registerTelegramRoutes } from './telegram/routes';
 import type { MqttOpen } from './mqtt/client';
 import { registerMqttRoutes } from './mqtt/routes';
 import { createMqttService } from './mqtt/service';
+import { registerAgentRoutes } from './agent/routes';
+import { registerCloudflareRoutes } from './cloudflare/routes';
 import { registerExportRoutes } from './app/export-routes';
 import { registerFilteredExportRoutes } from './app/filtered-export-routes';
 import { createAllowlistService, registerAllowlistRoutes, type AllowlistService } from './app/allowlists';
@@ -1515,6 +1517,27 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     app,
     basePath: config.basePath,
     service: mqttService,
+    auth: dashboardAuth,
+    auditLog,
+    ensureCanManageSettings,
+  });
+
+  registerAgentRoutes({
+    app,
+    basePath: config.basePath,
+    instances: config.instances.map((instance) => ({ id: instance.id, name: instance.name })),
+    database,
+    secretStore: notificationSecretStore,
+    auth: dashboardAuth,
+    auditLog,
+    ensureCanManageSettings,
+  });
+
+  registerCloudflareRoutes({
+    app,
+    basePath: config.basePath,
+    database,
+    secretStore: notificationSecretStore,
     auth: dashboardAuth,
     auditLog,
     ensureCanManageSettings,

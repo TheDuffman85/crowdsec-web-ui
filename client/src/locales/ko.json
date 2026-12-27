@@ -316,6 +316,7 @@
   "components.sidebar.nav.dashboard": "대시보드",
   "components.sidebar.nav.decisions": "결정",
   "components.sidebar.nav.metrics": "메트릭",
+  "components.sidebar.nav.nodes": "Nodes & Rules",
   "components.sidebar.nav.notifications": "알림",
   "components.sidebar.nav.settings": "설정",
   "components.sidebar.newVersion": "새 버전",
