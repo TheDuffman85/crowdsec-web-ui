@@ -8,7 +8,12 @@ export interface PaginationMeta {
   total: number;
   total_pages: number;
   unfiltered_total: number;
+  /** When the server evaluated a page of an expiry window. Rows ending by then are not counted. */
+  as_of?: string;
 }
+
+/** Marks reads a page repeats by itself: they neither count as activity nor start a synchronization. */
+export const BACKGROUND_READ_HEADER = 'X-Background-Read';
 
 export interface PaginatedResponse<T> {
   data: T[];

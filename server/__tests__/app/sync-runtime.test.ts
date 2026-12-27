@@ -93,7 +93,7 @@ describe('createApp synchronization runtime', () => {
     }
   });
 
-  test('ignores health checks when deciding whether the refresh scheduler is idle', async () => {
+  test('ignores health checks and automatic reads when deciding whether the refresh scheduler is idle', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-07-15T06:00:00.000Z'));
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -121,6 +121,10 @@ describe('createApp synchronization runtime', () => {
       expect(basePathHealth.status).toBe(200);
       await controller.fetch(new Request('http://localhost/api/health/lapi'));
       await controller.fetch(new Request('http://localhost/crowdsec/api/health/lapi'));
+      const automaticRead = await controller.fetch(new Request('http://localhost/crowdsec/api/decisions?page=1&expires_within=1h', {
+        headers: { 'X-Background-Read': '1' },
+      }));
+      expect(automaticRead.status).toBe(200);
 
       await vi.advanceTimersByTimeAsync(59_001);
 
@@ -136,6 +140,32 @@ describe('createApp synchronization runtime', () => {
       controller.stopBackgroundTasks();
       logSpy.mockRestore();
       vi.useRealTimers();
+      database.close();
+      destroyTempDir();
+    }
+  });
+
+  test('does not synchronize for automatic reads in manual refresh mode', async () => {
+    let lapiReads = 0;
+    const { controller, database } = createController({
+      env: { CROWDSEC_REFRESH_INTERVAL: '0' },
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+      fetchResolver: (url) => {
+        if (!url.includes('/v1/alerts?')) return undefined;
+        lapiReads += 1;
+        return Response.json([]);
+      },
+    });
+    try {
+      const list = (headers: Record<string, string>) => controller.fetch(
+        new Request('http://localhost/crowdsec/api/decisions?page=1&expires_within=1h', { headers }),
+      );
+      expect((await list({ 'X-Background-Read': '1' })).status).toBe(200);
+      expect(lapiReads).toBe(0);
+      expect((await list({})).status).toBe(200);
+      expect(lapiReads).toBeGreaterThan(0);
+    } finally {
+      controller.stopBackgroundTasks();
       database.close();
       destroyTempDir();
     }

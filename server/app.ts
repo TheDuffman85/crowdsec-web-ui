@@ -145,6 +145,7 @@ import {
   parseRecordExtras,
   readExtraString,
   readExtraStringArray,
+  isBackgroundRead,
   isDecisionListItemExpired,
   toPaginatedResponse,
   toSearchErrorResponse,
@@ -1532,7 +1533,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
 
   const ensurePublishedRevisionRead = async (context: HonoContext, next: HonoNext) => {
-    if (refreshIntervalMs === 0) {
+    if (refreshIntervalMs === 0 && !isBackgroundRead(context)) {
       await updateCache({ skipIfBusy: true });
       context.set(onDemandRefreshPreparedContextKey, true);
     }
