@@ -9,6 +9,8 @@ import { BrandingContext } from '../../contexts/branding-context';
 import { DEFAULT_BRANDING } from '../../lib/branding';
 import { updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference } from '../../lib/api';
 
+let ipInspectorEnabled: boolean | undefined = true;
+
 vi.mock('../../contexts/useRefresh', () => ({
   useRefresh: () => ({
     intervalMs: 0,
@@ -17,6 +19,7 @@ vi.mock('../../contexts/useRefresh', () => ({
     lastUpdated: null,
     refreshSignal: 0,
     isSyncing: false,
+    ipInspectorEnabled,
   }),
 }));
 
@@ -77,9 +80,22 @@ describe('Sidebar', () => {
   });
 
   afterEach(() => {
+    ipInspectorEnabled = true;
     vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  test.each([true, false, undefined])('shows the IP Inspector link only once it is known to be enabled (%s)', async (enabled) => {
+    ipInspectorEnabled = enabled;
+    vi.mocked(useNotificationUnreadCount).mockReturnValue({
+      unreadCount: 0,
+      setUnreadCount: vi.fn(),
+      refreshUnreadCount: vi.fn(),
+    });
+    renderSidebar();
+    expect(screen.queryAllByRole('link', { name: 'IP Inspector' }).length > 0).toBe(enabled === true);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
   });
 
   test('leaves room for the default application name at full size', async () => {

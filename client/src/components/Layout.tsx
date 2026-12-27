@@ -78,6 +78,8 @@ export function Layout() {
                 return t('pages.alerts.title');
             case '/decisions':
                 return t('pages.decisions.title');
+            case '/ip-inspector':
+                return t('pages.ipInspector.title');
             case '/allowlists':
                 return t('pages.allowlists.title');
             case '/metrics':

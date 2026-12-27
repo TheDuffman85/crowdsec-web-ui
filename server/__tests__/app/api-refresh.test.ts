@@ -76,6 +76,76 @@ describe('createApp refresh API', () => {
     expect(await updatedConfig.json()).toEqual(expect.objectContaining({ manual_refresh_enabled: true }));
   });
 
+  test('keeps the IP Inspector on by default and blocks its API once disabled in settings', async () => {
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    const get = (route: string) => controller.fetch(new Request(`http://localhost/crowdsec/api${route}`));
+    const update = (enabled: unknown) => controller.fetch(new Request('http://localhost/crowdsec/api/config/ip-inspector', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }));
+
+    expect(await (await get('/config')).json()).toMatchObject({ ip_inspector_enabled: true });
+    // Enabled: the request reaches address validation.
+    expect((await get('/ip-inspector?ip=invalid')).status).toBe(400);
+    expect((await update('no')).status).toBe(400);
+
+    const disabled = await update(false);
+    expect(disabled.status).toBe(200);
+    expect(await disabled.json()).toEqual({ success: true, ip_inspector_enabled: false });
+    expect(database.getMeta('ip_inspector_enabled')?.value).toBe('false');
+    expect(await (await get('/config')).json()).toMatchObject({ ip_inspector_enabled: false });
+    const blocked = await get('/ip-inspector?ip=1.2.3.4');
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({ code: 'IP_INSPECTOR_DISABLED' });
+
+    // A new process reads the saved value.
+    const restarted = createController({ database });
+    expect(await (await restarted.controller.fetch(new Request('http://localhost/crowdsec/api/config'))).json()).toMatchObject({ ip_inspector_enabled: false });
+    restarted.controller.stopBackgroundTasks();
+    controller.stopBackgroundTasks();
+  });
+
+  test('reports a failed save of the IP Inspector setting and keeps the current state', async () => {
+    const { controller, database } = createController();
+    const setMeta = database.setMeta.bind(database);
+    vi.spyOn(database, 'setMeta').mockImplementation((key, value) => {
+      if (key === 'ip_inspector_enabled') throw new Error('database or disk is full');
+      return setMeta(key, value);
+    });
+    const update = await controller.fetch(new Request('http://localhost/crowdsec/api/config/ip-inspector', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    }));
+    expect(update.status).toBe(500);
+    const config = await controller.fetch(new Request('http://localhost/crowdsec/api/config'));
+    expect(await config.json()).toMatchObject({ ip_inspector_enabled: true });
+    controller.stopBackgroundTasks();
+  });
+
+  test('prefers the configured IP Inspector setting over the saved one and locks it', async () => {
+    const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
+    database.setMeta('ip_inspector_enabled', 'true');
+    const { controller } = createController({ env: { CONFIG_UI_IP_INSPECTOR_ENABLED: 'false' }, database });
+
+    const config = await controller.fetch(new Request('http://localhost/crowdsec/api/config'));
+    expect(await config.json()).toMatchObject({
+      ip_inspector_enabled: false,
+      managed_settings: { ip_inspector_enabled: { path: 'ui.ipInspectorEnabled', env: 'CONFIG_UI_IP_INSPECTOR_ENABLED' } },
+    });
+    const update = await controller.fetch(new Request('http://localhost/crowdsec/api/config/ip-inspector', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    }));
+    expect(update.status).toBe(409);
+    expect(await update.json()).toMatchObject({ code: 'MANAGED_BY_CONFIG' });
+    controller.stopBackgroundTasks();
+  });
+
   test('locks refresh settings that the application config sets', async () => {
     const database = new CrowdsecDatabase({ cachePath: path.join(tempDir, 'test.db') });
     // Values saved in Settings earlier no longer apply once the config sets them.

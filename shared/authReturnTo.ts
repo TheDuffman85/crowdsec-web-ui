@@ -1,5 +1,5 @@
 // Router-relative destinations; the server adds the deployment base path once.
-const RETURN_PATHS = new Set(['/', '/alerts', '/decisions', '/statistics', '/allowlists', '/metrics', '/notifications', '/settings']);
+const RETURN_PATHS = new Set(['/', '/alerts', '/decisions', '/ip-inspector', '/statistics', '/allowlists', '/metrics', '/notifications', '/settings']);
 
 export function readAuthReturnTo(value: string | null | undefined): string | null {
   if (!value || value.length > 2048 || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(value)) return null;

@@ -1,5 +1,5 @@
 import BetterSqlite3 from 'better-sqlite3';
-import { matchesIpSearchValue } from '../shared/search';
+import { createDecisionIpMatcher, matchesIpSearchValue } from '../shared/search';
 import { installTimestampedConsole } from './logging';
 import { SQLITE_MEMORY_PRAGMAS } from './sqlite-memory';
 import { withoutUnavailableIndexHints } from './query-index-fallback';
@@ -39,6 +39,7 @@ database.pragma('busy_timeout = 1000');
 for (const pragma of SQLITE_MEMORY_PRAGMAS) database.pragma(pragma);
 
 try {
+  database.function('decision_covers_ip', { deterministic: true }, createDecisionIpMatcher());
   database.function('matches_ip_search_value', { deterministic: true }, (candidate: unknown, value: unknown) =>
     matchesIpSearchValue(candidate as string | number | null | undefined, String(value ?? '')) ? 1 : 0,
   );

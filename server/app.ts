@@ -111,10 +111,12 @@ import {
   loadMetricsSidebarVisible,
   loadAllowlistsSidebarVisible,
   loadStatisticsSidebarVisible,
+  loadIpInspectorEnabled,
   loadPersistedConfig,
   resolveNotificationSecretKey,
   saveManualDecisionScenarios,
   saveManualDecisionDefaultDuration,
+  saveIpInspectorEnabled,
   saveMetricsSidebarVisible,
   saveAllowlistsSidebarVisible,
   saveStatisticsSidebarVisible,
@@ -734,6 +736,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   const savedManualRefreshEnabled = config.manualRefreshEnabledManaged ? undefined : persistedConfig.manual_refresh_enabled;
   let refreshIntervalMs = savedRefreshIntervalMs ?? config.refreshIntervalMs;
   let manualRefreshEnabled = savedManualRefreshEnabled ?? config.manualRefreshEnabled;
+  let ipInspectorEnabled = config.ipInspectorEnabledManaged ? config.ipInspectorEnabled : loadIpInspectorEnabled(database);
   // The config endpoint stays available while a fresh cache builds its large
   // SQLite indexes. Keep this tiny preference in memory so startup polling
   // never contends with the index writer (notably when WAL is disabled).
@@ -1550,6 +1553,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     set refreshIntervalMs(value: number) { refreshIntervalMs = value; },
     get manualRefreshEnabled() { return manualRefreshEnabled; },
     set manualRefreshEnabled(value: boolean) { manualRefreshEnabled = value; },
+    get ipInspectorEnabled() { return ipInspectorEnabled; },
+    set ipInspectorEnabled(value: boolean) { ipInspectorEnabled = value; },
     get metricsSidebarVisible() { return metricsSidebarVisible; },
     set metricsSidebarVisible(value: boolean) { metricsSidebarVisible = value; },
     get allowlistsSidebarVisible() { return allowlistsSidebarVisible; },
@@ -1647,6 +1652,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });
   registerApiRoutes({
+    acquirePublishedRevisionRead,
     statistics,
     app,
     state: apiRouteState,
@@ -1743,6 +1749,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,
     saveStatisticsSidebarVisible,
+    saveIpInspectorEnabled,
     savePersistedConfig,
     startRefreshScheduler,
     syncStatus,

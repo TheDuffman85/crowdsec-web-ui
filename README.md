@@ -21,6 +21,7 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 ## Features
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
+- **IP Inspector** shows active decisions for a single IPv4 or IPv6 address, including matching networks, expiry times, linked alerts and live allowlist checks per instance. Open it from the sidebar or use the inspection icon next to an IP in Alerts or Decisions.
 - **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and CSV or JSON exports.
 - **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
 - **[MQTT and Home Assistant](CONFIGURATION.md#mqtt-and-home-assistant)** receive alert counts, active decisions, and top lists, with sensors that Home Assistant adds by itself.
@@ -136,6 +137,7 @@ If a control is locked in **Settings**, remove the corresponding value from both
 | [Prometheus endpoint](CONFIGURATION.md#prometheus-metrics-page) | `CONFIG_INSTANCE_METRICS_URL` | Unset |
 | [URL prefix](DEPLOYMENT.md#proxy-requirements) | `CONFIG_SERVER_BASE_PATH` | Unset |
 | Read-only mode | `CONFIG_UI_READ_ONLY` | `false` |
+| IP Inspector | `CONFIG_UI_IP_INSPECTOR_ENABLED` | `true` |
 
 See the [configuration reference](CONFIGURATION.md) for all settings, [secret files](CONFIGURATION.md#environment-overrides), and [alert source filters](CONFIGURATION.md#alert-source-filtering), or start from [config.example.yaml](config.example.yaml).
 

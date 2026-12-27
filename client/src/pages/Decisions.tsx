@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from "react";
-import { useSearchParams, Link } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { deleteDecision, bulkDeleteDecisions, cleanupByIp, fetchConfig, fetchDecisionsPaginated } from "../lib/api";
 import { setAlertInstance } from "../lib/alertLocation";
 import { isSimulatedDecision, parseSimulationFilter } from "../lib/simulation";
+import { AlertLink } from "../components/AlertLink";
+import { InspectorLink } from "../components/InspectorLink";
 import { useRefresh } from "../contexts/useRefresh";
 import { Badge } from "../components/ui/Badge";
 import { Modal } from "../components/ui/Modal";
@@ -69,7 +71,7 @@ import {
     type SearchDateRange,
     type SearchParseError,
 } from "../../../shared/search";
-import { Trash2, Gavel, X, ExternalLink, Shield, ShieldBan, AlertCircle, Clock, Columns3, Copy, History, Loader2 } from "lucide-react";
+import { Trash2, Gavel, X, ShieldBan, AlertCircle, Clock, Columns3, Copy, History, Loader2 } from "lucide-react";
 import type { ApiPermissionError, BulkDeleteResult, DecisionListItem, FacetField, InstanceEntityRef, InstanceOperationResult, InstanceSummary, TableColumnId, TableColumnPreferences } from '../types';
 import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
@@ -377,16 +379,7 @@ export function Decisions() {
         return `/alerts?${params.toString()}`;
     };
     const renderAlertLink = (decision: DecisionListItem) => (
-        <Link
-            to={buildAlertHref(decision)}
-            onClick={(event) => event.stopPropagation()}
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/30 transition-colors border border-primary-200 dark:border-primary-800"
-            title={t('pages.decisions.viewAlert', { id: decision.detail.alert_id })}
-        >
-            <Shield size={14} className="fill-current" aria-hidden="true" />
-            <span className="text-xs font-semibold">{t('tableColumns.alert')}</span>
-            <ExternalLink size={12} className="ml-0.5" aria-hidden="true" />
-        </Link>
+        <AlertLink to={buildAlertHref(decision)} alertId={String(decision.detail.alert_id)} />
     );
     const renderCompactDecision = (decision: DecisionListItem, isExpired: boolean, decisionDuration: string) => {
         const country = decision.detail.country && decision.detail.country !== 'Unknown' ? decision.detail.country : undefined;
@@ -399,7 +392,7 @@ export function Decisions() {
                             {country && visibleDecisionColumns.includes('country') && (
                                 <span title={getCountryName(country, language) || country}><CountryFlag code={country} /></span>
                             )}
-                            <span className="wrap-anywhere font-mono font-semibold">{decision.value}</span>
+                            <span className="wrap-anywhere font-mono font-semibold"><InspectorLink value={decision.value} instance={searchParams.get('instance')} /></span>
                         </>
                     );
                 case 'scenario':
@@ -1847,7 +1840,7 @@ export function Decisions() {
                                                     case 'source':
                                                         return (
                                                             <td key={columnId} className="px-6 py-4 text-sm font-mono text-gray-900 dark:text-gray-100 max-w-[200px] truncate" title={decision.value}>
-                                                                {decision.value}
+                                                                <InspectorLink value={decision.value} instance={searchParams.get('instance')} />
                                                             </td>
                                                         );
                                                     case 'action':

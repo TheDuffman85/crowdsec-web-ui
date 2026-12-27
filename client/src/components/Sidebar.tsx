@@ -1,5 +1,5 @@
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { LayoutDashboard, ShieldAlert, Gavel, ListChecks, Bell, X, ArrowUpCircle, BarChart3, ChartLine, ChevronLeft, Settings as SettingsIcon, LogOut, Boxes } from "lucide-react";
+import { LayoutDashboard, ShieldAlert, Gavel, ScanSearch, ListChecks, Bell, X, ArrowUpCircle, BarChart3, ChartLine, ChevronLeft, Settings as SettingsIcon, LogOut, Boxes } from "lucide-react";
 import { Badge } from "./ui/Badge";
 import { useAuth } from "../contexts/AuthContext";
 import { useNotificationUnreadCount } from "../contexts/useNotificationUnreadCount";
@@ -7,6 +7,7 @@ import { useRefresh } from "../contexts/useRefresh";
 import { useState, useEffect } from "react";
 import { getAlertInstance, isAlertsPathname, setAlertInstance } from "../lib/alertLocation";
 import { apiUrl } from "../lib/basePath";
+import { readInstanceScope, saveInstanceScope } from "../lib/instanceScope";
 import { fetchConfig } from "../lib/api";
 import { sessionFetch } from "../lib/sessionFetch";
 import type { InstanceSummary, UpdateCheckResponse } from '../types';
@@ -73,7 +74,7 @@ function compareReleaseVersions(left: string, right: string): number {
 
 export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }: SidebarProps) {
     const { authEnabled, logout, user } = useAuth();
-    const { refreshSignal } = useRefresh();
+    const { refreshSignal, ipInspectorEnabled } = useRefresh();
     const { unreadCount } = useNotificationUnreadCount();
     const { t } = useI18n();
     const { appName } = useBranding();
@@ -94,7 +95,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
         if (location.pathname === path) {
             return `${location.pathname}${location.search}${location.hash}`;
         }
-        if (!['/', '/alerts', '/decisions', '/allowlists', '/metrics', '/statistics'].includes(path)) return path;
+        if (!['/', '/alerts', '/decisions', '/ip-inspector', '/allowlists', '/metrics', '/statistics'].includes(path)) return path;
 
         const params = new URLSearchParams();
         if (instances.length > 1) {
@@ -129,7 +130,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
     };
 
     const changeInstance = (instanceId: string) => {
-        window.localStorage.setItem('crowdsec-web-ui:instance-scope', instanceId);
+        saveInstanceScope(instanceId);
         const params = new URLSearchParams(location.search);
         // A linked alert belongs to one instance: keep it when the new scope includes
         // that instance and drop it when another one is selected.
@@ -156,10 +157,8 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
         // preference could identify a different alert with the same upstream ID.
         if (instances.length <= 1 || requestedInstance
             || (isAlertsPathname(location.pathname) && new URLSearchParams(location.search).has('id'))) return;
-        const stored = window.localStorage.getItem('crowdsec-web-ui:instance-scope');
-        const restored = stored && (stored === 'all' || instances.some((instance) => instance.id === stored)) ? stored : 'all';
         const params = new URLSearchParams(location.search);
-        params.set('instance', restored);
+        params.set('instance', readInstanceScope(instances.map((instance) => instance.id)));
         navigate(`${location.pathname}?${params.toString()}`, { replace: true });
     }, [instances, location.pathname, location.search, navigate, requestedInstance]);
 
@@ -167,6 +166,7 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
         { to: "/", label: "components.sidebar.nav.dashboard", icon: LayoutDashboard },
         { to: "/alerts", label: "components.sidebar.nav.alerts", icon: ShieldAlert },
         { to: "/decisions", label: "components.sidebar.nav.decisions", icon: Gavel },
+        ...(ipInspectorEnabled ? [{ to: "/ip-inspector", label: "pages.ipInspector.title", icon: ScanSearch }] : []),
         ...(showAllowlistsNav ? [{ to: "/allowlists", label: "components.sidebar.nav.allowlists", icon: ListChecks }] : []),
         ...(showStatisticsNav ? [{ to: "/statistics", label: "pages.statistics.title", icon: ChartLine }] : []),
         ...(showMetricsNav ? [{ to: "/metrics", label: "components.sidebar.nav.metrics", icon: BarChart3 }] : []),
