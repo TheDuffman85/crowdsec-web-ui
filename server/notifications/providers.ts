@@ -12,6 +12,10 @@ import type { MqttMessage } from '../mqtt/client';
 import { renderTemplate, validateTemplate } from './webhook-template';
 import type { OutboundLookup } from './outbound-guard';
 import { discordConfig, validateDiscordConfig, type DiscordConfig } from '../../shared/discord';
+import { chatWebhookConfig, chatWebhooks, validateChatWebhook, type ChatWebhookType } from '../../shared/chat-webhooks';
+import type { Translator } from '../i18n';
+import { chatCard, chatRequest, type ChatCard } from './chat';
+import { slackMessage } from './slack';
 import { TELEGRAM_CHAT_ID_PATTERN } from '../../shared/telegram';
 import type { TelegramNotification } from '../telegram/notification';
 
@@ -39,6 +43,8 @@ export const UNMIGRATED_MQTT_DESTINATION = 'This destination still has its own M
 
 export interface NotificationProviderContext {
   fetchImpl: FetchLike;
+  translate?: Translator;
+  ipInspectorEnabled?: boolean;
   /** Publishes on the installation's MQTT broker, whose login never reaches a destination. */
   publishMqtt?: (message: MqttMessage) => Promise<void>;
   sendDiscord?: (config: DiscordConfig, payload: NotificationProviderPayload) => Promise<void>;
@@ -618,6 +624,37 @@ function normalizeEmailTlsMode(value: unknown, legacySecure: unknown, legacyPort
   return 'starttls';
 }
 
+function chatWebhookProvider(type: ChatWebhookType, render: (card: ChatCard) => object): NotificationProvider {
+  const { name } = chatWebhooks[type];
+  return {
+    type,
+    secretFields: ['webhookUrl'],
+    getDefaultConfig: () => chatWebhookConfig(),
+    normalizeConfig(config, existing = {}) {
+      const normalized = chatWebhookConfig({ ...existing, ...config });
+      if (isStoredSecret(normalized.webhookUrl)) normalized.webhookUrl = stringValue(existing.webhookUrl);
+      return normalized;
+    },
+    maskConfig(config) {
+      const normalized = chatWebhookConfig(config);
+      return { ...normalized, webhookUrl: maskSecret(normalized.webhookUrl) };
+    },
+    validateConfig: config => validateChatWebhook(type, config),
+    getConfiguredSecrets: config => config.webhookUrl ? ['webhookUrl'] : [],
+    async send(channel, payload, context) {
+      const error = validateChatWebhook(type, channel.config);
+      if (error) throw createNotificationSendError(error);
+      const config = chatWebhookConfig(channel.config);
+      const response = await chatRequest(name, config.webhookUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(render(chatCard(config, payload, context))),
+      }, context, payload.metadata.kind === 'test' || payload.rule_type === 'test');
+      await response.body?.cancel().catch(() => {});
+      if (!response.ok) throw createNotificationSendError(`${name} rejected the notification (HTTP ${response.status}). Check the webhook.`);
+    },
+  };
+}
+
 const providers: Record<NotificationChannelType, NotificationProvider> = {
   apprise: {
     type: 'apprise',
@@ -1034,6 +1071,7 @@ const providers: Record<NotificationChannelType, NotificationProvider> = {
       return secrets;
     },
   },
+  slack: chatWebhookProvider('slack', slackMessage),
   discord: {
     type: 'discord',
     secretFields: [],

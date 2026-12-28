@@ -1,4 +1,6 @@
-import { discordSample, discordStatus, discordFieldKeys, discordFields, discordFieldValue, mentionKeys } from '../../../shared/discord';
+import { chatWebhooks, isChatWebhook } from '../../../shared/chat-webhooks';
+import { chatSample, chatStatus, chatFieldKeys, chatFields, chatFieldValue } from '../../../shared/chat';
+import { mentionKeys } from '../../../shared/discord';
 import { SummaryGrid, SummaryItem } from '../components/ui/SummaryGrid';
 import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -1718,6 +1720,7 @@ function ChannelModal({
               <option value="email">Email</option>
               <option value="mqtt">MQTT</option>
               <option value="discord">Discord</option>
+              {Object.entries(chatWebhooks).map(([type, service]) => <option key={type} value={type}>{service.name}</option>)}
               <option value="telegram">Telegram</option>
               <option value="webhook">Webhook</option>
             </select>
@@ -2034,7 +2037,7 @@ function ChannelConfigFields({
     const mqtt = coerceMqttConfig(form.config);
     return <MqttChannelFields config={mqtt} onSetForm={onSetForm} />;
   }
-  if (form.type === 'discord') return <DiscordChannelFields form={form} onSetForm={onSetForm} />;
+  if (form.type === 'discord' || isChatWebhook(form.type)) return <ChatChannelFields form={form} onSetForm={onSetForm} />;
   if (form.type === 'telegram') {
     return <TelegramChannelFields config={coerceTelegramConfig(form.config)} isTurnedOff={isTurnedOff} onSetForm={onSetForm} />;
   }
@@ -2046,7 +2049,7 @@ function ChannelConfigFields({
   return <NtfyChannelFields config={ntfy} onSetForm={onSetForm} />;
 }
 
-function DiscordChannelFields({ form, onSetForm }: {
+function ChatChannelFields({ form, onSetForm }: {
   form: ChannelFormState;
   onSetForm: Dispatch<SetStateAction<ChannelFormState>>;
 }) {
@@ -2062,60 +2065,62 @@ function DiscordChannelFields({ form, onSetForm }: {
   );
 
   const hidden = Array.isArray(form.config.hiddenFields) ? form.config.hiddenFields : [];
-  const sample = { ...discordSample(sampleTime), kind: 'test' };
-  const status = discordStatus('info', sample, t);
+  const webhook = isChatWebhook(form.type) ? chatWebhooks[form.type] : null;
+  const sample = { ...chatSample(sampleTime), kind: 'test' };
+  const status = chatStatus('info', sample, t);
   return (
     <div className="space-y-4 rounded-xl border border-gray-200 p-4 text-sm dark:border-gray-700">
-      <p className="text-gray-500 dark:text-gray-400">{t('pages.notifications.discordHelp')}</p>
-      <div className="grid">
-        {input('discordChannelId', t('pages.notifications.discordChannelId'), '123456789012345678')}
-      </div>
+      <p className="text-gray-500 dark:text-gray-400">{t(webhook ? 'pages.notifications.chatWebhookHelp' : 'pages.notifications.discordHelp')}</p>
+      {webhook ? (
+        <SecretInput label={t('pages.notifications.chatWebhook', { service: webhook.name })} value={value('webhookUrl')}
+          onChange={next => set('webhookUrl', next)} />
+      ) : input('discordChannelId', t('pages.notifications.discordChannelId'), '123456789012345678')}
       <details>
         <summary className="cursor-pointer font-medium">{t('pages.notifications.discordAppearance')}</summary>
         <div className="my-4 grid gap-4 md:grid-cols-2">
-          {input('author', t('pages.notifications.discordAuthor'))}
-          {input('footer', t('pages.notifications.discordFooter'), appName)}
+          {!webhook && input('author', t('pages.notifications.discordAuthor'))}
+          {!webhook && input('footer', t('pages.notifications.discordFooter'), appName)}
           {input('dashboardUrl', t('pages.notifications.discordDashboard'), 'https://…')}
         </div>
         <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
-          {discordFields.map(field => (
+          {chatFields.map(field => (
             <label key={field} className="flex items-center gap-2">
               <input type="checkbox" checked={!hidden.includes(field)}
                 onChange={event => set('hiddenFields', event.target.checked ? hidden.filter(key => key !== field) : [...hidden, field])} />
-              {t(discordFieldKeys[field])}
+              {t(chatFieldKeys[field])}
             </label>
           ))}
         </div>
       </details>
-      <details>
+      {!webhook && <details>
         <summary className="cursor-pointer font-medium">{t('pages.notifications.discordMentions')}</summary>
         <p className="my-3 text-gray-600 dark:text-gray-400">{t('pages.notifications.discordMentionsHelp')}</p>
         <div className="grid gap-4 md:grid-cols-3">
           {(['info', 'warning', 'critical'] as const).map(level =>
             input(mentionKeys[level], translateSeverity(level, t), '@here, <@123>, <@&456>'))}
         </div>
-      </details>
+      </details>}
       <details className="space-y-3 border-t border-gray-200 pt-4 dark:border-gray-700">
-        <summary className="cursor-pointer font-medium">{t('pages.settings.themePreviewTitle')} · Discord</summary>
+        <summary className="cursor-pointer font-medium">{t('pages.settings.themePreviewTitle')} · {webhook?.name ?? 'Discord'}</summary>
         <div className="space-y-2 rounded-lg bg-gray-100 p-3 break-words dark:bg-gray-900">
           <div className="max-w-xl space-y-3 rounded-md border-s-4 bg-white p-3 dark:bg-gray-800"
-            style={{ borderColor: `#${status.color.toString(16).padStart(6, '0')}` }}>
+            style={{ borderColor: webhook ? undefined : `#${status.color.toString(16).padStart(6, '0')}` }}>
             {value('author') && <div className="font-medium">{value('author')}</div>}
-            <div className={value('dashboardUrl') ? 'font-semibold text-primary-600 dark:text-primary-300' : 'font-semibold'}>
+            <div className={!webhook && value('dashboardUrl') ? 'font-semibold text-primary-600 dark:text-primary-300' : 'font-semibold'}>
               {status.label} · {t('pages.notifications.ruleTypes.ipBan')}
             </div>
             <p>{t('server.notifications.test.message', { appName, timestamp: new Date(sampleTime).toLocaleString() })}</p>
             <dl className="grid gap-3 sm:grid-cols-3">
               <div><dt className="font-semibold">{t('tableColumns.instance')}</dt><dd>{sample.instance_name}</dd></div>
-              {discordFields.map(field => {
-                const fieldValue = discordFieldValue(field, sample, hidden);
+              {chatFields.map(field => {
+                const fieldValue = chatFieldValue(field, sample, hidden);
                 if (fieldValue === null) return null;
-                const text = field === 'created_at' || field === 'stop_at' ? new Date(fieldValue).toLocaleString() : fieldValue;
-                return <div key={field}><dt className="font-semibold">{t(discordFieldKeys[field])}</dt><dd>{text}</dd></div>;
+                const text = !webhook && (field === 'created_at' || field === 'stop_at') ? new Date(fieldValue).toLocaleString() : fieldValue;
+                return <div key={field}><dt className="font-semibold">{t(chatFieldKeys[field])}</dt><dd>{text}</dd></div>;
               })}
             </dl>
-            {!hidden.includes('value') && <div className="text-primary-600 dark:text-primary-300">CrowdSec Intelligence · AbuseIPDB · VirusTotal</div>}
-            <div className="text-xs text-gray-600 dark:text-gray-400">{value('footer') || appName}</div>
+            {!webhook && !hidden.includes('value') && <div className="text-primary-600 dark:text-primary-300">CrowdSec Intelligence · AbuseIPDB · VirusTotal</div>}
+            {!webhook && <div className="text-xs text-gray-600 dark:text-gray-400">{value('footer') || appName}</div>}
           </div>
         </div>
       </details>

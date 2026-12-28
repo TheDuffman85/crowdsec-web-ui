@@ -227,6 +227,28 @@ describe('Notifications page configuration', () => {
     expect(screen.getByLabelText('Priority')).toHaveValue('9');
   });
 
+  test('previews Slack with a masked input and never uses the webhook as the generated name', async () => {
+    const user = userEvent.setup();
+    render(<Notifications />);
+    await user.click(await screen.findByRole('button', { name: /add destination/i }));
+    await user.selectOptions(screen.getByLabelText('Type'), 'slack');
+    const url = screen.getByLabelText('Slack webhook URL');
+    expect(url).toHaveAttribute('type', 'password');
+    const webhookUrl = 'https://hooks.slack.com/services/T/B/token';
+    await user.type(url, webhookUrl);
+    await user.click(screen.getByRole('button', { name: 'Generate name' }));
+    expect(screen.getByLabelText('Name')).toHaveValue('Slack alerts');
+    await user.click(screen.getByText('Preview · Slack'));
+    expect(screen.getByText('192.0.2.1')).toBeVisible();
+    await user.click(screen.getByText('Appearance and visible fields'));
+    await user.click(screen.getByRole('checkbox', { name: 'Value' }));
+    expect(screen.queryByText('192.0.2.1')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /save destination/i }));
+    await waitFor(() => expect(createNotificationChannel).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'slack', config: { webhookUrl, dashboardUrl: '', hiddenFields: ['value'] },
+    })));
+  });
+
   test('previews Discord field changes locally and saves explicit mentions only', async () => {
     const user = userEvent.setup();
     render(<Notifications />);

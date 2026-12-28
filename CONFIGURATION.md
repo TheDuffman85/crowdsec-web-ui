@@ -800,9 +800,16 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 | Email | SMTP host/port/security (`Plain SMTP`, `STARTTLS`, `SMTPS / Implicit TLS`), optional user/password, from address, comma-separated recipients, importance (`auto`, `normal`, `important`), and optional insecure TLS for trusted self-signed SMTP endpoints. Auto importance maps `info` to `normal` and `warning`/`critical` to `important`. The `EHLO` name comes from [`server.hostname`](#server-storage-ui-and-updates). |
 | Gotify | Gotify URL, app token, and priority (`auto` or explicit integer). Auto priority maps `info` to `5`, `warning` to `7`, and `critical` to `10`. |
 | ntfy | Server URL, topic, optional access token, and priority (`auto`, `min`, `low`, `default`, `high`, `urgent`). Auto priority maps `info` to `default`, `warning` to `high`, and `critical` to `urgent`. |
+| Slack | Create an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) for the target channel, then paste its URL into the Slack destination. |
 | Telegram | Chat ID or public `@name`, optional topic ID, and silent delivery. Messages are sent by the bot set up under **Settings → Integrations**, so there is no token per destination. **Connect chat** fills in the IDs of a private chat, group, or topic. For a channel, make the bot an administrator and enter the channel's ID or `@name`. |
 | MQTT | Topic and retain flag. Messages are sent to the broker set up under **Settings → Integrations**; see [MQTT and Home Assistant](#mqtt-and-home-assistant). |
 | Webhook | Custom HTTP delivery with method (`POST`, `PUT`, `PATCH`), URL, optional query parameters/headers, auth (none, bearer token, or basic auth), body mode (`JSON`, `Text`, `Form`), timeout, retries, retry delay, and optional insecure TLS for trusted self-signed HTTPS endpoints. |
+
+#### Chat notifications
+
+Choose **Notifications → Add Destination**, select Slack and set the visible fields. To link to the alert and IP Inspector, enter the HTTPS base URL of the Web UI, including its base path. Tests omit links. Hiding the source also hides the alert message. Hide the value separately for decisions. Preview changes locally before sending a test.
+
+The entire incoming webhook URL is encrypted with the notification secret key. A blank field on an existing destination keeps it. Redirects are refused. For live notifications, the server retries a rate-limited request at most twice when the service supplies a Retry-After delay of up to 60 seconds.
 
 #### Payloads and security
 

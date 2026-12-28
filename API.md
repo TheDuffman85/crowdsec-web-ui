@@ -503,11 +503,13 @@ Channel create/update body:
 }
 ```
 
-Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `discord`, `webhook`.
+Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `discord`, `slack`, `webhook`.
 
 An `mqtt` channel has the config `topic` and `retainEvents`. It uses the broker from `/api/mqtt/settings`; a `brokerUrl` is refused, and so is a topic of the published dashboard data.
 
 A `discord` channel requires `discordChannelId` as a decimal **string** to preserve the full ID. It uses the installation bot from [Discord settings](#discord). Optional fields are `author`, `footer`, `dashboardUrl` (HTTPS), `mentionsInfo`, `mentionsWarning`, `mentionsCritical` and `hiddenFields`. The latter accepts an array of keys from `source`, `scenario`, `target`, `machine`, `events_count`, `value`, `type`, `country`, `created_at`, `stop_at`, `id` and `message`; anything else is refused. Hiding `source` also leaves out `message`. Each mentions field accepts a comma- or space-separated list of `@everyone`, `@here`, `<@userID>` and `<@&roleID>`. Tests suppress all mentions.
+
+A `slack` destination accepts a Slack or GovSlack incoming `webhookUrl`. The response masks it as `(stored)`. Omit the URL on update to keep it. Optional `dashboardUrl` is the HTTPS Web UI base URL. Optional `hiddenFields` uses the Discord field names above. Tests use sample data for the destination and never add deep links.
 
 A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 

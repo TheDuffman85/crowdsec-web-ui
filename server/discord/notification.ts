@@ -1,8 +1,6 @@
 import { isIP } from 'node:net';
-import {
-  discordSample, discordStatus, discordFieldKeys, discordFields, discordFieldValue, discordMentions, mentionKeys,
-  type DiscordConfig,
-} from '../../shared/discord';
+import { chatSample, chatStatus, chatFieldKeys, chatFields, chatFieldValue } from '../../shared/chat';
+import { discordMentions, mentionKeys, type DiscordConfig } from '../../shared/discord';
 import { isUnspecifiedAddress } from '../../shared/source';
 import type { Translator } from '../i18n';
 import type { NotificationProviderPayload } from '../notifications/providers';
@@ -26,18 +24,18 @@ export function buildDiscordMessage(config: DiscordConfig, payload: Notification
   if (payload.rule_type === 'test') {
     payload = {
       ...payload, title: t('pages.notifications.ruleTypes.ipBan'),
-      metadata: { ...discordSample(payload.sent_at), kind: 'test' },
+      metadata: { ...chatSample(payload.sent_at), kind: 'test' },
     };
   }
   const { title, message, sent_at, severity, metadata } = payload;
-  const status = discordStatus(severity, metadata, t);
+  const status = chatStatus(severity, metadata, t);
   const fields: { name: string; value: string; inline: boolean }[] = [];
   const instance = instanceName(metadata);
   if (instance) fields.push({ name: t('tableColumns.instance'), value: clip(plain(instance), 240), inline: true });
 
   const links: string[] = [];
-  for (const key of discordFields) {
-    const value = discordFieldValue(key, metadata, config.hiddenFields);
+  for (const key of chatFields) {
+    const value = chatFieldValue(key, metadata, config.hiddenFields);
     if (value === null) continue;
     if (key === 'source' || key === 'value') {
       if (isUnspecifiedAddress(value)) continue;
@@ -50,7 +48,7 @@ export function buildDiscordMessage(config: DiscordConfig, payload: Notification
     }
     const time = key === 'created_at' || key === 'stop_at' ? Math.floor(Date.parse(value) / 1000) : NaN;
     fields.push({
-      name: t(discordFieldKeys[key]),
+      name: t(chatFieldKeys[key]),
       value: Number.isFinite(time) ? `<t:${time}:f> (<t:${time}:R>)` : clip(plain(value), 240),
       inline: key !== 'message',
     });

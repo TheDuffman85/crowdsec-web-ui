@@ -1,3 +1,4 @@
+import { chatWebhookConfig, isChatWebhook, validateChatWebhook } from '../../../shared/chat-webhooks';
 import { discordConfig, validateDiscordConfig } from '../../../shared/discord';
 import type { AlertMetaValue, NotificationChannelType } from '../types';
 import { checkMqttTopic } from '../../../shared/mqtt';
@@ -213,6 +214,7 @@ export function defaultChannelConfig(type: NotificationChannelType): Record<stri
   if (type === 'email') return defaultEmailConfig() as unknown as Record<string, AlertMetaValue>;
   if (type === 'gotify') return defaultGotifyConfig() as unknown as Record<string, AlertMetaValue>;
   if (type === 'mqtt') return defaultMqttConfig() as unknown as Record<string, AlertMetaValue>;
+  if (isChatWebhook(type)) return chatWebhookConfig();
   if (type === 'discord') return discordConfig();
   if (type === 'telegram') return { telegramChatId: '', telegramTopicId: '', telegramSilent: false };
   if (type === 'webhook') return defaultWebhookConfig() as unknown as Record<string, AlertMetaValue>;
@@ -391,6 +393,7 @@ export function validateNotificationChannelConfig(type: NotificationChannelType,
     return null;
   }
 
+  if (isChatWebhook(type)) return validateChatWebhook(type, config, config.webhookUrl === STORED_SECRET_SENTINEL);
   if (type === 'discord') return validateDiscordConfig(config);
   if (type === 'telegram') {
     const telegram = coerceTelegramConfig(config);
