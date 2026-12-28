@@ -207,6 +207,32 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 - **Settings → Export** downloads all cached alerts, decisions, or both as JSON.
 - **Settings → Links** adds [external links](CONFIGURATION.md#external-links) that open alerts and decisions in tools such as Grafana, with the source IP and time range filled in.
 
+### Sharing alerts and decisions
+
+Open an alert and copy the URL from your browser’s address bar to share it.
+Links include the CrowdSec instance because alert IDs can repeat across instances:
+
+```text
+https://your-host/alerts?id=70&instance=your-instance-id
+```
+
+`instance` is the selection in the sidebar. When it differs from the alert's own
+instance, such as `instance=all`, or is absent because only one instance is
+configured, the link names the alert's instance separately:
+
+```text
+https://your-host/alerts?id=70&instance=all&alert_instance=your-instance-id
+```
+
+Include your deployment base path before `/alerts` if configured. Recipients need
+an account with access to the instance; after signing in they return to the alert.
+Older `/alerts?id=70` links still work with one instance. With multiple instances,
+the recipient is asked to select the instance.
+
+Decision lists can also be linked using `/decisions?alert_id=70&instance=your-instance-id`
+or `/decisions?q=id%3A123&instance=your-instance-id`. Add `&include_expired=true` to
+include expired decisions. `alert_id` links accept `alert_instance` in the same way.
+
 ### Notifications
 
 Create a rule under **Notifications** to track alerts, bans, recent CVEs, LAPI outages, or updates. Attach a destination for external delivery or leave it empty for in-app notifications. Use **Send Test** to check a saved destination. See [rules and destinations](CONFIGURATION.md#notifications).
@@ -266,32 +292,6 @@ Helper processes for queries, statistics and synchronization exit after a minute
 ### Star History
 
 [![Star History Chart](https://api.star-history.com/chart?repos=TheDuffman85/crowdsec-web-ui&type=date&legend=top-left&sealed_token=9ExrBj959SHoYDVrUI2c-akdPv5Zyoz6uNjLtcB6zzaGFgbK82L19SN4RUbpWRpWB97X3DthMUv9EoqwSrVA9r-jdTRcE0Dudybq-lXBlytL5phHpuYGvQ)](https://www.star-history.com/?repos=TheDuffman85%2Fcrowdsec-web-ui&type=date&legend=top-left)
-
-## Sharing alerts and decisions
-
-Open an alert and copy the URL from your browser’s address bar to share it.
-Links include the CrowdSec instance because alert IDs can repeat across instances:
-
-```text
-https://your-host/alerts?id=70&instance=your-instance-id
-```
-
-`instance` is the selection in the sidebar. When it differs from the alert's own
-instance, such as `instance=all`, or is absent because only one instance is
-configured, the link names the alert's instance separately:
-
-```text
-https://your-host/alerts?id=70&instance=all&alert_instance=your-instance-id
-```
-
-Include your deployment base path before `/alerts` if configured. Recipients need
-an account with access to the instance; after signing in they return to the alert.
-Older `/alerts?id=70` links still work with one instance. With multiple instances,
-the recipient is asked to select the instance.
-
-Decision lists can also be linked using `/decisions?alert_id=70&instance=your-instance-id`
-or `/decisions?q=id%3A123&instance=your-instance-id`. Add `&include_expired=true` to
-include expired decisions. `alert_id` links accept `alert_instance` in the same way.
 
 ## Related Projects
 
