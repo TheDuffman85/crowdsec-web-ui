@@ -519,8 +519,8 @@ export interface DashboardMapLayersResponse {
   unlocatedAllowlistEntries: number;
   ipGeolocation: {
     available: boolean;
-    /** DB-IP data must be credited where it is shown. */
-    attribution?: 'db-ip';
+    /** DB-IP and IP2Location LITE data must be credited where it is shown. */
+    attribution?: 'db-ip' | 'ip2location' | 'db-ip+ip2location';
   };
 }
 

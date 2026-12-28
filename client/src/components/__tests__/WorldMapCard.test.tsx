@@ -526,6 +526,21 @@ describe('WorldMapCard', () => {
     await waitFor(() => expect(screen.queryByTestId('world-map-layer-markers')).not.toBeInTheDocument());
   });
 
+  test('credits IP2Location LITE under CC BY-SA 4.0 when those databases are in use', async () => {
+    render(
+      <WorldMapCard
+        data={[]}
+        mapLayers={{ instances: [], allowlists: [], unlocatedAllowlistEntries: 0, ipGeolocation: { available: true, attribution: 'ip2location' } }}
+        onCountrySelect={vi.fn()}
+        selectedCountry={null}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('choropleth')).toBeInTheDocument());
+    expect(screen.getByRole('link', { name: 'IP2Location LITE' })).toHaveAttribute('href', 'https://www.ip2location.com');
+    expect(screen.getByRole('link', { name: 'CC BY-SA 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0/');
+    expect(screen.queryByRole('link', { name: 'DB-IP' })).not.toBeInTheDocument();
+  });
+
   test('shows only the attack marker toggle and GeoNames credit without map layers', async () => {
     render(
       <WorldMapCard

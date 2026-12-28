@@ -96,6 +96,40 @@ describe('IP geolocator', () => {
     });
   });
 
+  test('reads IP2Location LITE databases ahead of the bundled DB-IP files and credits them', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb', 'dbip-asn-lite.mmdb', 'IP2LOCATION-LITE-DB11.MMDB', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const openDatabase = vi.fn((file: string) => (file.includes('ASN')
+        ? fakeReader('GeoLite2-ASN', { '8.8.8.8': { autonomous_system_number: 15169, autonomous_system_organization: 'Google LLC' } })
+        : fakeReader('GeoLite2-City', { '8.8.8.8': { ...cityRecord, country: { iso_code: 'US' }, city: { names: { en: 'Mountain View' } } } })));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.lookup('8.8.8.8')).toEqual(expect.objectContaining({ countryCode: 'US', city: 'Mountain View', asNumber: '15169' }));
+      expect(geolocator.status()).toMatchObject({
+        available: true,
+        attribution: 'ip2location',
+        databases: [{ file: 'IP2LOCATION-LITE-DB11.MMDB' }, { file: 'IP2LOCATION-LITE-ASN.MMDB' }],
+      });
+    });
+  });
+
+  test('keeps GeoLite2 ahead of IP2Location LITE and credits both providers when they are mixed', () => {
+    withDatabaseFiles(['GeoLite2-City.mmdb', 'IP2LOCATION-LITE-DB11.MMDB', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const openDatabase = vi.fn((file: string) => fakeReader(file.includes('ASN') ? 'GeoLite2-ASN' : 'GeoLite2-City', {}));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.status()).toMatchObject({
+        attribution: 'ip2location',
+        databases: [{ file: 'GeoLite2-City.mmdb' }, { file: 'IP2LOCATION-LITE-ASN.MMDB' }],
+      });
+    });
+    withDatabaseFiles(['dbip-city-lite.mmdb', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const openDatabase = vi.fn((file: string) => fakeReader(file.includes('ASN') ? 'GeoLite2-ASN' : 'DBIP-City-Lite', {}));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.status()).toMatchObject({
+        attribution: 'db-ip+ip2location',
+        databases: [{ file: 'dbip-city-lite.mmdb' }, { file: 'IP2LOCATION-LITE-ASN.MMDB' }],
+      });
+    });
+  });
+
   test('ignores unknown coordinates and invalid country codes', () => {
     withDatabaseFiles(['dbip-city-lite.mmdb'], (directory) => {
       const geolocator = createIpGeolocator({

@@ -8,7 +8,8 @@ import { WORKER_IDLE_TIMEOUT_MS } from './worker-lifecycle';
 /**
  * Looks IP addresses up in local MMDB databases. The image bundles the DB-IP
  * Lite databases (CC BY 4.0); a directory with MaxMind GeoLite2 databases,
- * such as the one CrowdSec downloads, works as well.
+ * such as the one CrowdSec downloads, works as well. The IP2Location LITE
+ * DB11 and ASN MMDB files use the same layout and are read when present.
  */
 
 export interface IpGeolocation {
@@ -30,9 +31,14 @@ export interface IpGeolocationDatabaseInfo {
 export interface IpGeolocationStatus {
   available: boolean;
   databases: IpGeolocationDatabaseInfo[];
-  /** DB-IP Lite databases must credit DB-IP wherever their data is shown. */
-  attribution?: 'db-ip';
+  /**
+   * DB-IP Lite databases must credit DB-IP wherever their data is shown, and
+   * IP2Location LITE databases must credit IP2Location.
+   */
+  attribution?: IpGeolocationAttribution;
 }
+
+export type IpGeolocationAttribution = 'db-ip' | 'ip2location' | 'db-ip+ip2location';
 
 export interface IpGeolocator {
   /** Looks up a public address or the network address of a range; local addresses return null. */
@@ -52,8 +58,8 @@ export interface IpGeolocator {
   version: () => string;
 }
 
-const CITY_DATABASE_FILES = ['GeoLite2-City.mmdb', 'dbip-city-lite.mmdb'];
-const ASN_DATABASE_FILES = ['GeoLite2-ASN.mmdb', 'dbip-asn-lite.mmdb'];
+const CITY_DATABASE_FILES = ['GeoLite2-City.mmdb', 'IP2LOCATION-LITE-DB11.MMDB', 'dbip-city-lite.mmdb'];
+const ASN_DATABASE_FILES = ['GeoLite2-ASN.mmdb', 'IP2LOCATION-LITE-ASN.MMDB', 'dbip-asn-lite.mmdb'];
 const LOOKUP_CACHE_LIMIT = 16_384;
 const DATABASE_RETRY_MS = 60_000;
 
@@ -279,6 +285,16 @@ interface LoadedDatabase<T extends CityResponse | AsnResponse> {
   info: IpGeolocationDatabaseInfo;
 }
 
+// IP2Location LITE MMDB files report GeoLite2 database types, so the file name tells them apart.
+function attributionFor(databases: IpGeolocationDatabaseInfo[]): { attribution?: IpGeolocationAttribution } {
+  const dbip = databases.some((database) => database.type.toUpperCase().startsWith('DBIP'));
+  const ip2location = databases.some((database) => database.file.toUpperCase().startsWith('IP2LOCATION-LITE'));
+  if (dbip && ip2location) return { attribution: 'db-ip+ip2location' };
+  if (dbip) return { attribution: 'db-ip' };
+  if (ip2location) return { attribution: 'ip2location' };
+  return {};
+}
+
 function findDatabase(directory: string, candidates: string[]): string | null {
   for (const file of candidates) {
     const candidate = path.join(directory, file);
@@ -452,7 +468,7 @@ export function createIpGeolocator(options: {
       return {
         available: databases.length > 0,
         databases,
-        ...(databases.some((database) => database.type.toUpperCase().startsWith('DBIP')) ? { attribution: 'db-ip' as const } : {}),
+        ...attributionFor(databases),
       };
     },
     version() {
