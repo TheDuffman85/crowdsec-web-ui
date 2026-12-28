@@ -90,7 +90,8 @@ export function buildDiscordUpdate(
     ...payload, title: original.title, severity: original.severity, sent_at: original.created_at,
     rule_type: 'new-alert-decision', metadata: JSON.parse(original.metadata_json),
   }, t).embeds;
-  const [decision] = buildDiscordMessage(config, payload, t).embeds;
+  // Discord only displays the first embed for each URL. Keep the dashboard link on the alert.
+  const [decision] = buildDiscordMessage({ ...config, dashboardUrl: '' }, payload, t).embeds;
   // Discord counts text across all embeds. Keep both cards within 3,000 characters
   // each, even for long localized fields, without splitting surrogate pairs.
   for (const embed of [alert, decision]) {

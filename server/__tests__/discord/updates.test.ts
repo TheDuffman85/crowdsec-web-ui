@@ -26,7 +26,7 @@ async function setup(updateAlert = true) {
   const service = restart();
   const channel = await service.createChannel({
     name: 'Alerts', type: 'discord', enabled: true,
-    config: { discordChannelId: '9001', mentionsInfo: '@here', updateAlert, hiddenFields: ['source'] },
+    config: { discordChannelId: '9001', dashboardUrl: 'https://ui.example', mentionsInfo: '@here', updateAlert, hiddenFields: ['source'] },
   });
   const rule = await service.createRule({
     name: 'SSH', type: 'new-alert-decision', enabled: true, severity: 'info', mark_read_on_delivery: true,
@@ -52,6 +52,8 @@ describe('Discord alert updates', () => {
       expect(body.embeds).toHaveLength(2);
       expect(body.embeds[0].title).toContain('new alert');
       expect(body.embeds[1].title).toContain('new decision');
+      expect(body.embeds[0].url).toBe('https://ui.example');
+      expect(body.embeds[1].url).toBeUndefined();
       expect(body.content).toBeUndefined();
       expect(body.allowed_mentions).toEqual({ parse: [] });
       expect(service.listNotifications().data).toHaveLength(2);
