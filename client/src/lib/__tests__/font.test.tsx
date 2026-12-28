@@ -44,6 +44,7 @@ describe('font presets', () => {
     expect(resolveFontPreset('auto', 'ar')?.family).toBe('IBM Plex Sans Arabic');
     expect(resolveFontPreset('auto', 'hi')?.family).toBe('IBM Plex Sans Devanagari');
     expect(resolveFontPreset('auto', 'zh')?.family).toBe('Noto Sans SC Variable');
+    expect(resolveFontPreset('auto', 'zh-TW')?.family).toBe('Noto Sans TC Variable');
     expect(resolveFontPreset('auto', 'ru')?.family).toBe('IBM Plex Sans');
     expect(resolveFontPreset('ibm-plex-sans-kr', 'de')?.family).toBe('IBM Plex Sans KR');
     expect(resolveFontPreset('system', 'ko')).toBeNull();
