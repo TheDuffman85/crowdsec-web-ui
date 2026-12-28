@@ -67,6 +67,7 @@ const STATE_SETTING_KEYS = new Set([
   'refresh_interval_ms',
   'manual_refresh_enabled',
   'ip_inspector_enabled',
+  'discord_settings',
   'telegram_settings',
   'mqtt_settings',
 ]);

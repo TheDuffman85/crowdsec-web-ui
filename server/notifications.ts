@@ -33,6 +33,7 @@ import { lapiAvailabilityIncidentPrefix } from './notifications/incident-keys';
 import {
   UNMIGRATED_MQTT_DESTINATION,
   getNotificationProvider,
+  getNotificationProviderTypes,
   type NotificationProviderContext,
   type NotificationProviderPayload,
 } from './notifications/providers';
@@ -44,6 +45,7 @@ import { getServerTranslator, type Translator } from './i18n';
 import { getAppName } from './branding';
 import type { DateFormat, TimeFormat } from './config';
 import { formatDateTime } from './utils/date-time';
+import { validateDiscordHiddenFields } from '../shared/discord';
 import { isUnspecifiedSourceAddress } from '../shared/source';
 import { formatUpdateTargetVersion } from '../shared/update-tag';
 import {
@@ -59,7 +61,7 @@ import type { DatabaseWrite } from './sync-worker-client';
 
 const NOTIFICATION_WRITE_BATCH_SIZE = 100;
 /** Destinations that send through an integration, which can be turned off in Settings. */
-const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram'];
+const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram', 'discord'];
 
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type RuleConfigInput = NotificationRuleConfig | Record<string, AlertMetaValue>;
@@ -75,6 +77,7 @@ export interface NotificationServiceOptions {
   publishMqtt?: NotificationProviderContext['publishMqtt'];
   /** Why an MQTT topic cannot be used by a destination, or null if it can. */
   checkMqttTopic?: (topic: string) => string | null;
+  sendDiscord?: NotificationProviderContext['sendDiscord'];
   sendTelegram?: NotificationProviderContext['sendTelegram'];
   /** Why nothing is sent to destinations of a type, because their integration is turned off, or null if it is on. */
   describeTurnedOff?: (type: NotificationChannelType) => string | null;
@@ -754,6 +757,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
       throw new Error('The MQTT broker is set up under Settings → Integrations and not in a destination');
     }
     if (type === 'mqtt' && existing?.config.brokerUrl) throw new Error(UNMIGRATED_MQTT_DESTINATION);
+    const hiddenFieldsError = type === 'discord' ? validateDiscordHiddenFields(input.config?.hiddenFields) : null;
+    if (hiddenFieldsError) throw new Error(hiddenFieldsError);
     const config = provider.normalizeConfig(input.config, existing?.config);
     const validationError = provider.validateConfig(config)
       ?? (type === 'mqtt' ? options.checkMqttTopic?.(String(config.topic)) : null);
@@ -1116,6 +1121,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
             alert_id: alertId,
             created_at: typeof decision.created_at === 'string' ? decision.created_at : null,
             stop_at: stopAt,
+            simulated: decision.simulated === true,
             filters: toMetaRecord(config.filters),
           },
         }, [String(decision.instance_id || 'default')]);
@@ -1419,6 +1425,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       await provider.send(channel, payload, {
         fetchImpl: options.fetchImpl || outboundGuard.fetch,
         publishMqtt: options.publishMqtt,
+        sendDiscord: options.sendDiscord,
         sendTelegram: options.sendTelegram,
         assertHostAllowed: outboundGuard.assertHostAllowed,
         assertUrlAllowed: outboundGuard.assertUrlAllowed,
@@ -1659,7 +1666,8 @@ function extractCveIds(alert: AlertRecord): string[] {
 }
 
 function normalizeChannelType(value: unknown): NotificationChannelType {
-  if (value === 'apprise' || value === 'ntfy' || value === 'gotify' || value === 'email' || value === 'mqtt' || value === 'telegram' || value === 'webhook') return value;
+  const type = getNotificationProviderTypes().find(candidate => candidate === value);
+  if (type) return type;
   throw new Error('Invalid notification channel type');
 }
 
