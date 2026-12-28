@@ -227,6 +227,33 @@ describe('Notifications page configuration', () => {
     expect(screen.getByLabelText('Priority')).toHaveValue('9');
   });
 
+  test('previews Discord field changes locally and saves explicit mentions only', async () => {
+    const user = userEvent.setup();
+    render(<Notifications />);
+    await user.click(await screen.findByRole('button', { name: /add destination/i }));
+    await user.selectOptions(screen.getByLabelText('Type'), 'discord');
+    const channelId = screen.getByLabelText('Discord channel ID');
+    await user.type(channelId, '123456789012345678');
+    await user.click(screen.getByRole('button', { name: 'Generate name' }));
+    expect(screen.getByLabelText('Name')).toHaveValue('Discord alerts · 123456789012345678');
+    await user.click(screen.getByText('Preview · Discord'));
+    expect(screen.getByText('192.0.2.1')).toBeVisible();
+    await user.click(screen.getByText('Appearance and visible fields'));
+    await user.click(screen.getByRole('checkbox', { name: 'Value' }));
+    expect(screen.queryByText('192.0.2.1')).not.toBeInTheDocument();
+    expect(screen.queryByText(/AbuseIPDB/)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('Footer'), 'Security team');
+    expect(screen.getByText('Security team')).toBeInTheDocument();
+    await user.click(screen.getByText('Mentions by severity'));
+    await user.type(screen.getByLabelText('Critical'), '@here');
+    await user.click(screen.getByRole('button', { name: /save destination/i }));
+    await waitFor(() => expect(createNotificationChannel).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'discord', config: expect.objectContaining({
+        discordChannelId: '123456789012345678', hiddenFields: ['value'], mentionsInfo: '', mentionsWarning: '', mentionsCritical: '@here', footer: 'Security team',
+      }),
+    })));
+  });
+
   test('submits Apprise settings for key and stateless URL modes', async () => {
     const user = userEvent.setup();
     render(<Notifications />);

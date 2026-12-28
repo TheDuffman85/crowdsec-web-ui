@@ -234,7 +234,7 @@ function parseLogLevel(value: unknown): LogLevel {
 
 export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.ProcessEnv): ParsedConfigFile {
   const root = record(parsed, 'config');
-  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
+  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'discord', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
 
   const env: NodeJS.ProcessEnv = {};
   for (const name of RETAINED_METADATA_ENV) {
@@ -316,6 +316,10 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   applySecretReference(notifications.secretKey, 'notifications.secretKey', env, sourceEnv, 'NOTIFICATION_SECRET_KEY');
   setBoolean(env, notifications, 'allowPrivateAddresses', 'NOTIFICATION_ALLOW_PRIVATE_ADDRESSES', 'notifications');
   setBoolean(env, notifications, 'debugPayloads', 'NOTIFICATION_DEBUG_PAYLOADS', 'notifications');
+
+  const discord = section(root, 'discord');
+  knownKeys(discord, ['botToken'], 'discord');
+  applySecretReference(discord.botToken, 'discord.botToken', env, sourceEnv, 'DISCORD_BOT_TOKEN');
 
   const telegram = section(root, 'telegram');
   applySecretReference(telegram.botToken, 'telegram.botToken', env, sourceEnv, 'TELEGRAM_BOT_TOKEN');
@@ -491,7 +495,7 @@ const INITIAL_CONFIG_HEADER = [
 ] as const;
 
 export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
-  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
+  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'discord', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
   ['statistics', ['enabled', 'retentionDays', 'jobInterval', 'jobTimeBudget']],
   ['server', ['port', 'basePath', 'hostname', 'logLevel']],
   ['storage', [
@@ -504,6 +508,7 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['auth.passwordLogin', ['enabled']],
   ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
   ['notifications', ['secretKey', 'allowPrivateAddresses', 'debugPayloads']],
+  ['discord', ['botToken']],
   ['telegram', ['botToken', 'serverUrl', 'webUiUrl', 'actions', 'linkExpiry']],
   ['telegram.actions', ['view', 'deleteDecisions', 'addDecisions', 'deleteAlerts']],
   ['telegram.linkExpiry', ['localDays', 'ssoDays']],
@@ -803,6 +808,7 @@ const CONFIG_SECTION_ENV = [
   ['CONFIG_UI', ['ui']],
   ['CONFIG_AUTH', ['auth']],
   ['CONFIG_NOTIFICATIONS', ['notifications']],
+  ['CONFIG_DISCORD', ['discord']],
   ['CONFIG_TELEGRAM', ['telegram']],
   ['CONFIG_AUDIT', ['audit']],
   ['CONFIG_UPDATES', ['updates']],
@@ -905,6 +911,7 @@ const CONFIG_SECRET_ENV = [
   ['CONFIG_AUTH_TOTP_SEED', ['auth', 'totpSeed']],
   ['CONFIG_AUTH_OIDC_CLIENT_SECRET', ['auth', 'oidc', 'clientSecret']],
   ['CONFIG_NOTIFICATIONS_SECRET_KEY', ['notifications', 'secretKey']],
+  ['CONFIG_DISCORD_BOT_TOKEN', ['discord', 'botToken']],
   ['CONFIG_TELEGRAM_BOT_TOKEN', ['telegram', 'botToken']],
 ] as const;
 
@@ -1625,6 +1632,10 @@ function initialConfigReference(document: UnknownRecord): UnknownRecord {
       ...notifications,
     },
     // Commented out unless set, so Settings can change it.
+    discord: {
+      botToken: { file: '/run/secrets/discord_bot_token' },
+      ...section(document, 'discord'),
+    },
     telegram: {
       botToken: { file: '/run/secrets/telegram_bot_token' },
       serverUrl: TELEGRAM_DEFAULT_SERVER_URL,
