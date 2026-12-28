@@ -1,3 +1,4 @@
+import { isBackgroundRead } from './request-parsing';
 import type {
   AlertDecision,
   AlertRecord,
@@ -2699,6 +2700,7 @@ async function prepareOnDemandRefresh(context: HonoContext): Promise<void> {
   if (
     state.refreshIntervalMs === 0
     && !context.get(onDemandRefreshPreparedContextKey)
+    && !isBackgroundRead(context)
   ) {
     await updateCache({ skipIfBusy: true });
   }
@@ -2973,7 +2975,7 @@ function stopHeartbeatScheduler(logStop = true): void {
 
 async function activityTrackerMiddleware(context: HonoContext, next: HonoNext): Promise<void> {
   const pathname = new URL(context.req.url).pathname;
-  if (healthPaths(config.basePath).includes(pathname)) {
+  if (healthPaths(config.basePath).includes(pathname) || isBackgroundRead(context)) {
     await next();
     return;
   }

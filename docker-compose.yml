@@ -39,6 +39,7 @@ services:
       # CONFIG_UI_TIME_FORMAT: browser
       # CONFIG_UI_DATE_FORMAT: dd/mm/yyyy # Or browser, mm/dd/yyyy, yyyy-MM-dd.
       # CONFIG_UI_READ_ONLY: "false"
+      # CONFIG_UI_IP_INSPECTOR_ENABLED: "true"
       # CONFIG_UPDATES_ENABLED: "true"
 
       # Authentication and notifications. Prefer *_FILE for secrets.

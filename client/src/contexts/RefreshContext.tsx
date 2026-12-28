@@ -19,6 +19,7 @@ function sameSyncStatus(a: SyncStatus | null, b: SyncStatus | null): boolean {
 export function RefreshProvider({ children }: WithChildren) {
     const [lapiConnections, setLapiConnections] = useState<Record<string, boolean> | null>(null);
     const [manualRefreshEnabled, setManualRefreshEnabled] = useState(false);
+    const [ipInspectorEnabled, setIpInspectorEnabled] = useState<boolean>();
     const [syncWarningVisible, setSyncWarningVisible] = useState(false);
     const [intervalMs, setIntervalMsState] = useState(0);
     const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -40,6 +41,7 @@ export function RefreshProvider({ children }: WithChildren) {
                     : { default: config.lapi_status?.isConnected ?? false };
                 setLapiConnections(current => current && JSON.stringify(current) === JSON.stringify(connections) ? current : connections);
                 setManualRefreshEnabled(config.manual_refresh_enabled === true);
+                setIpInspectorEnabled(config.ip_inspector_enabled !== false);
                 setSyncWarningVisible(config.sync_warning_visible === true);
                 if (config.refresh_interval !== undefined) {
                     setIntervalMsState(config.refresh_interval);
@@ -62,6 +64,8 @@ export function RefreshProvider({ children }: WithChildren) {
             }
         } catch (err) {
             setLapiConnections(null);
+            // The server still rejects lookups when disabled, so a failed first load must not block the page.
+            setIpInspectorEnabled(current => current ?? true);
             console.error("Failed to load config", err);
         }
     }, []);
@@ -73,9 +77,11 @@ export function RefreshProvider({ children }: WithChildren) {
         }, 0);
 
         window.addEventListener('manual-refresh-setting-changed', updateConfig);
+        window.addEventListener('ip-inspector-setting-changed', updateConfig);
         return () => {
             window.clearTimeout(timeoutId);
             window.removeEventListener('manual-refresh-setting-changed', updateConfig);
+            window.removeEventListener('ip-inspector-setting-changed', updateConfig);
         };
     }, [updateConfig]);
 
@@ -318,9 +324,10 @@ export function RefreshProvider({ children }: WithChildren) {
         isSyncing,
         refreshNow,
         manualRefreshEnabled,
+        ipInspectorEnabled,
         lapiConnections,
         syncWarningVisible,
-    }), [lapiConnections, syncWarningVisible, manualRefreshEnabled, lastUpdated, intervalMs, nextRefreshAt, setIntervalMs, refreshSignal, isSyncing, refreshNow]);
+    }), [lapiConnections, syncWarningVisible, manualRefreshEnabled, ipInspectorEnabled, lastUpdated, intervalMs, nextRefreshAt, setIntervalMs, refreshSignal, isSyncing, refreshNow]);
 
     return (
         <RefreshContext.Provider value={value}>

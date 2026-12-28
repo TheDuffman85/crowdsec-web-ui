@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Settings } from '../../Settings';
-import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateLanguagePreference, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
+import { fetchConfig, updateAllowlistsSidebarPreference, updateStatisticsSidebarPreference, updateLanguagePreference, updateIpInspectorSetting, updateManualRefreshSetting, updateMetricsSidebarPreference, updateThemePreference } from '../../../lib/api';
 import { DateTimeContext, createDateTimeContextValue } from '../../../lib/dateTime';
 import { ThemeContext } from '../../../lib/theme';
 
@@ -245,6 +245,53 @@ describe('Settings general and password', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(updateManualRefreshSetting).toHaveBeenCalledWith({ enabled: true });
+  });
+
+  const ipInspectorConfig = {
+    lookback_period: '1h',
+    lookback_hours: 1,
+    lookback_days: 1,
+    refresh_interval: 30000,
+    current_interval_name: '30s',
+    lapi_status: { isConnected: true, lastCheck: null, lastError: null, offline_since: null },
+    sync_status: { isSyncing: false, progress: 100, message: 'done', startedAt: null, completedAt: null },
+    simulations_enabled: true,
+    machine_features_enabled: false,
+    origin_features_enabled: false,
+    permissions: { mode: 'admin' as const, can_manage_enforcement: true, can_manage_settings: true },
+  };
+
+  test('disables the IP Inspector from the general settings form and announces the change', async () => {
+    const user = userEvent.setup();
+    const changed = vi.fn();
+    window.addEventListener('ip-inspector-setting-changed', changed);
+    vi.mocked(fetchConfig).mockResolvedValue(ipInspectorConfig);
+    vi.mocked(updateIpInspectorSetting).mockResolvedValue({ success: true, ip_inspector_enabled: false });
+
+    render(<SettingsRouter tab="general"><Settings /></SettingsRouter>);
+    const toggle = await screen.findByRole('switch', { name: 'Enable IP Inspector' });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(updateIpInspectorSetting).toHaveBeenCalledWith({ enabled: false });
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    window.removeEventListener('ip-inspector-setting-changed', changed);
+  });
+
+  test('locks the IP Inspector switch when the configuration sets it', async () => {
+    vi.mocked(fetchConfig).mockResolvedValue({
+      ...ipInspectorConfig,
+      ip_inspector_enabled: false,
+      managed_settings: { ip_inspector_enabled: { path: 'ui.ipInspectorEnabled', env: 'CONFIG_UI_IP_INSPECTOR_ENABLED' } },
+    });
+
+    render(<SettingsRouter tab="general"><Settings /></SettingsRouter>);
+    expect(await screen.findByLabelText(/^Managed by the CONFIG_UI_IP_INSPECTOR_ENABLED environment variable/)).toBeInTheDocument();
+    const toggle = screen.getByRole('switch', { name: 'Enable IP Inspector' });
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toBeChecked();
   });
 
   test('locks refresh settings managed by configuration', async () => {

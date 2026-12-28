@@ -5,7 +5,7 @@ import path from 'path';
 import crypto from 'node:crypto';
 import BetterSqlite3 from 'better-sqlite3';
 import type { AlertDecision, AlertRecord } from '../shared/contracts';
-import { matchesIpSearchValue } from '../shared/search';
+import { createDecisionIpMatcher, matchesIpSearchValue } from '../shared/search';
 import { deriveAlertIndexValues, deriveAlertIndexValuesFromRecord, deriveDecisionIndexValues, deriveDecisionIndexValuesFromRecord } from './record-index';
 import {
   ALERT_RECORD_COLUMNS,
@@ -66,6 +66,8 @@ const STATE_SETTING_KEYS = new Set([
   'manual_decision_default_duration',
   'refresh_interval_ms',
   'manual_refresh_enabled',
+  'ip_inspector_enabled',
+  'discord_settings',
   'telegram_settings',
   'mqtt_settings',
 ]);
@@ -3651,6 +3653,7 @@ function pragmaString(database: Database, name: string): string {
 
 function registerDatabaseFunctions(database: Database): void {
   try {
+    database.function?.('decision_covers_ip', { deterministic: true }, createDecisionIpMatcher());
     database.function?.('matches_ip_search_value', { deterministic: true }, (candidate: unknown, value: unknown) =>
       matchesIpSearchValue(candidate as string | number | null | undefined, String(value ?? '')) ? 1 : 0,
     );

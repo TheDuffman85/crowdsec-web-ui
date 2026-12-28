@@ -156,13 +156,14 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/config` | Runtime UI config, LAPI status, sync status, simulation setting, time settings, manual refresh availability, metrics availability, metrics sidebar preference, permissions, each instance's effective manual decision scenarios (`manual_decision_scenarios`), the configured and Settings-managed scenario lists (`manual_decision_scenario_settings`), the duration the Add Decision form starts with (`manual_decision_default_duration`), and the settings that the application config locks (`managed_settings`, mapping `refresh_interval`, `manual_refresh_enabled` and `manual_decision_default_duration` to `{ path, env? }` like `/api/auth/settings`). |
+| GET | `/api/config` | Runtime UI config, LAPI status, sync status, simulation setting, time settings, manual refresh and IP Inspector availability, metrics availability, metrics sidebar preference, permissions, each instance's effective manual decision scenarios (`manual_decision_scenarios`), the configured and Settings-managed scenario lists (`manual_decision_scenario_settings`), the duration the Add Decision form starts with (`manual_decision_default_duration`), and the settings that the application config locks (`managed_settings`, mapping `refresh_interval`, `manual_refresh_enabled`, `ip_inspector_enabled` and `manual_decision_default_duration` to `{ path, env? }` like `/api/auth/settings`). |
 | GET | `/api/instances` | Configured instance identities, LAPI and synchronization status, metrics endpoint identities, per-instance overrides, effective manual decision scenarios (`manual_decision_scenarios`), and aggregate availability. |
 | PUT | `/api/config/metrics-sidebar` | Save the metrics sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. |
 | PUT | `/api/config/allowlists-sidebar` | Save the allowlists sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. Editable in read-only mode. |
 | PUT | `/api/config/statistics-sidebar` | Save the statistics sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. Editable in read-only mode. |
 | PUT | `/api/config/refresh-interval` | Update the refresh interval. Body: `{ "interval": "manual" \| "0" \| "5s" \| "30s" \| "1m" \| "5m" }`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when `crowdsec.sync.refreshInterval` is set. |
 | PUT | `/api/config/manual-refresh` | Enable or disable manual cache refreshes. Body: `{ "enabled": true }`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when `crowdsec.sync.manualRefreshEnabled` is set. |
+| PUT | `/api/config/ip-inspector` | Enable or disable the IP Inspector. Body: `{ "enabled": true }`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when `ui.ipInspectorEnabled` is set. |
 | PUT | `/api/config/manual-decision-scenarios` | Replace the scenarios added in Settings. Body: `{ "scenarios": ["custom/scanner"] }`. Entries must look like `author/name`; `manual/web-ui` and configured scenarios are ignored; at most 100. They are offered for every instance on top of the configured list. Blocked in read-only mode. |
 | PUT | `/api/config/manual-decision-default-duration` | Set the duration the Add Decision form starts with and that `POST /api/decisions` uses when the body has none. Body: `{ "duration": "24h" }`: a whole number above 0 followed by `s`, `m`, `h`, or `d`. Blocked in read-only mode. Returns `409` with `code: "MANAGED_BY_CONFIG"` when `crowdsec.manualDecisions.defaultDuration` is set. |
 | PUT | `/api/config/language` | Save language preference. Body: `{ "language": "browser" }` or a supported locale code. With dashboard authentication it is saved for the signed-in user; administrators (and deployments without authentication) also set the instance language used for notification texts. |
@@ -239,16 +240,21 @@ Alert facets require `field=id|instance|scenario|kind|country|region|city|as|ip|
 | GET | `/api/decisions/facets` | Return one bounded quick-filter facet across the complete effective decision result set. |
 | POST | `/api/decisions` | Add a manual CrowdSec decision through LAPI. Body: `{ "ip": "1.2.3.4", "duration": "4h", "reason": "manual", "type": "ban", "scenario": "manual/web-ui" }`. `duration` defaults to the default duration from Settings (`4h` unless changed); `type` defaults to `ban` and accepts `ban` or `captcha`; `scenario` defaults to `manual/web-ui` and must look like `author/name` (letters, digits, `_`, `.`, `-`; at most 256 characters); `crowdsec.manualDecisions` only limits the Web UI form, not this endpoint; optional `scope` and `instance_id` select targets. Returns `409` when a target instance allowlists the value, unless `bypass_allowlist: true` is sent. Blocked in read-only mode. |
 | POST | `/api/decisions/bulk-add` | Add the same manual decision for up to 500 IPs or ranges in one LAPI request per target instance. Body: `{ "values": ["1.2.3.4", "198.51.100.0/24"], "duration": "4h" }` plus the optional fields of `POST /api/decisions` except `ip`. Duplicates are ignored. Allowlisted values are skipped instead of refusing the request: the response lists them in `allowlisted` (each with its matching instances) next to `added`, `results`, `succeeded`, and `failed`; resend them with `bypass_allowlist: true` to add them anyway. Blocked in read-only mode. |
+| GET | `/api/ip-inspector` | Inspect a single IPv4 or IPv6 address with `ip=203.0.113.42` and optional `instance=all` or an instance ID. Returns `ip` and an `instances` array with active exact and CIDR matches from the cache, `synced_through`, `incomplete` and a live `allowlist` check per instance. Only trust `allowlisted` when `status` is `available`. Sync filters can exclude external lists. Simulations are flagged separately when enabled. A match does not establish bouncer enforcement. Returns `403` with `code: "IP_INSPECTOR_DISABLED"` when the IP Inspector is disabled. |
 | POST | `/api/decisions/manual-lookup` | Find the active manual decisions (origins `cscli`, `cscli-import`, and `console`; this Web UI adds decisions as `cscli`) for up to 500 IPs or ranges. Body: `{ "values": ["1.2.3.4"] }`. Returns `{ "decisions": [{ "value": "1.2.3.4", "instance_id": "default", "stop_at": "..." }] }` with one entry per value and instance and the latest expiry. Values match exactly; a range decision does not cover the IPs inside it. Simulated decisions are ignored. The Statistics page uses it to mark values that already received a decision. |
 | POST | `/api/decisions/bulk-delete` | Delete multiple decisions by numeric ID. Body: `{ "ids": [10, "11"] }`. Blocked in read-only mode. |
 | DELETE | `/api/decisions/:id` | Delete one decision from CrowdSec LAPI and local cache. `:id` must be numeric. Allowed for administrators and operators; blocked in read-only mode. |
 | DELETE | `/api/instances/:instanceId/decisions/:id` | Delete one decision from a specific instance and its local cache. Allowed for administrators and operators; blocked in read-only mode. |
 
-Supported decision query parameters: `instance`, `include_expired`, `page`, `page_size`, `q`, `alert_id`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `hide_duplicates`, `tz_offset`, `browser_tz`.
+Supported decision query parameters: `instance`, `include_expired`, `expires_within`, `page`, `page_size`, `q`, `alert_id`, `country`, `scenario`, `as`, `ip`, `target`, `dateStart`, `dateEnd`, `simulation`, `hide_duplicates`, `tz_offset`, `browser_tz`.
 
 - `include_expired=true` includes expired decisions within the configured lookback window.
+- Paginated lists, facets and filtered exports accept `expires_within=15m`, `1h`, `24h`, or `7d`. Only active decisions qualify, even with `include_expired=true`. The upper bound is inclusive and rounded down to the minute. For example, at 12:03:45, `expires_within=1h` matches decisions ending after 12:03:45 and through 13:03:00. Lists and exports show the earliest expiry first.
+- With `expires_within`, `pagination.as_of` is the server time the page was evaluated at. Rows expire off the top of this order, so a client that loads page after page can use it to tell how far later rows have moved up.
+- Reads a client repeats by itself can send `X-Background-Read: 1`. They do not count as activity for `crowdsec.sync.idleThreshold`, and do not start a synchronization when scheduled refreshes are disabled.
+- With duplicates hidden, the expiry window applies to the longest active decision matching the other filters for each instance, value and simulation state. If bans on the same IP end in 10 minutes and 7 days, the IP stays out of `expires_within=15m`. With `hide_duplicates=false`, the shorter ban appears.
 - Paginated rows include `message`, the linked alert's message, when it has one. The non-paginated list omits it.
-- Duplicate decisions are hidden by default in paginated results. Deduplication is applied after active filters, so the preferred matching row remains visible even when the globally preferred row does not match. Set `hide_duplicates=false` or filter by `alert_id` to show every row.
+- Duplicate decisions are hidden by default in paginated results. Deduplication is applied after all filters except `expires_within`, so the preferred matching row remains visible even when the globally preferred row does not match. Set `hide_duplicates=false` or filter by `alert_id` to show every row.
 - `alert_id` accepts one alert ID or a comma-separated list. Combine it with `instance` when instances can share alert IDs.
 - `simulation` accepts `all`, `live`, or `simulated`; unknown values behave like `all`.
 - Bulk deletion accepts `ids` in single-instance deployments or instance-qualified `refs` as described above.
@@ -370,7 +376,7 @@ The export holds every alert and decision in the cache for all configured instan
 
 ### Filtered export
 
-`GET /api/alerts/export` and `GET /api/decisions/export` download the rows that match the filters of the paginated list endpoints (`q`, `instance`, `dateStart`, `dateEnd`, and so on; for decisions also `include_expired`, `hide_duplicates`, and `alert_id`). Like in the list, expired and duplicate decisions are left out unless `include_expired=true` and `hide_duplicates=false` are sent. They are open to every signed-in user, including read-only users, and limited to the instances that user may see.
+`GET /api/alerts/export` and `GET /api/decisions/export` download the rows that match the filters of the paginated list endpoints (`q`, `instance`, `dateStart`, `dateEnd`, and so on; for decisions also `include_expired`, `expires_within`, `hide_duplicates`, and `alert_id`). Like in the list, expired and duplicate decisions are left out unless `include_expired=true` and `hide_duplicates=false` are sent. They are open to every signed-in user, including read-only users, and limited to the instances that user may see.
 
 | Parameter | Description |
 | --- | --- |
@@ -380,7 +386,7 @@ The export holds every alert and decision in the cache for all configured instan
 - Alert fields: `id`, `instance`, `instance_id`, `created_at`, `ended_at`, `scenario`, `message`, `kind`, `source`, `source_range`, `country`, `region`, `city`, `as_name`, `as_number`, `targets`, `machine`, `origins`, `events_count`, `active_decisions`, `expired_decisions`, `simulated`, and, for JSON only, `events` and `meta`.
 - Decision fields: `id`, `instance`, `instance_id`, `created_at`, `scenario`, `message`, `kind`, `source`, `country`, `region`, `city`, `as_name`, `action`, `expires_at`, `expired`, `duplicate`, `targets`, `machine`, `origin`, `alert_id`, `simulated`.
 
-The matching rows are selected when the export starts, newest first. Rows added during the download are not included, and rows deleted during it are left out. Times are in UTC (ISO 8601). JSON files hold `exported_at`, `lookback`, `filters`, `fields`, the rows under `alerts` or `decisions`, and `count`. CSV files are UTF-8 with a byte order mark and a header row; lists are joined with ` | `, and text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, a tab, or a line break) gets a leading apostrophe. Compression and `HEAD` work as for `/api/export`.
+The export selects matching rows at the start, in list order. Decisions with `expires_within` are ordered by earliest expiry. Other exports show the newest rows first. Rows added during the download are not included, and rows deleted during it are left out. Times are in UTC (ISO 8601). JSON files hold `exported_at`, `lookback`, `filters`, `fields`, the rows under `alerts` or `decisions`, and `count`. CSV files are UTF-8 with a byte order mark and a header row; lists are joined with ` | `, and text that a spreadsheet would run as a formula (starting with `=`, `+`, `-`, `@`, a tab, or a line break) gets a leading apostrophe. Compression and `HEAD` work as for `/api/export`.
 
 ```bash
 curl -b cookie.txt -OJ 'http://localhost:3000/api/decisions/export?format=csv&fields=source,scenario,created_at&include_expired=true&q=scenario:ssh%20AND%20country:de'
@@ -497,9 +503,11 @@ Channel create/update body:
 }
 ```
 
-Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `webhook`.
+Supported channel types: `apprise`, `ntfy`, `gotify`, `email`, `mqtt`, `telegram`, `discord`, `webhook`.
 
 An `mqtt` channel has the config `topic` and `retainEvents`. It uses the broker from `/api/mqtt/settings`; a `brokerUrl` is refused, and so is a topic of the published dashboard data.
+
+A `discord` channel requires `discordChannelId` as a decimal **string** to preserve the full ID. It uses the installation bot from [Discord settings](#discord). Optional fields are `author`, `footer`, `dashboardUrl` (HTTPS), `mentionsInfo`, `mentionsWarning`, `mentionsCritical` and `hiddenFields`. The latter accepts an array of keys from `source`, `scenario`, `target`, `machine`, `events_count`, `value`, `type`, `country`, `created_at`, `stop_at`, `id` and `message`; anything else is refused. Hiding `source` also leaves out `message`. Each mentions field accepts a comma- or space-separated list of `@everyone`, `@here`, `<@userID>` and `<@&roleID>`. Tests suppress all mentions.
 
 A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 
@@ -517,13 +525,24 @@ Rule create/update body:
 }
 ```
 
-`GET /api/notifications/settings` also lists in `turned_off_types` the types (`mqtt`, `telegram`) whose integration is turned off. Their channels are treated like disabled ones, and tests report why nothing is sent.
+`GET /api/notifications/settings` also lists in `turned_off_types` the types (`mqtt`, `telegram`, `discord`) whose integration is turned off. Their channels are treated like disabled ones, and tests report why nothing is sent.
 
 `mark_read_on_delivery` is optional. When `true`, notifications are saved as read if every enabled destination accepted them; they stay unread when a delivery fails or no destination is enabled. If omitted, new rules use `false` and updates keep the saved value.
 
 Supported rule types: `alert-spike`, `alert-threshold`, `new-alert-decision`, `new-cve`, `ip-ban`, `application-update`, `crowdsec-update`, `lapi-availability`. The `crowdsec-update` rule has an empty config and checks each configured Prometheus endpoint against the latest stable CrowdSec release.
 
 Supported severities: `info`, `warning`, `critical`.
+
+## Discord
+
+Both routes require permission to manage settings.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/discord/settings` | Return `settings.enabled`, `tokenConfigured`, `botUsername` (when verified in the UI) and `managed`. The token is never returned. |
+| PUT | `/api/discord/settings` | Update `enabled` and/or `botToken` and return the same response as GET. Omit the token to keep it or send an empty string to remove it. |
+
+The server checks a replacement token with Discord before saving it. A token supplied by configuration is locked (`409` on replacement or removal). The switch still works. Changes are audited as `discord.settings-update` without credentials.
 
 ## MQTT
 

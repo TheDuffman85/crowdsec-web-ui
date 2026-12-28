@@ -12,6 +12,7 @@ describe('configuration overrides', () => {
     ['allowlistsSidebarVisible', 'CONFIG_UI_ALLOWLISTS_SIDEBAR_VISIBLE'],
     ['metricsSidebarVisible', 'CONFIG_UI_METRICS_SIDEBAR_VISIBLE'],
     ['statisticsSidebarVisible', 'CONFIG_UI_STATISTICS_SIDEBAR_VISIBLE'],
+    ['ipInspectorEnabled', 'CONFIG_UI_IP_INSPECTOR_ENABLED'],
   ] as const;
 
   test.each(sidebarSettings)('defaults %s visibility on without managing it', (setting) => {
@@ -665,6 +666,21 @@ instances:
       /index 0 is missing for auth\.oidc\.adminGroups.*zero-based and contiguous.*CONFIG_AUTH_OIDC_ADMIN_GROUPS_0/i,
     );
     expect(existsSync(generatedConfigFile)).toBe(false);
+  });
+
+  test('keeps the Discord bot optional and supports managed tokens and secret files', () => {
+    const configFile = createMissingConfigPath();
+    const token = 'discord.fake_token.for-tests';
+    const defaults = createRuntimeConfigImpl({}, { defaultConfigFile: configFile });
+    expect(defaults.discordBotToken).toBeUndefined();
+    const base = readFileSync(configFile, 'utf8');
+    expect(parseYaml(base).discord).toBeUndefined();
+    writeFileSync(configFile, `${base}\ndiscord:\n  botToken: { env: MY_BOT }\n`);
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile, MY_BOT: token }).discordBotToken).toBe(token);
+    const override = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_DISCORD_BOT_TOKEN_FILE: createTempSecret(token) });
+    expect(override.discordBotToken).toBe(token);
+    expect(override.configEnvironmentOverrides).toContainEqual({ name: 'CONFIG_DISCORD_BOT_TOKEN_FILE', path: ['discord', 'botToken'] });
+    expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_DISCORD_BOT_TOKEN: 'invalid' })).toThrow('discord.botToken');
   });
 
   test('reads Telegram settings from YAML and environment overrides, and sets nothing by default', () => {

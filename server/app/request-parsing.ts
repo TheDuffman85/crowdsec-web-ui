@@ -5,8 +5,10 @@ import type {
   SlimAlert,
   DecisionListItem,
 } from '../../shared/contracts';
+import { BACKGROUND_READ_HEADER } from '../../shared/contracts';
 import type { SearchParseError } from '../../shared/search';
 import { matchesIpSearchValue } from '../../shared/search';
+import { getDecisionExpiryWindow, parseDurationMs } from '../../shared/duration';
 import type {
   AlertListFilters,
   DashboardStatsFilters,
@@ -23,6 +25,10 @@ type HonoContext = any;
 const FACET_DEFAULT_LIMIT = 10;
 const FACET_MAX_LIMIT = 50;
 const FACET_MAX_OFFSET = 500;
+
+export function isBackgroundRead(context: HonoContext): boolean {
+  return context.req.method === 'GET' && context.req.header(BACKGROUND_READ_HEADER) === '1';
+}
 
 export function getPageRequest(context: HonoContext): PageRequest | null {
   if (!context.req.query('page')) {
@@ -149,6 +155,7 @@ export function getDecisionListFilters(context: HonoContext, timeZone: string | 
 
 export function getDecisionListFiltersFromValues(readValue: (key: string) => string | undefined, timeZone: string | null): DecisionListFilters {
   const alertIds = [...new Set((readValue('alert_id') || '').split(',').map((id) => id.trim()).filter(Boolean))];
+  const expiresWithin = getDecisionExpiryWindow(readValue('expires_within'));
   return {
     instanceId: readValue('instance') || 'all',
     q: readValue('q') || '',
@@ -162,6 +169,7 @@ export function getDecisionListFiltersFromValues(readValue: (key: string) => str
     dateEnd: readValue('dateEnd') || '',
     simulation: readValue('simulation') || 'all',
     showDuplicates: readValue('hide_duplicates') === 'false' || alertIds.length > 0,
+    expiresWithinMs: expiresWithin ? parseDurationMs(expiresWithin) ?? undefined : undefined,
     timezoneOffsetMinutes: parseTimezoneOffsetValue(readValue('tz_offset')),
     timeZone: getEffectiveRequestTimeZoneValue(readValue('browser_tz'), timeZone),
   };

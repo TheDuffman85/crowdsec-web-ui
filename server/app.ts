@@ -82,6 +82,8 @@ import { registerSavedFilterRoutes } from './app/saved-filters';
 import { registerDismissedFindingRoutes } from './app/dismissed-findings';
 import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
+import { createDiscordService } from './discord/service';
+import { registerDiscordRoutes } from './discord/routes';
 import { createTelegramService } from './telegram/service';
 import { registerTelegramRoutes } from './telegram/routes';
 import type { MqttOpen } from './mqtt/client';
@@ -111,10 +113,12 @@ import {
   loadMetricsSidebarVisible,
   loadAllowlistsSidebarVisible,
   loadStatisticsSidebarVisible,
+  loadIpInspectorEnabled,
   loadPersistedConfig,
   resolveNotificationSecretKey,
   saveManualDecisionScenarios,
   saveManualDecisionDefaultDuration,
+  saveIpInspectorEnabled,
   saveMetricsSidebarVisible,
   saveAllowlistsSidebarVisible,
   saveStatisticsSidebarVisible,
@@ -145,6 +149,7 @@ import {
   parseRecordExtras,
   readExtraString,
   readExtraStringArray,
+  isBackgroundRead,
   isDecisionListItemExpired,
   toPaginatedResponse,
   toSearchErrorResponse,
@@ -549,10 +554,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     locationResolver: attackLocationResolver,
   });
   const notificationService = createNotificationService({
+    sendDiscord: (destination, payload) => discordService.sendNotification(destination, payload),
     sendTelegram: (notification) => telegramService.sendNotification(notification),
     publishMqtt: (message) => mqttService.publish(message),
     checkMqttTopic: (topic) => mqttService.checkNotificationTopic(topic),
     describeTurnedOff: (type) => {
+      if (type === 'discord') return discordService.describeTurnedOff();
       if (type === 'telegram') return telegramService.describeTurnedOff();
       return type === 'mqtt' ? mqttService.describeTurnedOff() : null;
     },
@@ -598,6 +605,13 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     enabled: config.auditEnabled,
     logFile: config.auditLogFile,
     getActor: (context) => dashboardAuth.getSession(context),
+  });
+  const discordService = createDiscordService({
+    config,
+    database,
+    secretStore: notificationSecretStore,
+    fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
+    writeDatabase: writeState,
   });
   const telegramService = createTelegramService({
     config,
@@ -733,6 +747,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   const savedManualRefreshEnabled = config.manualRefreshEnabledManaged ? undefined : persistedConfig.manual_refresh_enabled;
   let refreshIntervalMs = savedRefreshIntervalMs ?? config.refreshIntervalMs;
   let manualRefreshEnabled = savedManualRefreshEnabled ?? config.manualRefreshEnabled;
+  let ipInspectorEnabled = config.ipInspectorEnabledManaged ? config.ipInspectorEnabled : loadIpInspectorEnabled(database);
   // The config endpoint stays available while a fresh cache builds its large
   // SQLite indexes. Keep this tiny preference in memory so startup polling
   // never contends with the index writer (notably when WAL is disabled).
@@ -1500,6 +1515,15 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     writeDatabase: writeState,
   });
 
+  registerDiscordRoutes({
+    app,
+    basePath: config.basePath,
+    service: discordService,
+    auth: dashboardAuth,
+    auditLog,
+    ensureCanManageSettings,
+  });
+
   registerTelegramRoutes({
     app,
     basePath: config.basePath,
@@ -1532,7 +1556,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
 
   const ensurePublishedRevisionRead = async (context: HonoContext, next: HonoNext) => {
-    if (refreshIntervalMs === 0) {
+    if (refreshIntervalMs === 0 && !isBackgroundRead(context)) {
       await updateCache({ skipIfBusy: true });
       context.set(onDemandRefreshPreparedContextKey, true);
     }
@@ -1549,6 +1573,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     set refreshIntervalMs(value: number) { refreshIntervalMs = value; },
     get manualRefreshEnabled() { return manualRefreshEnabled; },
     set manualRefreshEnabled(value: boolean) { manualRefreshEnabled = value; },
+    get ipInspectorEnabled() { return ipInspectorEnabled; },
+    set ipInspectorEnabled(value: boolean) { ipInspectorEnabled = value; },
     get metricsSidebarVisible() { return metricsSidebarVisible; },
     set metricsSidebarVisible(value: boolean) { metricsSidebarVisible = value; },
     get allowlistsSidebarVisible() { return allowlistsSidebarVisible; },
@@ -1646,6 +1672,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   registerStatisticsRoutes({ app, config, statistics, ensureAuth, ensureCanManageSettings, instanceAccess,
     manualDecisionScenarios: () => Object.fromEntries(config.instances.map((instance) => [instance.id, manualDecisionScenariosOf(config, instance, manualDecisionScenarios)])) });
   registerApiRoutes({
+    acquirePublishedRevisionRead,
     statistics,
     app,
     state: apiRouteState,
@@ -1742,6 +1769,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     saveMetricsSidebarVisible,
     saveAllowlistsSidebarVisible,
     saveStatisticsSidebarVisible,
+    saveIpInspectorEnabled,
     savePersistedConfig,
     startRefreshScheduler,
     syncStatus,
@@ -2098,6 +2126,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       pendingAlertDeletionStopped = true;
       stopRefreshScheduler();
       stopHeartbeatScheduler();
+      discordService.stop();
       telegramService.stop();
       void mqttService.stop();
       clearPendingAlertDeletionTimeout();

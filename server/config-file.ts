@@ -234,7 +234,7 @@ function parseLogLevel(value: unknown): LogLevel {
 
 export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.ProcessEnv): ParsedConfigFile {
   const root = record(parsed, 'config');
-  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
+  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'discord', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
 
   const env: NodeJS.ProcessEnv = {};
   for (const name of RETAINED_METADATA_ENV) {
@@ -273,7 +273,7 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
     : parseByteSize(storage.journalSizeLimit, 'storage.journalSizeLimit');
 
   const ui = section(root, 'ui');
-  knownKeys(ui, ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'syncWarningVisible'], 'ui');
+  knownKeys(ui, ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'ipInspectorEnabled', 'syncWarningVisible'], 'ui');
   if (ui.timeZone !== undefined && ui.timeZone !== null && ui.timeZone !== 'browser') {
     env.TZ = string(ui.timeZone, 'ui.timeZone');
   }
@@ -283,6 +283,7 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   setBoolean(env, ui, 'allowlistsSidebarVisible', 'UI_ALLOWLISTS_SIDEBAR_VISIBLE', 'ui');
   setBoolean(env, ui, 'metricsSidebarVisible', 'UI_METRICS_SIDEBAR_VISIBLE', 'ui');
   setBoolean(env, ui, 'statisticsSidebarVisible', 'UI_STATISTICS_SIDEBAR_VISIBLE', 'ui');
+  setBoolean(env, ui, 'ipInspectorEnabled', 'UI_IP_INSPECTOR_ENABLED', 'ui');
   setBoolean(env, ui, 'syncWarningVisible', 'UI_SYNC_WARNING_VISIBLE', 'ui');
 
   const auth = section(root, 'auth');
@@ -315,6 +316,10 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   applySecretReference(notifications.secretKey, 'notifications.secretKey', env, sourceEnv, 'NOTIFICATION_SECRET_KEY');
   setBoolean(env, notifications, 'allowPrivateAddresses', 'NOTIFICATION_ALLOW_PRIVATE_ADDRESSES', 'notifications');
   setBoolean(env, notifications, 'debugPayloads', 'NOTIFICATION_DEBUG_PAYLOADS', 'notifications');
+
+  const discord = section(root, 'discord');
+  knownKeys(discord, ['botToken'], 'discord');
+  applySecretReference(discord.botToken, 'discord.botToken', env, sourceEnv, 'DISCORD_BOT_TOKEN');
 
   const telegram = section(root, 'telegram');
   applySecretReference(telegram.botToken, 'telegram.botToken', env, sourceEnv, 'TELEGRAM_BOT_TOKEN');
@@ -490,19 +495,20 @@ const INITIAL_CONFIG_HEADER = [
 ] as const;
 
 export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
-  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
+  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'discord', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
   ['statistics', ['enabled', 'retentionDays', 'jobInterval', 'jobTimeBudget']],
   ['server', ['port', 'basePath', 'hostname', 'logLevel']],
   ['storage', [
     'dataDir', 'cacheDir', 'geonamesDir', 'ipGeoDir', 'walEnabled', 'incrementalVacuumEnabled', 'journalSizeLimit',
     'queryTimeout', 'analyticsQueryTimeout', 'maintenanceTimeout',
   ]],
-  ['ui', ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'syncWarningVisible']],
+  ['ui', ['timeZone', 'timeFormat', 'dateFormat', 'readOnly', 'allowlistsSidebarVisible', 'metricsSidebarVisible', 'statisticsSidebarVisible', 'ipInspectorEnabled', 'syncWarningVisible']],
   ['updates', ['enabled']],
   ['auth', ['enabled', 'sessionSecret', 'totpSecret', 'totpSeed', 'passwordLogin', 'oidc']],
   ['auth.passwordLogin', ['enabled']],
   ['auth.oidc', ['issuerUrl', 'clientId', 'clientSecret', 'scope', 'groupsClaim', 'adminGroups', 'operatorGroups', 'readOnlyGroups', 'unmatchedRole', 'endSession', 'autoLogin', 'backchannelLogout', 'autoLinkUsername']],
   ['notifications', ['secretKey', 'allowPrivateAddresses', 'debugPayloads']],
+  ['discord', ['botToken']],
   ['telegram', ['botToken', 'serverUrl', 'webUiUrl', 'actions', 'linkExpiry']],
   ['telegram.actions', ['view', 'deleteDecisions', 'addDecisions', 'deleteAlerts']],
   ['telegram.linkExpiry', ['localDays', 'ssoDays']],
@@ -712,7 +718,7 @@ export function generateApplicationConfig(env: NodeJS.ProcessEnv, config: Runtim
       timeZone: config.timeZone || 'browser', timeFormat: config.timeFormat, dateFormat: config.dateFormat,
       readOnly: config.readOnly, allowlistsSidebarVisible: config.allowlistsSidebarVisible,
       metricsSidebarVisible: config.metricsSidebarVisible, statisticsSidebarVisible: config.statisticsSidebarVisible,
-      syncWarningVisible: config.syncWarningVisible,
+      ipInspectorEnabled: config.ipInspectorEnabled, syncWarningVisible: config.syncWarningVisible,
     },
     auth: {
       enabled: config.dashboardAuth.enabled === null ? 'auto' : config.dashboardAuth.enabled,
@@ -802,6 +808,7 @@ const CONFIG_SECTION_ENV = [
   ['CONFIG_UI', ['ui']],
   ['CONFIG_AUTH', ['auth']],
   ['CONFIG_NOTIFICATIONS', ['notifications']],
+  ['CONFIG_DISCORD', ['discord']],
   ['CONFIG_TELEGRAM', ['telegram']],
   ['CONFIG_AUDIT', ['audit']],
   ['CONFIG_UPDATES', ['updates']],
@@ -835,6 +842,7 @@ const CONFIG_VALUE_ENV = [
   ['CONFIG_UI_ALLOWLISTS_SIDEBAR_VISIBLE', ['ui', 'allowlistsSidebarVisible']],
   ['CONFIG_UI_METRICS_SIDEBAR_VISIBLE', ['ui', 'metricsSidebarVisible']],
   ['CONFIG_UI_STATISTICS_SIDEBAR_VISIBLE', ['ui', 'statisticsSidebarVisible']],
+  ['CONFIG_UI_IP_INSPECTOR_ENABLED', ['ui', 'ipInspectorEnabled']],
   ['CONFIG_UI_SYNC_WARNING_VISIBLE', ['ui', 'syncWarningVisible']],
   ['CONFIG_AUTH_ENABLED', ['auth', 'enabled']],
   ['CONFIG_AUTH_PASSWORD_LOGIN_ENABLED', ['auth', 'passwordLogin', 'enabled']],
@@ -903,6 +911,7 @@ const CONFIG_SECRET_ENV = [
   ['CONFIG_AUTH_TOTP_SEED', ['auth', 'totpSeed']],
   ['CONFIG_AUTH_OIDC_CLIENT_SECRET', ['auth', 'oidc', 'clientSecret']],
   ['CONFIG_NOTIFICATIONS_SECRET_KEY', ['notifications', 'secretKey']],
+  ['CONFIG_DISCORD_BOT_TOKEN', ['discord', 'botToken']],
   ['CONFIG_TELEGRAM_BOT_TOKEN', ['telegram', 'botToken']],
 ] as const;
 
@@ -1623,6 +1632,10 @@ function initialConfigReference(document: UnknownRecord): UnknownRecord {
       ...notifications,
     },
     // Commented out unless set, so Settings can change it.
+    discord: {
+      botToken: { file: '/run/secrets/discord_bot_token' },
+      ...section(document, 'discord'),
+    },
     telegram: {
       botToken: { file: '/run/secrets/telegram_bot_token' },
       serverUrl: TELEGRAM_DEFAULT_SERVER_URL,

@@ -21,8 +21,9 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 ## Features
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
+- **IP Inspector** shows active decisions for a single IPv4 or IPv6 address, including matching networks, expiry times, linked alerts and live allowlist checks per instance. Open it from the sidebar or use the inspection icon next to an IP in Alerts or Decisions.
 - **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and CSV or JSON exports.
-- **Monitoring** includes Prometheus metrics and notifications through Apprise, Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
+- **Monitoring** includes Prometheus metrics and notifications through Apprise, [Discord](CONFIGURATION.md#discord-bot), Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
 - **[MQTT and Home Assistant](CONFIGURATION.md#mqtt-and-home-assistant)** receive alert counts, active decisions, and top lists, with sensors that Home Assistant adds by itself.
 - **[Telegram bot](CONFIGURATION.md#telegram-bot)** lets users look up alerts and decisions and, if you turn it on, ban or unban IPs with the rights of their account.
 - **Access control** includes local accounts, TOTP, passkeys, OIDC, and per-user instance restrictions.
@@ -136,6 +137,7 @@ If a control is locked in **Settings**, remove the corresponding value from both
 | [Prometheus endpoint](CONFIGURATION.md#prometheus-metrics-page) | `CONFIG_INSTANCE_METRICS_URL` | Unset |
 | [URL prefix](DEPLOYMENT.md#proxy-requirements) | `CONFIG_SERVER_BASE_PATH` | Unset |
 | Read-only mode | `CONFIG_UI_READ_ONLY` | `false` |
+| IP Inspector | `CONFIG_UI_IP_INSPECTOR_ENABLED` | `true` |
 
 See the [configuration reference](CONFIGURATION.md) for all settings, [secret files](CONFIGURATION.md#environment-overrides), and [alert source filters](CONFIGURATION.md#alert-source-filtering), or start from [config.example.yaml](config.example.yaml).
 
@@ -194,6 +196,7 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 
 - **Grouped by IP** starts a new session after more than 30 minutes of inactivity from the same IP. **Delete Session** removes alerts in that session matching the current search and their linked decisions.
 - **Inactive** and **Duplicates** are off by default on Decisions. Open a decision from an alert to include all matching duplicates.
+- **Expiration**, next to **Inactive** and **Duplicates** on Decisions, shows active decisions expiring within **15m**, **1h**, **24h**, or **7d**, soonest first. With duplicates hidden, only the longest matching decision for each IP or range counts. Choose **All** to clear it. **Expiration** and **Inactive** turn each other off. It is not part of the search, so saved filters do not include it.
 - **Add Decision** checks allowlists before submitting. A match requires **Bypass allowlist**. An unavailable or unsupported allowlist check cannot block a decision.
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
 - **Export** on Alerts and Decisions downloads the rows matching the current search and filters as CSV or JSON, with the fields you choose. Decisions can include expired and duplicate ones.

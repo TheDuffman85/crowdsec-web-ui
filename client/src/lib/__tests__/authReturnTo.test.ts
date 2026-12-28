@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { readAuthReturnTo } from '../../../../shared/authReturnTo';
 
 describe('login return destinations', () => {
-    test.each(['/', '/alerts?id=70&instance=abc#events', '/decisions?q=id%3A123&include_expired=true', '/settings', '/alerts/?id=70&instance=west', '/ALERTS/?id=70'])('preserves %s', (value) => {
+    test.each(['/', '/alerts?id=70&instance=abc#events', '/decisions?q=id%3A123&include_expired=true', '/ip-inspector?ip=2001%3Adb8%3A%3A1&instance=west', '/settings', '/alerts/?id=70&instance=west', '/ALERTS/?id=70'])('preserves %s', (value) => {
         expect(readAuthReturnTo(value)).toBe(value);
     });
     test.each([
