@@ -512,6 +512,9 @@ export interface DashboardAllowlistLocationDatum {
   entries: DashboardAllowlistLocationEntry[];
 }
 
+/** Providers whose IP geolocation data must be credited where it is shown. */
+export type IpGeolocationAttribution = 'db-ip' | 'ip2location';
+
 export interface DashboardMapLayersResponse {
   instances: DashboardInstanceLocationDatum[];
   allowlists: DashboardAllowlistLocationDatum[];
@@ -519,8 +522,8 @@ export interface DashboardMapLayersResponse {
   unlocatedAllowlistEntries: number;
   ipGeolocation: {
     available: boolean;
-    /** DB-IP data must be credited where it is shown. */
-    attribution?: 'db-ip';
+    /** Omitted when no database in use requires a credit. */
+    attributions?: IpGeolocationAttribution[];
   };
 }
 

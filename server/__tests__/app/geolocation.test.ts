@@ -15,7 +15,7 @@ const ipDatabase: Record<string, IpGeolocation> = {
 
 const ipGeolocator: IpGeolocator = {
   lookup: (value) => ipDatabase[parseIpValue(value)?.address || ''] ?? null,
-  status: () => ({ available: true, databases: [], attribution: 'db-ip' }),
+  status: () => ({ available: true, databases: [], attributions: ['db-ip'] }),
   version: () => 'test-db',
 };
 
@@ -206,7 +206,7 @@ describe('IP geolocation', () => {
         city: 'Berlin', region: 'State of Berlin', countryCode: 'DE',
         localAlerts: 1, localDecisions: 1, localAllowlistEntries: 2,
       }]);
-      expect(layers.ipGeolocation).toEqual({ available: true, attribution: 'db-ip' });
+      expect(layers.ipGeolocation).toEqual({ available: true, attributions: ['db-ip'] });
       // The expired entry is left out; 192.0.2.1 is unknown to the database.
       expect(layers.unlocatedAllowlistEntries).toBe(1);
       // Groups with more flagged entries come first.

@@ -534,6 +534,7 @@ export function WorldMapCard({
     selectionDisabledReason,
 }: WorldMapCardProps) {
     const { language, t } = useI18n();
+    const geoAttributions = mapLayers?.ipGeolocation.attributions;
     const [geoFeatures, setGeoFeatures] = useState<GeoFeature[]>([]);
     const [isLoadingStats, setIsLoadingStats] = useState(true);
     const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1384,11 +1385,11 @@ export function WorldMapCard({
                                 <canvas ref={layerCanvasRef} className="absolute inset-0 h-full w-full" />
                             </div>
                         )}
-                        {/* GeoNames (location names) and DB-IP Lite (IP geolocation) are CC BY 4.0 and must be credited. */}
+                        {/* GeoNames (location names) and DB-IP Lite (IP geolocation) are CC BY 4.0, IP2Location LITE is CC BY-SA 4.0; all must be credited. Each license follows its providers. */}
                         <p className="absolute bottom-1 right-2 z-10 text-[10px] text-gray-400 dark:text-gray-500 [&_a:hover]:underline">
                             <span className="sr-only">{t('components.worldMap.dataAttribution')}: </span>
                             <a href="https://www.geonames.org" target="_blank" rel="noreferrer">GeoNames</a>
-                            {mapLayers?.ipGeolocation.attribution === 'db-ip' && (
+                            {geoAttributions?.includes('db-ip') && (
                                 <>
                                     {' · '}
                                     <a href="https://db-ip.com" target="_blank" rel="noreferrer">DB-IP</a>
@@ -1396,6 +1397,14 @@ export function WorldMapCard({
                             )}
                             {' · '}
                             <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+                            {geoAttributions?.includes('ip2location') && (
+                                <>
+                                    {' | '}
+                                    <a href="https://www.ip2location.com" target="_blank" rel="noreferrer">IP2Location LITE</a>
+                                    {' · '}
+                                    <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>
+                                </>
+                            )}
                         </p>
                     </div>
                 )}

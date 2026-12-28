@@ -76,7 +76,7 @@ describe('IP geolocator', () => {
       expect(geolocator.lookup('9.9.9.9')).toBeNull();
       expect(geolocator.status()).toEqual({
         available: true,
-        attribution: 'db-ip',
+        attributions: ['db-ip'],
         databases: [
           { type: 'DBIP-City-Lite', file: 'dbip-city-lite.mmdb', buildDate: '2026-12-01T00:00:00.000Z' },
           { type: 'DBIP-ASN-Lite', file: 'dbip-asn-lite.mmdb', buildDate: '2026-12-01T00:00:00.000Z' },
@@ -91,8 +91,59 @@ describe('IP geolocator', () => {
       const openDatabase = vi.fn(() => fakeReader('GeoLite2-City', {}));
       const geolocator = createIpGeolocator({ directory, openDatabase });
       expect(geolocator.status()).toMatchObject({ available: true, databases: [{ file: 'GeoLite2-City.mmdb' }] });
-      expect(geolocator.status()).not.toHaveProperty('attribution');
+      expect(geolocator.status()).not.toHaveProperty('attributions');
       expect(openDatabase).toHaveBeenCalledWith(path.join(directory, 'GeoLite2-City.mmdb'));
+    });
+  });
+
+  test('reads IP2Location LITE databases ahead of the bundled DB-IP files and credits them', () => {
+    withDatabaseFiles(['dbip-city-lite.mmdb', 'dbip-asn-lite.mmdb', 'IP2LOCATION-LITE-DB11.MMDB', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const openDatabase = vi.fn((file: string) => (file.includes('ASN')
+        ? fakeReader('GeoLite2-ASN', { '8.8.8.8': { autonomous_system_number: 15169, autonomous_system_organization: 'Google LLC' } })
+        : fakeReader('GeoLite2-City', { '8.8.8.8': { ...cityRecord, country: { iso_code: 'US' }, city: { names: { en: 'Mountain View' } } } })));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.lookup('8.8.8.8')).toEqual(expect.objectContaining({ countryCode: 'US', city: 'Mountain View', asNumber: '15169' }));
+      expect(geolocator.status()).toMatchObject({
+        available: true,
+        attributions: ['ip2location'],
+        databases: [{ file: 'IP2LOCATION-LITE-DB11.MMDB' }, { file: 'IP2LOCATION-LITE-ASN.MMDB' }],
+      });
+    });
+  });
+
+  test('keeps GeoLite2 ahead of IP2Location LITE and credits both providers when they are mixed', () => {
+    withDatabaseFiles(['GeoLite2-City.mmdb', 'IP2LOCATION-LITE-DB11.MMDB', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const openDatabase = vi.fn((file: string) => fakeReader(file.includes('ASN') ? 'GeoLite2-ASN' : 'GeoLite2-City', {}));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.status()).toMatchObject({
+        attributions: ['ip2location'],
+        databases: [{ file: 'GeoLite2-City.mmdb' }, { file: 'IP2LOCATION-LITE-ASN.MMDB' }],
+      });
+    });
+    withDatabaseFiles(['dbip-city-lite.mmdb', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const openDatabase = vi.fn((file: string) => fakeReader(file.includes('ASN') ? 'GeoLite2-ASN' : 'DBIP-City-Lite', {}));
+      const geolocator = createIpGeolocator({ directory, openDatabase });
+      expect(geolocator.status()).toMatchObject({
+        attributions: ['db-ip', 'ip2location'],
+        databases: [{ file: 'dbip-city-lite.mmdb' }, { file: 'IP2LOCATION-LITE-ASN.MMDB' }],
+      });
+    });
+  });
+
+  test('treats the "-" placeholder of IP2Location as an unknown value', () => {
+    withDatabaseFiles(['IP2LOCATION-LITE-DB11.MMDB', 'IP2LOCATION-LITE-ASN.MMDB'], (directory) => {
+      const unknown = { names: { en: '-' } };
+      const geolocator = createIpGeolocator({
+        directory,
+        openDatabase: (file) => (file.includes('ASN')
+          ? fakeReader('GeoLite2-ASN', { '1.2.3.4': { autonomous_system_number: 0, autonomous_system_organization: '-' } })
+          : fakeReader('GeoLite2-City', {
+            '1.2.3.4': { country: { iso_code: '-' }, city: unknown, subdivisions: [unknown], location: { latitude: 0, longitude: 0 } },
+            '5.6.7.8': { ...cityRecord, city: unknown, subdivisions: [unknown] },
+          })),
+      });
+      expect(geolocator.lookup('1.2.3.4')).toBeNull();
+      expect(geolocator.lookup('5.6.7.8')).toEqual({ countryCode: 'DE', latitude: 52.52, longitude: 13.405 });
     });
   });
 
@@ -327,7 +378,7 @@ describe('IP geolocator', () => {
       writeFileSync(path.join(directory, 'GeoLite2-City.mmdb'), '');
 
       // Metadata stays cached after the MMDB reader is unloaded.
-      expect(geolocator.status()).toMatchObject({ available: true, attribution: 'db-ip' });
+      expect(geolocator.status()).toMatchObject({ available: true, attributions: ['db-ip'] });
       expect(geolocator.version()).toContain('DBIP-City-Lite');
       expect(openDatabase).toHaveBeenCalledTimes(1);
 
@@ -335,7 +386,7 @@ describe('IP geolocator', () => {
       expect(geolocator.lookup('1.2.3.4')?.countryCode).toBe('US');
       expect(geolocator.version()).toBe('GeoLite2-City@2026-12-01T00:00:00.000Z');
       expect(geolocator.status().databases[0].file).toBe('GeoLite2-City.mmdb');
-      expect(geolocator.status()).not.toHaveProperty('attribution');
+      expect(geolocator.status()).not.toHaveProperty('attributions');
       expect(openDatabase).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
