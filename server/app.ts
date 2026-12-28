@@ -554,6 +554,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     locationResolver: attackLocationResolver,
   });
   const notificationService = createNotificationService({
+    isIpInspectorEnabled: () => ipInspectorEnabled,
     sendDiscord: (destination, payload) => discordService.sendNotification(destination, payload),
     sendTelegram: (notification) => telegramService.sendNotification(notification),
     publishMqtt: (message) => mqttService.publish(message),

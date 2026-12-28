@@ -45,7 +45,8 @@ import { getServerTranslator, type Translator } from './i18n';
 import { getAppName } from './branding';
 import type { DateFormat, TimeFormat } from './config';
 import { formatDateTime } from './utils/date-time';
-import { validateDiscordHiddenFields } from '../shared/discord';
+import { isChatWebhook, chatWebhooks } from '../shared/chat-webhooks';
+import { validateChatHiddenFields } from '../shared/chat';
 import { isUnspecifiedSourceAddress } from '../shared/source';
 import { formatUpdateTargetVersion } from '../shared/update-tag';
 import {
@@ -77,6 +78,7 @@ export interface NotificationServiceOptions {
   publishMqtt?: NotificationProviderContext['publishMqtt'];
   /** Why an MQTT topic cannot be used by a destination, or null if it can. */
   checkMqttTopic?: (topic: string) => string | null;
+  isIpInspectorEnabled?: () => boolean;
   sendDiscord?: NotificationProviderContext['sendDiscord'];
   sendTelegram?: NotificationProviderContext['sendTelegram'];
   /** Why nothing is sent to destinations of a type, because their integration is turned off, or null if it is on. */
@@ -757,9 +759,10 @@ export function createNotificationService(options: NotificationServiceOptions): 
       throw new Error('The MQTT broker is set up under Settings → Integrations and not in a destination');
     }
     if (type === 'mqtt' && existing?.config.brokerUrl) throw new Error(UNMIGRATED_MQTT_DESTINATION);
-    const hiddenFieldsError = type === 'discord' ? validateDiscordHiddenFields(input.config?.hiddenFields) : null;
+    const hiddenFieldsError = type === 'discord' || isChatWebhook(type)
+      ? validateChatHiddenFields(input.config?.hiddenFields, type === 'discord' ? 'Discord' : chatWebhooks[type].name) : null;
     if (hiddenFieldsError) throw new Error(hiddenFieldsError);
-    const config = provider.normalizeConfig(input.config, existing?.config);
+    const config = provider.normalizeConfig(input.config, existing?.type === type ? existing.config : undefined);
     const validationError = provider.validateConfig(config)
       ?? (type === 'mqtt' ? options.checkMqttTopic?.(String(config.topic)) : null);
     if (validationError) {
@@ -1426,6 +1429,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
         fetchImpl: options.fetchImpl || outboundGuard.fetch,
         publishMqtt: options.publishMqtt,
         sendDiscord: options.sendDiscord,
+        ipInspectorEnabled: options.isIpInspectorEnabled?.(),
+        translate: isChatWebhook(channel.type) ? getServerTranslator(database) : undefined,
         sendTelegram: options.sendTelegram,
         assertHostAllowed: outboundGuard.assertHostAllowed,
         assertUrlAllowed: outboundGuard.assertUrlAllowed,
