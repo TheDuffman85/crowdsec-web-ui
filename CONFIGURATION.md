@@ -837,6 +837,12 @@ Use **Appearance and visible fields** to choose which details appear in the embe
 
 Mentions are off by default. For each severity, you can enter `@here`, `@everyone`, `<@userID>` or `<@&roleID>`, subject to Discord permissions. Destination and rule tests never mention anyone. If Discord asks the bot to wait up to 60 seconds, delivery retries at most twice. Tests report the rate limit immediately.
 
+### Updating a Discord alert
+
+Enable **Update the original alert when a decision arrives** for a destination and route both alerts and decisions to it. The bot keeps the alert and the most recently delivered decision in one message. It does not repeat mentions. Each decision still has its own entry in the Web UI.
+
+The association lasts while the alert notification and destination are retained, including across restarts. A decision without an association gets its own message. If the Discord message was deleted, the bot lost access or the channel ID changed, the decision remains unread with a delivery error. Tests never change existing messages.
+
 ## MQTT and Home Assistant
 
 The web UI connects to one MQTT broker. It sends [notifications](#destinations) there and can publish the numbers of the dashboard, which Home Assistant can add as sensors. It only publishes: nobody can change anything in CrowdSec through MQTT.

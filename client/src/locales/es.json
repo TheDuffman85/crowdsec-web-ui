@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "Guardado. Introduce un token nuevo para sustituirlo.",
   "pages.settings.discord.notSetUp": "Aún sin configurar. Introduce un token del bot y guarda para activarlo.",
   "pages.settings.discord.off": "Desactivado: no se envían notificaciones. Los ajustes se conservan.",
+  "pages.notifications.discordUpdateAlert": "Actualizar la alerta original al recibir una decisión",
+  "pages.notifications.discordUpdateAlertHelp": "Mostrar la última decisión asociada en el mismo mensaje de Discord sin repetir menciones.",
   "pages.notifications.discordChannelId": "ID del canal de Discord",
   "pages.notifications.discordHelp": "Configura el bot en Ajustes → Integraciones. En Discord, activa el modo desarrollador, haz clic derecho en el canal y elige Copiar ID del canal.",
   "pages.notifications.discordAppearance": "Apariencia y campos visibles",

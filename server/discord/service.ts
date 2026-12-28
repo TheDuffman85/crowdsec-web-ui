@@ -6,7 +6,7 @@ import type { NotificationProviderContext } from '../notifications/providers';
 import type { NotificationSecretStore } from '../notifications/secret-store';
 import type { DatabaseWrite } from '../sync-worker-client';
 import { callDiscord, DiscordError } from './api';
-import { buildDiscordMessage } from './notification';
+import { buildDiscordMessage, buildDiscordUpdate } from './notification';
 
 const SETTINGS_KEY = 'discord_settings';
 type Saved = { enabled: boolean; botToken?: string; botUsername?: string };
@@ -98,12 +98,21 @@ export function createDiscordService(options: {
     if (!botToken) throw new DiscordError('Set up the Discord bot under Settings → Integrations first.');
     const off = describeTurnedOff();
     if (off) throw new DiscordError(off);
-    await callDiscord(fetchImpl, botToken, {
-      kind: 'send', channelId: destination.discordChannelId,
-      message: buildDiscordMessage(destination, payload, getServerTranslator(database)),
-      test: payload.metadata.kind === 'test' || payload.rule_type === 'test',
-      signal: deliveries.signal,
+    const test = payload.metadata.kind === 'test' || payload.rule_type === 'test';
+    const { event_type, instance_id, alert_id } = payload.metadata;
+    const decision = event_type === 'decision' || payload.rule_type === 'ip-ban';
+    const original = destination.updateAlert && !test && decision && typeof instance_id === 'string' && alert_id != null
+      ? database.getDiscordAlert(payload.channel_id, instance_id, String(alert_id)) : undefined;
+    if (original && original.channel_id !== destination.discordChannelId) {
+      throw new DiscordError('Discord could not edit the original alert because the destination channel changed.');
+    }
+    const t = getServerTranslator(database);
+    const message = original ? buildDiscordUpdate(destination, payload, t, original) : buildDiscordMessage(destination, payload, t);
+    const result = await callDiscord(fetchImpl, botToken, {
+      kind: 'send', channelId: destination.discordChannelId, messageId: original?.message_id,
+      message, test, signal: deliveries.signal,
     });
+    if (!test && destination.updateAlert && event_type === 'alert') return result.id;
   };
 
   return { settings, updateSettings, sendNotification, describeTurnedOff, stop: () => deliveries.abort() };

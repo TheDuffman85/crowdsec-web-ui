@@ -79,3 +79,26 @@ export function buildDiscordMessage(config: DiscordConfig, payload: Notification
     }],
   };
 }
+
+export function buildDiscordUpdate(
+  config: DiscordConfig, payload: NotificationProviderPayload, t: Translator,
+  original: NonNullable<ReturnType<import('../database').CrowdsecDatabase['getDiscordAlert']>>,
+) {
+  // A later configuration change must not expose fields omitted from the original alert.
+  const hiddenFields = [...new Set([...config.hiddenFields, ...JSON.parse(original.hidden_fields)])];
+  const [alert] = buildDiscordMessage({ ...config, hiddenFields }, {
+    ...payload, title: original.title, severity: original.severity, sent_at: original.created_at,
+    rule_type: 'new-alert-decision', metadata: JSON.parse(original.metadata_json),
+  }, t).embeds;
+  // Discord only displays the first embed for each URL. Keep the dashboard link on the alert.
+  const [decision] = buildDiscordMessage({ ...config, dashboardUrl: '' }, payload, t).embeds;
+  // Discord counts text across all embeds. Keep both cards within 3,000 characters
+  // each, even for long localized fields, without splitting surrogate pairs.
+  for (const embed of [alert, decision]) {
+    const fixed = embed.title.length + (embed.author?.name.length || 0) + embed.footer.text.length
+      + (embed.description?.length || 0) + embed.fields.reduce((sum, field) => sum + field.name.length, 0);
+    const limit = Math.max(1, Math.floor((3000 - fixed) / Math.max(embed.fields.length, 1)));
+    for (const field of embed.fields) field.value = clip(field.value, limit);
+  }
+  return { allowed_mentions: { parse: [] }, embeds: [alert, decision] };
+}

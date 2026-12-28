@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "सहेजा गया। बदलने के लिए नया टोकन दर्ज करें।",
   "pages.settings.discord.notSetUp": "अभी सेट अप नहीं है। चालू करने के लिए बॉट टोकन डालें और सहेजें।",
   "pages.settings.discord.off": "बंद है: सूचनाएँ नहीं भेजी जातीं। सेटिंग्स बनी रहती हैं।",
+  "pages.notifications.discordUpdateAlert": "निर्णय आने पर मूल अलर्ट अपडेट करें",
+  "pages.notifications.discordUpdateAlertHelp": "दोबारा मेंशन किए बिना उसी Discord संदेश में नवीनतम संबंधित निर्णय दिखाएँ।",
   "pages.notifications.discordChannelId": "Discord चैनल आईडी",
   "pages.notifications.discordHelp": "सेटिंग्स → इंटीग्रेशन में बॉट सेट करें। Discord में डेवलपर मोड चालू करें, फिर चैनल पर राइट-क्लिक करके चैनल आईडी कॉपी करें चुनें।",
   "pages.notifications.discordAppearance": "रूप और दिखाई देने वाले फ़ील्ड",

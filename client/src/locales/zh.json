@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "已保存。输入新令牌即可替换。",
   "pages.settings.discord.notSetUp": "尚未设置。输入机器人令牌并保存即可开启。",
   "pages.settings.discord.off": "已关闭：不会发送通知。设置会保留。",
+  "pages.notifications.discordUpdateAlert": "收到决策时更新原始告警",
+  "pages.notifications.discordUpdateAlertHelp": "在同一条 Discord 消息中显示最新的关联决策，不重复提及用户。",
   "pages.notifications.discordChannelId": "Discord 频道 ID",
   "pages.notifications.discordHelp": "在“设置 → 集成”中配置机器人。在 Discord 中启用开发者模式，然后右键单击频道并选择“复制频道 ID”。",
   "pages.notifications.discordAppearance": "外观和可见字段",

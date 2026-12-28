@@ -481,6 +481,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
         .map((observation) => crowdsecUpdateIncidentPrefix(observation)) || [];
 
       const writes: Array<() => void> = [];
+      let pendingDiscordAlerts = false;
 
       for (const incident of activeIncidents.values()) {
         if (!candidateKeys.has(incident.incidentKey)
@@ -507,10 +508,23 @@ export function createNotificationService(options: NotificationServiceOptions): 
           continue;
         }
 
+        // A single evaluation may contain both the alert and its decision.
+        if (pendingDiscordAlerts && candidate.metadata.event_type === 'decision') {
+          await flushWrites(writes);
+          pendingDiscordAlerts = false;
+        }
+        const notificationId = crypto.randomUUID();
+        const discordLinks: Array<() => void> = [];
         const deliveries: NotificationDeliveryResult[] = [];
         const candidateSeverity = candidate.severity || rule.severity;
         for (const channel of activeChannels.filter((item) => rule.channel_ids.includes(item.id))) {
-          const delivery = await sendToChannel(channel, candidate, candidateSeverity, rule);
+          const delivery = await sendToChannel(channel, candidate, candidateSeverity, rule, (config, messageId) => {
+            const { instance_id, alert_id } = candidate.metadata;
+            if (typeof instance_id !== 'string' || alert_id == null) return;
+            pendingDiscordAlerts = true;
+            discordLinks.push(() => database.linkDiscordAlert(channel.id, instance_id, String(alert_id),
+              config.discordChannelId, messageId, notificationId, config.hiddenFields));
+          });
           // Like a destination that is disabled itself, one whose integration is turned off does not count.
           if (delivery.status !== 'skipped') deliveries.push(delivery);
         }
@@ -521,8 +535,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
           && deliveries.every((delivery) => delivery.status === 'delivered');
         const incidentStartedAt = candidate.incidentStartedAt || timestamp;
         writes.push(() => {
-          database.insertNotification({
-            $id: crypto.randomUUID(),
+          const inserted = database.insertNotification({
+            $id: notificationId,
             $created_at: timestamp,
             $updated_at: timestamp,
             $rule_id: rule.id,
@@ -536,6 +550,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
             $deliveries_json: JSON.stringify(deliveries),
             $dedupe_key: candidate.dedupeKey,
           });
+          if (inserted) for (const link of discordLinks) link();
           database.upsertNotificationIncident({
             $rule_id: rule.id,
             $incident_key: candidate.dedupeKey,
@@ -1396,6 +1411,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     candidate: NotificationCandidate,
     severity: NotificationSeverity,
     rule?: NotificationDeliveryRuleContext,
+    recordDiscordAlert?: NotificationProviderContext['recordDiscordAlert'],
   ): Promise<NotificationDeliveryResult> {
     const attemptedAt = new Date().toISOString();
     const skipIfTurnedOff = (): NotificationDeliveryResult | null => {
@@ -1425,6 +1441,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       await provider.send(channel, payload, {
         fetchImpl: options.fetchImpl || outboundGuard.fetch,
         publishMqtt: options.publishMqtt,
+        recordDiscordAlert,
         sendDiscord: options.sendDiscord,
         sendTelegram: options.sendTelegram,
         assertHostAllowed: outboundGuard.assertHostAllowed,

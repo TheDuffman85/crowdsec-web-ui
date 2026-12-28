@@ -1239,6 +1239,8 @@
   "pages.settings.discord.tokenStored": "Saved. Enter a new token to replace it.",
   "pages.settings.discord.notSetUp": "Not set up yet. Enter a bot token and save to turn it on.",
   "pages.settings.discord.off": "Turned off: no notifications are sent. The settings are kept.",
+  "pages.notifications.discordUpdateAlert": "Update the original alert when a decision arrives",
+  "pages.notifications.discordUpdateAlertHelp": "Show the latest linked decision on the same Discord message without repeating mentions.",
   "pages.notifications.discordChannelId": "Discord channel ID",
   "pages.notifications.discordHelp": "Set up the bot under Settings → Integrations. In Discord, enable Developer Mode, then right-click the channel and choose Copy Channel ID.",
   "pages.notifications.discordAppearance": "Appearance and visible fields",

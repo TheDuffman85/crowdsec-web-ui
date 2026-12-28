@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "Gespeichert. Gib ein neues Token ein, um es zu ersetzen.",
   "pages.settings.discord.notSetUp": "Noch nicht eingerichtet. Gib ein Bot-Token ein und speichere, um es einzuschalten.",
   "pages.settings.discord.off": "Ausgeschaltet: Es werden keine Benachrichtigungen gesendet. Die Einstellungen bleiben erhalten.",
+  "pages.notifications.discordUpdateAlert": "Ursprüngliche Warnung bei einer Entscheidung aktualisieren",
+  "pages.notifications.discordUpdateAlertHelp": "Die letzte zugehörige Entscheidung in derselben Discord-Nachricht anzeigen, ohne Erwähnungen zu wiederholen.",
   "pages.notifications.discordChannelId": "Discord-Kanal-ID",
   "pages.notifications.discordHelp": "Richte den Bot unter Einstellungen → Integrationen ein. Aktiviere in Discord den Entwicklermodus, klicke mit der rechten Maustaste auf den Kanal und wähle Kanal-ID kopieren.",
   "pages.notifications.discordAppearance": "Darstellung und sichtbare Felder",
