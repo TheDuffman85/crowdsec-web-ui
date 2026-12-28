@@ -141,6 +141,19 @@ function createDemoAllowlists(instanceId: string) {
   return allowlists;
 }
 
+// The cache stores decisions apart from their alerts. LAPI returns them together, and a refresh
+// deletes the decisions missing from its response.
+function readDemoAlerts(instanceId: string) {
+  const decisions = database.getAllDecisions().filter((decision) => decision.instance_id === instanceId);
+  return database.getAllAlerts()
+    .map((row) => JSON.parse(row.raw_data) as { id: string | number; instance_id?: string })
+    .filter((alert) => alert.instance_id === instanceId)
+    .map((alert) => ({
+      ...alert,
+      decisions: decisions.filter((decision) => String(decision.alert_id) === String(alert.id)),
+    }));
+}
+
 function createFakeLapiClient(instanceId: string) {
   return {
     hasAuthConfig: () => true,
@@ -155,16 +168,9 @@ function createFakeLapiClient(instanceId: string) {
     }),
     heartbeat: async () => {},
     sendUsageMetrics: async () => {},
-    fetchAlerts: async () => database.getAllAlerts()
-      .map((row) => JSON.parse(row.raw_data) as { instance_id?: string })
-      .filter((alert) => alert.instance_id === instanceId),
-    getAlertById: async (alertId: string | number) => {
-      const alert = database
-        .getAllAlerts()
-        .map((row) => JSON.parse(row.raw_data) as { id: string | number; instance_id?: string })
-        .find((item) => item.instance_id === instanceId && String(item.id) === String(alertId));
-      return alert || null;
-    },
+    fetchAlerts: async () => readDemoAlerts(instanceId),
+    getAlertById: async (alertId: string | number) => readDemoAlerts(instanceId)
+      .find((alert) => String(alert.id) === String(alertId)) || null,
     addDecision: async () => ({ message: 'Decision added for screenshot demo' }),
     fetchAllowlists: async () => createDemoAllowlists(instanceId),
     // Exact matches are enough for the demo; LAPI also matches addresses inside ranges.

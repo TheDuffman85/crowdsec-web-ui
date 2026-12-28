@@ -237,6 +237,24 @@ async function prepareSession(cdp) {
   );
 }
 
+async function refreshCache(cdp) {
+  await evaluate(
+    cdp,
+    `(async () => {
+      const response = await fetch("/api/cache/refresh", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "delta" })
+      });
+      if (!response.ok) {
+        throw new Error("Demo refresh failed: " + response.status + " " + await response.text());
+      }
+      return true;
+    })()`,
+  );
+}
+
 async function clickByText(cdp, text) {
   await evaluate(
     cdp,
@@ -381,6 +399,11 @@ async function main() {
       await clickByText(cdp, "Add Decision");
       await screenshot(cdp, "add_decision.png");
 
+      await navigate(cdp, "/decisions?instance=primary");
+      await clickFirst(cdp, "button[aria-label='Export']");
+      await waitForText(cdp, "Export decisions");
+      await screenshot(cdp, "export.png");
+
       await navigate(cdp, "/allowlists?instance=all");
       await waitForText(cdp, "office-network");
       await screenshot(cdp, "allowlists.png");
@@ -407,6 +430,14 @@ async function main() {
       await clickFirst(cdp, "button[aria-label='Open menu']");
       await waitForText(cdp, "Update available");
       await screenshot(cdp, "update_available.png");
+
+      // Without a sync, the IP Inspector marks the results of the other instances as incomplete.
+      // Last, because the refresh also runs the notification rules and raises the unread count.
+      await refreshCache(cdp);
+      await cdp.send("Emulation.setDeviceMetricsOverride", viewport);
+      await navigate(cdp, "/ip-inspector?instance=all&ip=45.146.164.110");
+      await waitForText(cdp, "45.146.164.0/24");
+      await screenshot(cdp, "ip_inspector.png");
     } finally {
       cdp.close();
     }

@@ -280,6 +280,28 @@ insertAlert({
   ],
 });
 
+// A range ban on another instance also covers the first alert's IP in the IP Inspector.
+insertAlert({
+  instanceId: 'branch',
+  id: 1012,
+  minutesAgo: 14,
+  scenario: 'crowdsecurity/http-crawl-non_statics',
+  reason: 'Aggressive crawl',
+  ip: '45.146.164.87',
+  country: 'NL',
+  asName: 'Stark Industries Solutions',
+  asNumber: 44477,
+  target: 'reverse-proxy',
+  machine: 'proxy-01',
+  origin: 'crowdsec',
+  latitude: 52.3676,
+  longitude: 4.9041,
+  eventsCount: 41,
+  decisions: [
+    { id: '4200', type: 'ban', value: '45.146.164.0/24', origin: 'crowdsec', duration: '24h' },
+  ],
+});
+
 // Spread recent traffic across the dashboard's six-hour window and world map.
 const locations: Record<string, [number, number]> = {
   AU: [-33.87, 151.21], BR: [-23.55, -46.63], DE: [50.11, 8.68], FR: [48.86, 2.35],

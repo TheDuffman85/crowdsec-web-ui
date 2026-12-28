@@ -55,6 +55,10 @@ These examples use synthetic data from three CrowdSec instances. Select an image
   <a href="screenshots/add_decision.png"><img src="screenshots/add_decision.png" alt="Add Decision" width="48%"></a>
 </p>
 <p>
+  <a href="screenshots/ip_inspector.png"><img src="screenshots/ip_inspector.png" alt="IP Inspector with exact and network matches across instances" width="48%"></a>
+  <a href="screenshots/export.png"><img src="screenshots/export.png" alt="Export of decisions as CSV or JSON with selectable fields" width="48%"></a>
+</p>
+<p>
   <a href="screenshots/notifications.png"><img src="screenshots/notifications.png" alt="Notification Center" width="48%"></a>
   <a href="screenshots/notification_rule.png"><img src="screenshots/notification_rule.png" alt="Notification Rule" width="48%"></a>
 </p>
