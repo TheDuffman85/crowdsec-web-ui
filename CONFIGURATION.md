@@ -61,7 +61,7 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `storage.dataDir` | `/app/data` | Location of `state.db` and optional `statistics.db`: users, passkeys, notification channels and rules, saved filters, dismissed findings, and UI settings. Back it up. | `CONFIG_STORAGE_DATA_DIR` |
 | `storage.cacheDir` | `storage.dataDir` | Location of `cache.db`, the alert and decision cache. It is rebuilt from LAPI when lost, so it can live on fast local storage. | `CONFIG_STORAGE_CACHE_DIR` |
 | `storage.geonamesDir` | `/app/geonames` in Docker; `./geonames` locally | Local GeoNames snapshot used for location labels. | `CONFIG_STORAGE_GEONAMES_DIR` |
-| `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. Set to `""` to turn it off. The databases are read from disk as needed and take only a few MB of memory; replace a file by moving the new one into place rather than overwriting it. | `CONFIG_STORAGE_IP_GEO_DIR` |
+| `storage.ipGeoDir` | `/app/ipgeo` in Docker; `./ipgeo` locally | IP geolocation databases (MMDB) that fill countries, coordinates, and AS names CrowdSec left empty, such as on manual and blocklist decisions. Data CrowdSec supplied always takes precedence: decisions of an alert CrowdSec located keep that location, and coordinates are never placed outside the country CrowdSec named. The image bundles [DB-IP](https://db-ip.com) Lite (CC BY 4.0). `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` take precedence, so you can mount CrowdSec's `/var/lib/crowdsec/data` here instead. [IP2Location LITE](#ip2location-lite-databases) files are supported as well. Set to `""` to turn it off. The databases are read from disk as needed and take only a few MB of memory; replace a file by moving the new one into place rather than overwriting it. | `CONFIG_STORAGE_IP_GEO_DIR` |
 | `storage.walEnabled` | `true` | Enables SQLite write-ahead logging for `cache.db` and `statistics.db`. Set to `false` for filesystems that do not support WAL. `state.db` always uses a rollback journal. | `CONFIG_STORAGE_WAL_ENABLED` |
 | `storage.incrementalVacuumEnabled` | `true` | Uses bounded incremental vacuum while idle. Applies when `cache.db` or `statistics.db` is created. | `CONFIG_STORAGE_INCREMENTAL_VACUUM_ENABLED` |
 | `storage.journalSizeLimit` | `128MiB` | Retained WAL size after checkpoints. This does not cap transactions; use `unlimited` to disable trimming. Ignored when WAL is disabled. | `CONFIG_STORAGE_JOURNAL_SIZE_LIMIT` |
@@ -80,6 +80,21 @@ To manage a locked value in Settings again, remove it from both the environment 
 | `updates.enabled` | `true` in packaged images | Enables the built-in update check. | `CONFIG_UPDATES_ENABLED` |
 
 Date patterns require one day, month, and year token in any order: `d`/`dd` (day), `m`/`mm` (numeric month), `mmm`/`mmmm` (localized month name), and `yy`/`yyyy` (year). Punctuation and spaces are literal; wrap words in single quotes, for example `d 'of' mmmm yyyy`. Date patterns affect full dates and timestamps; compact chart labels keep their own display format. Set `ui.timeFormat` separately for a 12 or 24 hour clock.
+
+#### IP2Location LITE databases
+
+[IP2Location LITE](https://lite.ip2location.com) (CC BY-SA 4.0) can replace the bundled DB-IP data. The files are not part of the image: download the MMDB versions of DB11 and ASN with a free account, and mount them under these exact names:
+
+```yaml
+    volumes:
+      - ./ipgeo/IP2LOCATION-LITE-DB11.MMDB:/app/ipgeo/IP2LOCATION-LITE-DB11.MMDB:ro
+      - ./ipgeo/IP2LOCATION-LITE-ASN.MMDB:/app/ipgeo/IP2LOCATION-LITE-ASN.MMDB:ro
+```
+
+- The first file found is used, separately for locations and AS names: GeoLite2, then IP2Location LITE, then DB-IP. An address missing from that file is not looked up in the others.
+- Mounting single files keeps the bundled DB-IP files available. A directory mounted over `/app/ipgeo` hides them, so it needs both files.
+- Updates are manual. Restart the container after replacing a file that is mounted on its own.
+- IP2Location LITE places addresses of unknown cities in the country's capital, so map markers can cluster there.
 
 ### Authentication
 
