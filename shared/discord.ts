@@ -45,6 +45,7 @@ export function discordConfig(raw: Record<string, AlertMetaValue> = {}) {
   const hidden = raw.hiddenFields;
   return {
     discordChannelId: field('discordChannelId'),
+    updateAlert: raw.updateAlert === true,
     author: field('author'),
     footer: field('footer'),
     dashboardUrl: field('dashboardUrl'),

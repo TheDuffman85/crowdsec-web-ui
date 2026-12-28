@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "Enregistré. Saisissez un nouveau jeton pour le remplacer.",
   "pages.settings.discord.notSetUp": "Pas encore configuré. Saisissez un jeton de bot et enregistrez pour l'activer.",
   "pages.settings.discord.off": "Désactivé : aucune notification n'est envoyée. Les paramètres sont conservés.",
+  "pages.notifications.discordUpdateAlert": "Mettre à jour l’alerte initiale à réception d’une décision",
+  "pages.notifications.discordUpdateAlertHelp": "Afficher la dernière décision associée dans le même message Discord sans répéter les mentions.",
   "pages.notifications.discordChannelId": "Identifiant du salon Discord",
   "pages.notifications.discordHelp": "Configurez le bot dans Paramètres → Intégrations. Dans Discord, activez le mode développeur, faites un clic droit sur le salon et choisissez Copier l’identifiant du salon.",
   "pages.notifications.discordAppearance": "Apparence et champs visibles",

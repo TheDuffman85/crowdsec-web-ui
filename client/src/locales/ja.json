@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "保存済みです。置き換えるには新しいトークンを入力してください。",
   "pages.settings.discord.notSetUp": "まだ設定されていません。ボットトークンを入力して保存するとオンになります。",
   "pages.settings.discord.off": "オフの間は通知を送信しません。設定は保持されます。",
+  "pages.notifications.discordUpdateAlert": "判定が届いたら元のアラートを更新する",
+  "pages.notifications.discordUpdateAlertHelp": "メンションを繰り返さず、同じ Discord メッセージに最新の関連判定を表示します。",
   "pages.notifications.discordChannelId": "Discord チャンネル ID",
   "pages.notifications.discordHelp": "「設定 → 連携」でボットを設定します。Discord で開発者モードを有効にし、チャンネルを右クリックして「チャンネル ID をコピー」を選択します。",
   "pages.notifications.discordAppearance": "外観と表示項目",

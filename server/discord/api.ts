@@ -11,16 +11,19 @@ export class DiscordError extends Error {
 export async function callDiscord(
   fetchImpl: NotificationProviderContext['fetchImpl'],
   botToken: string,
-  request: { kind: 'verify' } | { kind: 'send'; channelId: string; message: unknown; test: boolean; signal: AbortSignal },
+  request: { kind: 'verify' } | { kind: 'send'; channelId: string; messageId?: string; message: unknown; test: boolean; signal: AbortSignal },
 ) {
-  const path = request.kind === 'verify' ? 'users/@me' : `channels/${request.channelId}/messages`;
+  const editing = request.kind === 'send' && request.messageId !== undefined;
+  if (editing && !/^[1-9]\d{0,19}$/.test(request.messageId || '')) throw new DiscordError('Invalid Discord message ID');
+  const path = request.kind === 'verify' ? 'users/@me'
+    : `channels/${request.channelId}/messages` + (editing ? '/' + request.messageId : '');
   for (let attempt = 0; ; attempt++) {
     const timeout = AbortSignal.timeout(10_000);
     let response: Response;
     let data: { id?: string; bot?: boolean; username?: string; retry_after?: number } | null;
     try {
       response = await fetchImpl(`https://discord.com/api/v10/${path}`, {
-        method: request.kind === 'verify' ? 'GET' : 'POST',
+        method: request.kind === 'verify' ? 'GET' : editing ? 'PATCH' : 'POST',
         headers: {
           Authorization: `Bot ${botToken}`,
           'User-Agent': 'DiscordBot (https://github.com/TheDuffman85/crowdsec-web-ui, 1.0)',
@@ -36,6 +39,9 @@ export async function callDiscord(
     }
     if (response.ok && typeof data?.id === 'string' && data.id) return data;
     if (response.status === 401) throw new DiscordError('Discord rejected the bot token. Check Settings → Integrations.');
+    if (editing && (response.status === 404 || response.status === 403)) {
+      throw new DiscordError('Discord could not edit the original alert. The message was deleted or the bot no longer has access.');
+    }
     if (response.status === 403) throw new DiscordError('The Discord bot needs access to the channel and permission to send messages and embed links.');
     if (response.status === 404) throw new DiscordError('Discord could not find the channel. Check the channel ID and bot access.');
     if (response.status === 429) {

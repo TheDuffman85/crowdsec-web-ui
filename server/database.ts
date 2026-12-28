@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'node:crypto';
 import BetterSqlite3 from 'better-sqlite3';
-import type { AlertDecision, AlertRecord } from '../shared/contracts';
+import type { AlertDecision, AlertRecord, NotificationSeverity } from '../shared/contracts';
 import { createDecisionIpMatcher, matchesIpSearchValue } from '../shared/search';
 import { deriveAlertIndexValues, deriveAlertIndexValuesFromRecord, deriveDecisionIndexValues, deriveDecisionIndexValuesFromRecord } from './record-index';
 import {
@@ -3146,6 +3146,28 @@ export class CrowdsecDatabase {
 
   deleteNotificationChannel(id: string): void {
     this.deleteNotificationChannelStatement.run({ $id: id });
+    this.stateQuery('DELETE FROM discord_alert_messages WHERE destination_id = ?').run(id);
+  }
+
+  linkDiscordAlert(destinationId: string, instanceId: string, alertId: string, channelId: string,
+    messageId: string, notificationId: string, hiddenFields: string[]): void {
+    this.stateQuery(`
+      INSERT OR REPLACE INTO discord_alert_messages
+        (destination_id, instance_id, alert_id, channel_id, message_id, notification_id, hidden_fields)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(destinationId, instanceId, alertId, channelId, messageId, notificationId, JSON.stringify(hiddenFields));
+  }
+
+  // Reuse the original notification rather than retaining a second copy of the alert.
+  getDiscordAlert(destinationId: string, instanceId: string, alertId: string) {
+    return this.stateQuery(`
+      SELECT m.channel_id, m.message_id, m.hidden_fields, n.title, n.created_at, n.metadata_json, n.severity
+      FROM discord_alert_messages m JOIN notifications n ON n.id = m.notification_id
+      WHERE m.destination_id = ? AND m.instance_id = ? AND m.alert_id = ?
+    `).get(destinationId, instanceId, alertId) as {
+      channel_id: string; message_id: string; hidden_fields: string; title: string;
+      created_at: string; metadata_json: string; severity: NotificationSeverity;
+    } | undefined;
   }
 
   listNotificationRules(): JsonRow[] {
@@ -3968,6 +3990,22 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     CREATE INDEX IF NOT EXISTS ${schema}.idx_notifications_created_at ON notifications(created_at);
     CREATE INDEX IF NOT EXISTS ${schema}.idx_notifications_read_at ON notifications(read_at);
     CREATE INDEX IF NOT EXISTS ${schema}.idx_notifications_rule_id ON notifications(rule_id);
+
+    CREATE TABLE IF NOT EXISTS ${schema}.discord_alert_messages (
+      destination_id TEXT NOT NULL,
+      instance_id TEXT NOT NULL,
+      alert_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      notification_id TEXT NOT NULL,
+      hidden_fields TEXT NOT NULL,
+      PRIMARY KEY (destination_id, instance_id, alert_id)
+    );
+    CREATE INDEX IF NOT EXISTS ${schema}.idx_discord_notification ON discord_alert_messages(notification_id);
+    CREATE TRIGGER IF NOT EXISTS ${schema}.remove_discord_message AFTER DELETE ON notifications
+    BEGIN
+      DELETE FROM discord_alert_messages WHERE notification_id = OLD.id;
+    END;
 
     CREATE TABLE IF NOT EXISTS ${schema}.notification_incidents (
       rule_id TEXT NOT NULL,

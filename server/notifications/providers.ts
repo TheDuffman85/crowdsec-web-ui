@@ -41,7 +41,8 @@ export interface NotificationProviderContext {
   fetchImpl: FetchLike;
   /** Publishes on the installation's MQTT broker, whose login never reaches a destination. */
   publishMqtt?: (message: MqttMessage) => Promise<void>;
-  sendDiscord?: (config: DiscordConfig, payload: NotificationProviderPayload) => Promise<void>;
+  sendDiscord?: (config: DiscordConfig, payload: NotificationProviderPayload) => Promise<string | void>;
+  recordDiscordAlert?: (destination: DiscordConfig, messageId: string) => void;
   /** Sends through the installation's Telegram bot, whose token never reaches a destination. */
   sendTelegram?: (notification: TelegramNotification) => Promise<void>;
   assertHostAllowed: (host: string, label: string) => Promise<void>;
@@ -1047,7 +1048,10 @@ const providers: Record<NotificationChannelType, NotificationProvider> = {
       const config = discordConfig(channel.config);
       const error = validateDiscordConfig(config);
       if (error) throw createNotificationSendError(error);
-      await context.sendDiscord(config, payload);
+      const messageId = await context.sendDiscord(config, payload);
+      if (messageId && config.updateAlert && payload.metadata.event_type === 'alert') {
+        context.recordDiscordAlert?.(config, messageId);
+      }
     },
   },
   telegram: {

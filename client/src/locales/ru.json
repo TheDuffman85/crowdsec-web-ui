@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "Сохранён. Введите новый токен, чтобы заменить его.",
   "pages.settings.discord.notSetUp": "Ещё не настроено. Введите токен бота и сохраните, чтобы включить.",
   "pages.settings.discord.off": "Отключено: уведомления не отправляются. Настройки сохраняются.",
+  "pages.notifications.discordUpdateAlert": "Обновлять исходное оповещение при поступлении решения",
+  "pages.notifications.discordUpdateAlertHelp": "Показывать последнее связанное решение в том же сообщении Discord без повторных упоминаний.",
   "pages.notifications.discordChannelId": "ID канала Discord",
   "pages.notifications.discordHelp": "Настройте бота в разделе «Настройки → Интеграции». В Discord включите режим разработчика, нажмите правой кнопкой на канал и выберите «Копировать ID канала».",
   "pages.notifications.discordAppearance": "Оформление и видимые поля",

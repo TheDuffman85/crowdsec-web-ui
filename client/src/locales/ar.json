@@ -1237,6 +1237,8 @@
   "pages.settings.discord.tokenStored": "محفوظ. أدخل رمزًا جديدًا لاستبداله.",
   "pages.settings.discord.notSetUp": "لم يتم الإعداد بعد. أدخل رمز البوت واحفظ للتشغيل.",
   "pages.settings.discord.off": "متوقف: لا تُرسل الإشعارات. تبقى الإعدادات محفوظة.",
+  "pages.notifications.discordUpdateAlert": "تحديث التنبيه الأصلي عند وصول قرار",
+  "pages.notifications.discordUpdateAlertHelp": "عرض آخر قرار مرتبط في رسالة Discord نفسها دون تكرار الإشارات.",
   "pages.notifications.discordChannelId": "معرّف قناة Discord",
   "pages.notifications.discordHelp": "اضبط البوت في الإعدادات ← عمليات التكامل. فعّل وضع المطوّر في Discord، ثم انقر بزر الفأرة الأيمن على القناة واختر نسخ معرّف القناة.",
   "pages.notifications.discordAppearance": "المظهر والحقول المرئية",

@@ -2070,6 +2070,14 @@ function DiscordChannelFields({ form, onSetForm }: {
       <div className="grid">
         {input('discordChannelId', t('pages.notifications.discordChannelId'), '123456789012345678')}
       </div>
+      <div className="flex items-start gap-3">
+        <Switch id="discord-update-alert" checked={form.config.updateAlert === true}
+          onCheckedChange={checked => set('updateAlert', checked)} />
+        <div>
+          <label htmlFor="discord-update-alert" className="font-medium">{t('pages.notifications.discordUpdateAlert')}</label>
+          <p className="mt-1 text-gray-500 dark:text-gray-400">{t('pages.notifications.discordUpdateAlertHelp')}</p>
+        </div>
+      </div>
       <details>
         <summary className="cursor-pointer font-medium">{t('pages.notifications.discordAppearance')}</summary>
         <div className="my-4 grid gap-4 md:grid-cols-2">

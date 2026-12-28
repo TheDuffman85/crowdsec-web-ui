@@ -1239,6 +1239,8 @@
   "pages.settings.discord.tokenStored": "已儲存。輸入新權杖即可取代原有權杖。",
   "pages.settings.discord.notSetUp": "尚未設定。請輸入機器人權杖並儲存，即可啟用。",
   "pages.settings.discord.off": "已停用。系統不會傳送通知，原有設定仍會保留。",
+  "pages.notifications.discordUpdateAlert": "收到決策時更新原始警示",
+  "pages.notifications.discordUpdateAlertHelp": "在同一則 Discord 訊息顯示最新的關聯決策，不重複提及使用者。",
   "pages.notifications.discordChannelId": "Discord 頻道 ID",
   "pages.notifications.discordHelp": "請在「設定」 → 「整合」中設定機器人。在 Discord 中啟用開發者模式，然後在頻道上按一下滑鼠右鍵，並選擇「複製頻道 ID」。",
   "pages.notifications.discordAppearance": "外觀與顯示欄位",

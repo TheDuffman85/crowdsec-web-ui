@@ -509,6 +509,8 @@ An `mqtt` channel has the config `topic` and `retainEvents`. It uses the broker 
 
 A `discord` channel requires `discordChannelId` as a decimal **string** to preserve the full ID. It uses the installation bot from [Discord settings](#discord). Optional fields are `author`, `footer`, `dashboardUrl` (HTTPS), `mentionsInfo`, `mentionsWarning`, `mentionsCritical` and `hiddenFields`. The latter accepts an array of keys from `source`, `scenario`, `target`, `machine`, `events_count`, `value`, `type`, `country`, `created_at`, `stop_at`, `id` and `message`; anything else is refused. Hiding `source` also leaves out `message`. Each mentions field accepts a comma- or space-separated list of `@everyone`, `@here`, `<@userID>` and `<@&roleID>`. Tests suppress all mentions.
 
+A Discord destination can set `updateAlert: true` (default `false`). After sending a live alert, the bot edits that message for subsequent decisions with the same destination, instance and alert ID. Tests always send a new message. A failed edit records a failed delivery without posting a replacement.
+
 A `telegram` channel has the config `telegramChatId` (a numeric ID or `@name`), `telegramTopicId` (optional), and `telegramSilent`. It uses the bot from `/api/telegram/settings`.
 
 Rule create/update body:

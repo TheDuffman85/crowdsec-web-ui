@@ -232,6 +232,9 @@ describe('Notifications page configuration', () => {
     render(<Notifications />);
     await user.click(await screen.findByRole('button', { name: /add destination/i }));
     await user.selectOptions(screen.getByLabelText('Type'), 'discord');
+    const updates = screen.getByRole('switch', { name: /update the original alert/i });
+    expect(updates).not.toBeChecked();
+    await user.click(updates);
     const channelId = screen.getByLabelText('Discord channel ID');
     await user.type(channelId, '123456789012345678');
     await user.click(screen.getByRole('button', { name: 'Generate name' }));
@@ -249,7 +252,7 @@ describe('Notifications page configuration', () => {
     await user.click(screen.getByRole('button', { name: /save destination/i }));
     await waitFor(() => expect(createNotificationChannel).toHaveBeenCalledWith(expect.objectContaining({
       type: 'discord', config: expect.objectContaining({
-        discordChannelId: '123456789012345678', hiddenFields: ['value'], mentionsInfo: '', mentionsWarning: '', mentionsCritical: '@here', footer: 'Security team',
+        discordChannelId: '123456789012345678', updateAlert: true, hiddenFields: ['value'], mentionsInfo: '', mentionsWarning: '', mentionsCritical: '@here', footer: 'Security team',
       }),
     })));
   });
