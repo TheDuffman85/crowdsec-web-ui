@@ -1,7 +1,7 @@
 export const LANGUAGE_SETTING_KEY = 'language';
 export const BROWSER_LANGUAGE_SETTING = 'browser';
 
-export const LANGUAGE_CODES = ['ar', 'en', 'de', 'fr', 'hi', 'ja', 'ko', 'pt', 'pt-PT', 'es', 'ru', 'zh', 'zh-TW'] as const;
+export const LANGUAGE_CODES = ['ar', 'en', 'de', 'fr', 'hi', 'it', 'ja', 'ko', 'pt', 'pt-PT', 'es', 'ru', 'zh', 'zh-TW'] as const;
 export type SupportedLanguage = (typeof LANGUAGE_CODES)[number];
 export type LanguagePreference = SupportedLanguage | typeof BROWSER_LANGUAGE_SETTING;
 

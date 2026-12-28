@@ -33,6 +33,7 @@ const localeLoaders: Record<SupportedLanguage, () => Promise<{ default: Record<s
   es: () => import('../locales/es.json'),
   fr: () => import('../locales/fr.json'),
   hi: () => import('../locales/hi.json'),
+  it: () => import('../locales/it.json'),
   ja: () => import('../locales/ja.json'),
   ko: () => import('../locales/ko.json'),
   pt: () => import('../locales/pt.json'),
