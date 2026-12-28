@@ -243,6 +243,22 @@ describe('Login', () => {
     expect(document.documentElement.lang).toBe('pt-PT');
   });
 
+  test('keeps Traditional Chinese on sign-in even in a Simplified Chinese browser', async () => {
+    localStorage.setItem(LANGUAGE_SETTING_KEY, 'zh-TW');
+    vi.stubGlobal('navigator', { languages: ['zh-CN'] });
+    render(
+      <I18nProvider>
+        <MemoryRouter>
+          <Login />
+        </MemoryRouter>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByLabelText('密碼')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登入' })).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('zh-TW');
+  });
+
   test('uses the stored language preference for login copy', async () => {
     localStorage.setItem(LANGUAGE_SETTING_KEY, 'de');
 

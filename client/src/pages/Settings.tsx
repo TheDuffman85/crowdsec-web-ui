@@ -49,6 +49,7 @@ import {
     BROWSER_LANGUAGE_SETTING,
     SUPPORTED_LANGUAGES,
     getLanguageLabelKey,
+    loadLanguageResources,
     resolveLanguagePreference,
     useI18n,
     type LanguagePreference,
@@ -507,6 +508,9 @@ export function Settings() {
                     statistics_sidebar_visible: payload.statistics_sidebar_visible,
                 } : current);
                 window.dispatchEvent(new Event(STATISTICS_SIDEBAR_PREFERENCE_EVENT));
+            }
+            if (hasLanguageChange) {
+                await loadLanguageResources(resolveLanguagePreference(languagePreference)).catch(() => undefined);
             }
             showToast(getSettingsSavedMessage(), "success");
         } catch (error) {

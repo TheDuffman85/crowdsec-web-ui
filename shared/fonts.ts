@@ -16,6 +16,7 @@ export const FONT_PRESET_IDS = [
   'ibm-plex-sans-arabic',
   'ibm-plex-sans-devanagari',
   'noto-sans-sc',
+  'noto-sans-tc',
 ] as const;
 
 export type FontPresetId = typeof FONT_PRESET_IDS[number];

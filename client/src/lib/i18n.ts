@@ -39,6 +39,7 @@ const localeLoaders: Record<SupportedLanguage, () => Promise<{ default: Record<s
   'pt-PT': () => import('../locales/pt-PT.json'),
   ru: () => import('../locales/ru.json'),
   zh: () => import('../locales/zh.json'),
+  'zh-TW': () => import('../locales/zh-TW.json'),
 };
 const languageResourcePromises = new Map<SupportedLanguage, Promise<void>>();
 
