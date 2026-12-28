@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BlockList, isIP } from 'node:net';
 import type { AsnResponse, CityResponse } from 'mmdb-lib';
+import type { IpGeolocationAttribution } from '../shared/contracts';
 import { MmdbFileChangedError, MmdbFileReader } from './mmdb-file-reader';
 import { WORKER_IDLE_TIMEOUT_MS } from './worker-lifecycle';
 
@@ -31,14 +32,9 @@ export interface IpGeolocationDatabaseInfo {
 export interface IpGeolocationStatus {
   available: boolean;
   databases: IpGeolocationDatabaseInfo[];
-  /**
-   * DB-IP Lite databases must credit DB-IP wherever their data is shown, and
-   * IP2Location LITE databases must credit IP2Location.
-   */
-  attribution?: IpGeolocationAttribution;
+  /** Providers to credit wherever their data is shown; omitted when there are none. */
+  attributions?: IpGeolocationAttribution[];
 }
-
-export type IpGeolocationAttribution = 'db-ip' | 'ip2location' | 'db-ip+ip2location';
 
 export interface IpGeolocator {
   /** Looks up a public address or the network address of a range; local addresses return null. */
@@ -240,7 +236,8 @@ export function isLocalParsedIpValue(parsed: ParsedIpValue): boolean {
 function normalizeText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const text = value.trim();
-  return text || undefined;
+  // IP2Location data uses "-" for unknown values.
+  return text && text !== '-' ? text : undefined;
 }
 
 function normalizeCoordinate(value: unknown, limit: number): number | undefined {
@@ -285,14 +282,12 @@ interface LoadedDatabase<T extends CityResponse | AsnResponse> {
   info: IpGeolocationDatabaseInfo;
 }
 
-// IP2Location LITE MMDB files report GeoLite2 database types, so the file name tells them apart.
-function attributionFor(databases: IpGeolocationDatabaseInfo[]): { attribution?: IpGeolocationAttribution } {
-  const dbip = databases.some((database) => database.type.toUpperCase().startsWith('DBIP'));
-  const ip2location = databases.some((database) => database.file.toUpperCase().startsWith('IP2LOCATION-LITE'));
-  if (dbip && ip2location) return { attribution: 'db-ip+ip2location' };
-  if (dbip) return { attribution: 'db-ip' };
-  if (ip2location) return { attribution: 'ip2location' };
-  return {};
+function requiredAttributions(databases: IpGeolocationDatabaseInfo[]): IpGeolocationAttribution[] {
+  const attributions: IpGeolocationAttribution[] = [];
+  if (databases.some((database) => database.type.toUpperCase().startsWith('DBIP'))) attributions.push('db-ip');
+  // IP2Location LITE files report GeoLite2 database types, so only the file name tells them apart.
+  if (databases.some((database) => database.file.startsWith('IP2LOCATION-LITE'))) attributions.push('ip2location');
+  return attributions;
 }
 
 function findDatabase(directory: string, candidates: string[]): string | null {
@@ -465,10 +460,11 @@ export function createIpGeolocator(options: {
     status() {
       load(true);
       const databases = cachedDatabases!;
+      const attributions = requiredAttributions(databases);
       return {
         available: databases.length > 0,
         databases,
-        ...attributionFor(databases),
+        ...(attributions.length > 0 ? { attributions } : {}),
       };
     },
     version() {

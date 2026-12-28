@@ -33,7 +33,8 @@
 #   geonamesDir: /app/geonames
 #   # IP geolocation databases (MMDB) that fill locations CrowdSec left empty. The image
 #   # bundles DB-IP Lite; a directory with GeoLite2-City.mmdb and GeoLite2-ASN.mmdb, such
-#   # as CrowdSec's /var/lib/crowdsec/data, takes precedence. An empty value turns it off.
+#   # as CrowdSec's /var/lib/crowdsec/data, takes precedence. IP2LOCATION-LITE-DB11.MMDB and
+#   # IP2LOCATION-LITE-ASN.MMDB come next. An empty value turns it off.
 #   ipGeoDir: /app/ipgeo
 #   walEnabled: true # cache.db and statistics.db; set to false for filesystems that do not support SQLite WAL.
 #   incrementalVacuumEnabled: true # Enables bounded idle maintenance for compatible cache databases.

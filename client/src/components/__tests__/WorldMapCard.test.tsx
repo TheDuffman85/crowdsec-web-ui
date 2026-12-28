@@ -473,7 +473,7 @@ describe('WorldMapCard', () => {
         entries: [{ value: '198.51.100.7', allowlist: 'partners', instanceId: 'home', alerts: 2, activeDecisions: 1 }],
       }],
       unlocatedAllowlistEntries: 0,
-      ipGeolocation: { available: true, attribution: 'db-ip' },
+      ipGeolocation: { available: true, attributions: ['db-ip'] },
     };
     render(
       <WorldMapCard
@@ -530,7 +530,7 @@ describe('WorldMapCard', () => {
     render(
       <WorldMapCard
         data={[]}
-        mapLayers={{ instances: [], allowlists: [], unlocatedAllowlistEntries: 0, ipGeolocation: { available: true, attribution: 'ip2location' } }}
+        mapLayers={{ instances: [], allowlists: [], unlocatedAllowlistEntries: 0, ipGeolocation: { available: true, attributions: ['ip2location'] } }}
         onCountrySelect={vi.fn()}
         selectedCountry={null}
       />,
@@ -539,6 +539,20 @@ describe('WorldMapCard', () => {
     expect(screen.getByRole('link', { name: 'IP2Location LITE' })).toHaveAttribute('href', 'https://www.ip2location.com');
     expect(screen.getByRole('link', { name: 'CC BY-SA 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0/');
     expect(screen.queryByRole('link', { name: 'DB-IP' })).not.toBeInTheDocument();
+  });
+
+  test('credits every provider in use next to its own license', async () => {
+    render(
+      <WorldMapCard
+        data={[]}
+        mapLayers={{ instances: [], allowlists: [], unlocatedAllowlistEntries: 0, ipGeolocation: { available: true, attributions: ['db-ip', 'ip2location'] } }}
+        onCountrySelect={vi.fn()}
+        selectedCountry={null}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('choropleth')).toBeInTheDocument());
+    expect(screen.getByRole('link', { name: 'GeoNames' }).parentElement)
+      .toHaveTextContent('GeoNames · DB-IP · CC BY 4.0 | IP2Location LITE · CC BY-SA 4.0');
   });
 
   test('shows only the attack marker toggle and GeoNames credit without map layers', async () => {
