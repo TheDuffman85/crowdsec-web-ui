@@ -5,6 +5,7 @@ import en from '../../locales/en.json';
 import es from '../../locales/es.json';
 import fr from '../../locales/fr.json';
 import hi from '../../locales/hi.json';
+import itLocale from '../../locales/it.json';
 import ja from '../../locales/ja.json';
 import ko from '../../locales/ko.json';
 import pt from '../../locales/pt.json';
@@ -14,7 +15,7 @@ import zh from '../../locales/zh.json';
 import zhTW from '../../locales/zh-TW.json';
 import { EXPORT_FIELDS } from '../../../../shared/export';
 
-const locales = { ar, de, es, fr, hi, ja, ko, pt, 'pt-PT': ptPT, ru, zh, 'zh-TW': zhTW };
+const locales = { ar, de, es, fr, hi, it: itLocale, ja, ko, pt, 'pt-PT': ptPT, ru, zh, 'zh-TW': zhTW };
 
 const EXPORT_KEY_PATTERN = /^(?:pages\.settings\.export\w*|components\.export\.\w+)$/;
 

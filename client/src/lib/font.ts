@@ -95,6 +95,7 @@ const LANGUAGE_FONTS: Record<SupportedLanguage, FontPresetId> = {
   es: 'ibm-plex-sans',
   fr: 'ibm-plex-sans',
   hi: 'ibm-plex-sans-devanagari',
+  it: 'ibm-plex-sans',
   ja: 'ibm-plex-sans-jp',
   ko: 'ibm-plex-sans-kr',
   pt: 'ibm-plex-sans',

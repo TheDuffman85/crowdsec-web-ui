@@ -4,6 +4,7 @@ import en from '../client/src/locales/en.json';
 import es from '../client/src/locales/es.json';
 import fr from '../client/src/locales/fr.json';
 import hi from '../client/src/locales/hi.json';
+import it from '../client/src/locales/it.json';
 import ja from '../client/src/locales/ja.json';
 import ko from '../client/src/locales/ko.json';
 import pt from '../client/src/locales/pt.json';
@@ -39,6 +40,7 @@ const resources: Record<SupportedServerLanguage, Record<string, string>> = {
   es,
   fr,
   hi,
+  it,
   ja,
   ko,
   pt,

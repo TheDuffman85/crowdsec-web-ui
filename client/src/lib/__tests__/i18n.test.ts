@@ -1,6 +1,7 @@
 import i18next from 'i18next';
 import { expect, test, vi } from 'vitest';
 import en from '../../locales/en.json';
+import itLocale from '../../locales/it.json';
 import ptPT from '../../locales/pt-PT.json';
 import zhTW from '../../locales/zh-TW.json';
 import {
@@ -12,6 +13,7 @@ import {
 
 test.each([
   ['European Portuguese', ptPT],
+  ['Italian', itLocale],
   ['Traditional Chinese', zhTW],
 ] as const)('%s has every English key and preserves interpolation variables', (_name, locale) => {
   expect(Object.keys(locale).sort()).toEqual(Object.keys(en).sort());
@@ -53,6 +55,9 @@ test('browser detection respects the preferred regional and script Chinese varia
 });
 
 test.each([
+  ['it', 'it', 'Italiano', 'Salva'],
+  ['it-IT', 'it', 'Italiano', 'Salva'],
+  ['it-CH', 'it', 'Italiano', 'Salva'],
   ['pt', 'pt', 'Português (Brasil)', 'Salvar'],
   ['pt-BR', 'pt', 'Português (Brasil)', 'Salvar'],
   ['pt-PT', 'pt-PT', 'Português (Portugal)', 'Guardar'],
