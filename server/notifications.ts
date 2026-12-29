@@ -1339,8 +1339,12 @@ export function createNotificationService(options: NotificationServiceOptions): 
     }
     if (filters?.values && filters.values.length > 0) {
       const valueColumn = table === 'alerts' ? 'source_ip' : 'value';
-      clauses.push(`(${filters.values.map(() => `matches_ip_search_value(${valueColumn}, ?) = 1`).join(' OR ')})`);
-      params.push(...filters.values);
+      // The search function also finds partial addresses, which would let 1.1.1.1 match 11.1.1.1.
+      // Counts have no second check, so this has to select the same rows as `matchesIpRangeFilters`.
+      clauses.push(`(${filters.values.map((value) => value.includes('/')
+        ? `(${valueColumn} = ? COLLATE NOCASE OR (INSTR(${valueColumn}, '/') = 0 AND matches_ip_search_value(${valueColumn}, ?) = 1))`
+        : `${valueColumn} = ? COLLATE NOCASE`).join(' OR ')})`);
+      params.push(...filters.values.flatMap((value) => value.includes('/') ? [value, value] : [value]));
     }
     if (filters?.countries && filters.countries.length > 0) {
       const placeholders = filters.countries.map(() => '?').join(', ');
@@ -1752,13 +1756,13 @@ function isValidIpOrCidr(value: string): boolean {
 }
 
 function matchesIpRangeFilters(value: string, filters: string[]): boolean {
-  const normalizedValue = value.trim();
+  const normalizedValue = value.trim().toLowerCase();
   if (!normalizedValue) {
     return false;
   }
 
   for (const filter of filters) {
-    if (normalizedValue === filter) {
+    if (normalizedValue === filter.toLowerCase()) {
       return true;
     }
     if (filter.includes('/') && !normalizedValue.includes('/') && cidrContainsIp(filter, normalizedValue)) {
