@@ -2229,6 +2229,14 @@ export class CrowdsecDatabase {
     `).all() as PendingAlertDeletionRow[];
   }
 
+  countPendingAlertDeletions(instanceId: string): number {
+    // Queue keys are the instance, a NUL and the upstream ID, so this range covers one instance.
+    return (this.db.prepare(`
+      SELECT COUNT(*) AS count FROM pending_alert_deletions
+      WHERE completed_at IS NULL AND alert_id > ? AND alert_id < ?
+    `).get(`${instanceId}\u0000`, `${instanceId}\u0001`) as CountRow).count;
+  }
+
   markAlertDeletionDecisionsExpired(alertId: string | number, deletedAt: string, deleteAfter: string): void {
     this.db.prepare(`
       UPDATE pending_alert_deletions

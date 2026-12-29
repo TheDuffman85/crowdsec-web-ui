@@ -243,7 +243,7 @@ Create a rule under **Notifications** to track alerts, bans, recent CVEs, LAPI o
 
 ### Trusted IPs for Alert Deletion
 
-If deleting alerts returns `403 Forbidden`, check `api.server.trusted_ips` in CrowdSec's `/etc/crowdsec/config.yaml`. Machine registration alone does not grant alert deletion. Add the Web UI's source address or the narrowest appropriate Docker network range, then restart CrowdSec.
+If deleting alerts returns `403 Forbidden`, check `api.server.trusted_ips` in CrowdSec's `/etc/crowdsec/config.yaml`. Machine registration alone does not grant alert deletion. Add the Web UI's source address or the narrowest appropriate Docker network range, then restart CrowdSec. Until then, the Web UI keeps the alerts queued and tries again at growing intervals of up to one hour; the application log names the refused address.
 
 ```yaml
 api:

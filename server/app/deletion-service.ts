@@ -13,6 +13,9 @@ import type { DatabaseQueryWorker } from '../query-worker-client';
 const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 // Per instance, so a slow LAPI cannot hold up another one. Kept low because bouncers use the same LAPI.
 const PENDING_DELETION_CONCURRENCY = 4;
+/** How long an instance's alert deletions pause after LAPI refused one. Doubles up to the maximum while it keeps refusing. */
+const FORBIDDEN_PAUSE_MIN_MS = 30_000;
+const FORBIDDEN_PAUSE_MAX_MS = 60 * 60_000;
 /** How many of one alert's decisions are expired at once when a request does not leave them to the queue. */
 const IMMEDIATE_DECISION_EXPIRY_CONCURRENCY = 8;
 /**
@@ -78,6 +81,9 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
   // that settles when it is done. The queue leaves them alone and does not schedule
   // them meanwhile, and another request waits for them.
   const alertDeletionsExpiringNow = new Map<string, Promise<void>>();
+  // Instances whose LAPI refused an alert deletion. It accepts them only from trusted IPs, so
+  // one refusal applies to all alerts of the instance. Kept in memory: a restart tries again.
+  const alertDeletionPauses = new Map<string, { until: number; delayMs: number }>();
 
 function normalizeDeleteIds(ids: Array<string | number> | undefined): string[] {
   if (!Array.isArray(ids)) {
@@ -280,6 +286,37 @@ function describePendingDeletionKey(queueKey: string): string {
   return config.instances.length > 1 ? `${queueKey.slice(0, separator)}:${upstreamId}` : upstreamId;
 }
 
+/** LAPI's reason for a 403, which names the refused IP. Empty for a proxy's HTML error page. */
+function getForbiddenReason(error: AnyError): string {
+  return typeof error.response?.data === 'string' ? '' : getLapiErrorMessage(error);
+}
+
+function getAlertDeletionPauseEnd(instanceId: string): number {
+  return alertDeletionPauses.get(instanceId)?.until ?? 0;
+}
+
+function pauseAlertDeletions(instance: { id: string; name: string }, reason: string): void {
+  const now = Date.now();
+  const previous = alertDeletionPauses.get(instance.id);
+  // Requests sent in parallel are refused together and count once.
+  if (previous && previous.until > now) return;
+  // At most half the maximum queue age, so that no alert expires during a pause without an attempt.
+  const maxDelayMs = config.deletionQueueMaxAgeMs > 0
+    ? Math.min(FORBIDDEN_PAUSE_MAX_MS, Math.ceil(config.deletionQueueMaxAgeMs / 2))
+    : FORBIDDEN_PAUSE_MAX_MS;
+  const delayMs = Math.min(previous ? previous.delayMs * 2 : FORBIDDEN_PAUSE_MIN_MS, maxDelayMs);
+  alertDeletionPauses.set(instance.id, { until: now + delayMs, delayMs });
+  console.error(
+    `[deletion-queue] ${instance.name} refused to delete alerts: ${reason}. Check that api.server.trusted_ips in its CrowdSec configuration includes the Web UI. Queued alerts are kept; next attempt in ${getIntervalName(delayMs)}.`,
+  );
+}
+
+function resumeAlertDeletions(instance: { id: string; name: string }): void {
+  if (alertDeletionPauses.delete(instance.id)) {
+    console.log(`[deletion-queue] ${instance.name} accepts alert deletions again.`);
+  }
+}
+
 function clearPendingAlertDeletionTimeout(): void {
   if (!state.pendingAlertDeletionTimeout) return;
   clearTimeout(state.pendingAlertDeletionTimeout);
@@ -310,8 +347,11 @@ function getPendingAlertDeletionNextRunAt(
       ? requestedAt + config.deletionQueueMaxAgeMs
       : Number.POSITIVE_INFINITY;
     const deleteAt = row.delete_after ? Date.parse(row.delete_after) : now;
+    // An alert not tried since its instance's pause waits for the end of the pause instead of the
+    // usual delay, which can be longer. One that failed after the pause has the usual delay again.
+    const pauseEnd = getAlertDeletionPauseEnd(getPendingDeletionInstanceId(row.alert_id));
     const rowRunAt = row.decisions_deleted_at
-      ? Math.min(Math.max(deleteAt, retryAt), expiresAt)
+      ? Math.min(Math.max(deleteAt, pauseEnd > lastAttempt ? pauseEnd : retryAt), expiresAt)
       : Math.min(retryAt || now, expiresAt);
     if (rowRunAt < nextRunAt) nextRunAt = rowRunAt;
   }
@@ -447,8 +487,12 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         return;
       }
 
+      // Checked only here, so that decisions are still expired during a pause.
+      if (getAlertDeletionPauseEnd(instanceId) > Date.now()) return;
+
       try {
         await deleteAlertFromLapi(upstreamId, client);
+        resumeAlertDeletions(instance);
         const completedAt = new Date().toISOString();
         writes.push(() => database.completeAlertDeletion(row.alert_id, completedAt));
         const decisionCount = parsePendingDecisionIds(row.decision_ids_json).length;
@@ -459,6 +503,13 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
           state.pendingAlertDeletionRerunRequested = true;
         }
         const attemptedAt = new Date().toISOString();
+        if (isPermissionError(typedError)) {
+          const reason = getForbiddenReason(typedError);
+          const message = reason ? `${typedError.message} (${reason})` : typedError.message;
+          writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, message));
+          pauseAlertDeletions(instance, reason || typedError.message);
+          return;
+        }
         writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, typedError.message || 'Alert deletion failed'));
         console.error(`[deletion-queue] Alert ${describePendingDeletionKey(row.alert_id)} deletion failed and remains queued: ${typedError.message}`);
       }
@@ -493,6 +544,11 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
     if (failure) throw failure.reason;
 
     await flushWrites();
+
+    for (const { id } of config.instances) {
+      // Nothing is left to protect LAPI from, and the next alert may be queued after the permission was fixed.
+      if (alertDeletionPauses.has(id) && database.countPendingAlertDeletions(id) === 0) alertDeletionPauses.delete(id);
+    }
 
     const tombstoneRetentionMs = Math.max(config.lookbackMs, config.lapiRequestTimeoutMs * 2, 60_000);
     const completedBefore = new Date(Date.now() - tombstoneRetentionMs).toISOString();
