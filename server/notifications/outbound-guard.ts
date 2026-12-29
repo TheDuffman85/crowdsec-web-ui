@@ -144,6 +144,11 @@ async function resolveHostAddresses(host: string): Promise<string[]> {
   return [...new Set(addresses)];
 }
 
+/** Whether an IP address is reachable on the internet, not private, link-local or otherwise reserved. */
+export function isPublicAddress(address: string): boolean {
+  return classifyAddress(address) === 'public';
+}
+
 function classifyAddress(address: string): 'public' | 'private' | 'local' {
   const version = net.isIP(address);
   if (version === 4) {

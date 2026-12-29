@@ -26,6 +26,7 @@ import { UsersSettings } from "../components/UsersSettings";
 import { ExternalLinksSettings } from "../components/ExternalLinksSettings";
 import { OidcLinkSettings } from "../components/OidcLinkSettings";
 import { TelegramLinkSettings } from "../components/TelegramLinkSettings";
+import { CtiSettings } from "../components/CtiSettings";
 import { DiscordSettings } from "../components/DiscordSettings";
 import { TelegramSettings } from "../components/TelegramSettings";
 import { MqttSettings } from "../components/MqttSettings";
@@ -1767,6 +1768,12 @@ export function Settings() {
                         instances={config?.instances ?? []}
                         inputClass={inputClass}
                         labelClass={labelClass}
+                        showToast={showToast}
+                    />
+                    <CtiSettings
+                        inputClass={inputClass}
+                        labelClass={labelClass}
+                        renderManagedLock={renderManagedLock}
                         showToast={showToast}
                     />
                 </TabPanel>

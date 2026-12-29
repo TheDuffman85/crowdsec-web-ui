@@ -71,6 +71,8 @@ const STATE_SETTING_KEYS = new Set([
   'discord_settings',
   'telegram_settings',
   'mqtt_settings',
+  'cti_settings',
+  'cti_hint_dismissed',
 ]);
 const STATE_SETTING_PREFIXES = ['auth_', 'branding_'];
 const DECISION_DUPLICATE_RANK_VERSION = '2';

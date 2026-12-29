@@ -3,18 +3,22 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { InspectorLink } from '../../components/InspectorLink';
-import { inspectIp } from '../../lib/api';
+import { dismissCtiHint, fetchCtiHint, inspectIp, lookupCti } from '../../lib/api';
+import type { CtiLookup } from '../../../../shared/cti';
 import type { IpInspection } from '../../types';
 import { IpInspector } from '../IpInspector';
 import { resetExternalLinksCache } from '../../lib/externalLinks';
 import { DEFAULT_EXTERNAL_LINKS } from '../../../../shared/external-links';
 
-vi.mock('../../lib/api', () => ({ inspectIp: vi.fn() }));
+vi.mock('../../lib/api', () => ({ inspectIp: vi.fn(), lookupCti: vi.fn(), fetchCtiHint: vi.fn(), dismissCtiHint: vi.fn() }));
 let refresh: { refreshSignal: number; ipInspectorEnabled?: boolean; lapiConnections?: Record<string, boolean> };
 vi.mock('../../contexts/useRefresh', () => ({ useRefresh: () => refresh }));
 
 beforeEach(() => {
   refresh = { refreshSignal: 0, ipInspectorEnabled: true };
+  vi.mocked(lookupCti).mockResolvedValue({ status: 'off' });
+  vi.mocked(fetchCtiHint).mockResolvedValue({ visible: false });
+  vi.mocked(dismissCtiHint).mockResolvedValue();
 });
 
 function sample(): IpInspection {
@@ -39,6 +43,74 @@ afterEach(() => {
   window.localStorage.clear();
   vi.useRealTimers();
   vi.resetAllMocks();
+});
+
+describe('CrowdSec CTI', () => {
+  const page = () => <MemoryRouter initialEntries={['/?ip=192.0.2.1']}><IpInspector /></MemoryRouter>;
+  const found: CtiLookup = {
+    status: 'found', fetched_at: '2026-01-01T00:00:00.000Z',
+    report: {
+      reputation: 'malicious', score: 4, background_noise: 0, first_seen: '2025-01-01T00:00:00.000Z', last_seen: null,
+      behaviors: [{ label: 'SSH Bruteforce', description: 'Reported for brute force' }], classifications: [], false_positives: [],
+      cves: ['CVE-2024-1234'], reverse_dns: 'host.example.com',
+    },
+  };
+
+  test('looks an address up once, however often the page refreshes', async () => {
+    vi.mocked(inspectIp).mockResolvedValue(sample());
+    vi.mocked(lookupCti).mockResolvedValue(found);
+    const { rerender } = render(page());
+    expect(await screen.findByText('Malicious')).toBeInTheDocument();
+    expect(screen.getByText('4 / 5')).toBeInTheDocument();
+    expect(screen.getByText(/^Looked up /)).toBeInTheDocument();
+    expect(screen.getByText('0 / 10')).toBeInTheDocument();
+    expect(screen.getByText('SSH Bruteforce')).toHaveAttribute('title', 'Reported for brute force');
+    expect(screen.getByText('CVE-2024-1234')).toBeInTheDocument();
+    expect(screen.queryByText('Last seen')).not.toBeInTheDocument();
+    for (const refreshSignal of [1, 2]) {
+      refresh = { ...refresh, refreshSignal };
+      await act(async () => rerender(page()));
+    }
+    expect(vi.mocked(inspectIp).mock.calls.length).toBeGreaterThan(1);
+    expect(lookupCti).toHaveBeenCalledTimes(1);
+    expect(lookupCti).toHaveBeenCalledWith('192.0.2.1', expect.any(AbortSignal));
+  });
+
+  test.each([
+    ['not_found', /no information about this address/], ['not_public', /are not looked up/], ['rejected', /rejected the CTI API key/],
+    ['limited', /quota or rate limit/], ['failed', /Could not get data/],
+  ] as const)('explains %s without hiding the decisions', async (status, message) => {
+    vi.mocked(inspectIp).mockResolvedValue(sample());
+    if (status === 'failed') vi.mocked(lookupCti).mockRejectedValue(new Error('offline'));
+    else vi.mocked(lookupCti).mockResolvedValue(status === 'not_found' ? { status, fetched_at: '2026-01-01T00:00:00.000Z' } : { status });
+    render(page());
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(await screen.findByText('192.0.2.0/24')).toBeInTheDocument();
+  });
+
+  test('shows nothing without a key and still answers when the decisions cannot be read', async () => {
+    vi.mocked(inspectIp).mockRejectedValue(new Error('offline'));
+    const { unmount } = render(page());
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('CrowdSec CTI')).not.toBeInTheDocument();
+    unmount();
+    vi.mocked(lookupCti).mockResolvedValue(found);
+    render(page());
+    expect(await screen.findByText('Malicious')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  test('says where to add a key until that is dismissed for good', async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchCtiHint).mockResolvedValue({ visible: true });
+    render(<MemoryRouter><IpInspector /></MemoryRouter>);
+    expect(await screen.findByText(/Settings → Integrations/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Add key' })).toHaveAttribute('href', '/settings?tab=integrations');
+    await user.click(screen.getByRole('button', { name: "Don't show again" }));
+    expect(screen.queryByText(/Settings → Integrations/)).not.toBeInTheDocument();
+    expect(dismissCtiHint).toHaveBeenCalledTimes(1);
+    expect(lookupCti).not.toHaveBeenCalled();
+  });
 });
 
 describe('IP Inspector', () => {

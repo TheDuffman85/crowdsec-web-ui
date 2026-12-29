@@ -84,6 +84,8 @@ import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
 import { createDiscordService } from './discord/service';
 import { registerDiscordRoutes } from './discord/routes';
+import { registerCtiRoutes } from './cti/routes';
+import { createCtiService } from './cti/service';
 import { createTelegramService } from './telegram/service';
 import { registerTelegramRoutes } from './telegram/routes';
 import type { MqttOpen } from './mqtt/client';
@@ -607,6 +609,13 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     getActor: (context) => dashboardAuth.getSession(context),
   });
   const discordService = createDiscordService({
+    config,
+    database,
+    secretStore: notificationSecretStore,
+    fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
+    writeDatabase: writeState,
+  });
+  const ctiService = createCtiService({
     config,
     database,
     secretStore: notificationSecretStore,
@@ -1521,6 +1530,19 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     service: discordService,
     auth: dashboardAuth,
     auditLog,
+    ensureCanManageSettings,
+  });
+
+  registerCtiRoutes({
+    app,
+    basePath: config.basePath,
+    database,
+    writeDatabase: writeState,
+    service: ctiService,
+    auth: dashboardAuth,
+    auditLog,
+    instanceAccess,
+    isIpInspectorEnabled: () => ipInspectorEnabled,
     ensureCanManageSettings,
   });
 

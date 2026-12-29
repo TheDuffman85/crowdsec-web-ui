@@ -545,6 +545,18 @@ Both routes require permission to manage settings.
 
 The server checks a replacement token with Discord before saving it. A token supplied by configuration is locked (`409` on replacement or removal). The switch still works. Changes are audited as `discord.settings-update` without credentials.
 
+## CrowdSec CTI
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/cti` | Look up `ip=203.0.113.42` in CrowdSec CTI. Returns `status`: `found` with `report` and `fetched_at`, `not_found` with `fetched_at`, `off` (no key, or turned off), `not_public` (private or reserved address, not sent), `rejected` (key refused), `limited` (quota or rate limit), or `failed`. Results are reused for the time set in `settings.cacheMinutes`; any other lookup uses the quota of the key. Returns `403` with `code: "IP_INSPECTOR_DISABLED"` when the IP Inspector is disabled. |
+| GET | `/api/cti/hint` | Return `visible`: whether to tell the user that a key can be added. Only true without a key, for users who can manage settings and have not dismissed it. |
+| DELETE | `/api/cti/hint` | Dismiss the hint for good, for the signed-in user or, without dashboard authentication, for the instance. Requires permission to manage settings. |
+| GET | `/api/cti/settings` | Return `settings.enabled`, `settings.cacheMinutes`, `keyConfigured`, `plan` (when CrowdSec named it on saving) and `managed`. The key is never returned. Requires permission to manage settings. |
+| PUT | `/api/cti/settings` | Update `enabled`, `apiKey` and/or `cacheMinutes` (how long results are reused, `1` to `10080`, default `60`) and return the same response as GET. Omit the key to keep it or send an empty string to remove it. Requires permission to manage settings. |
+
+The server checks a replacement key with CrowdSec before saving it. A key supplied by configuration is locked (`409` on replacement or removal). The switch still works. Changes are audited as `cti.settings-update` without the key.
+
 ## MQTT
 
 Only administrators can use these endpoints. All of them are blocked in read-only mode.

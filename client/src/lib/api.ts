@@ -1,3 +1,4 @@
+import type { CtiHintResponse, CtiLookup } from '../../../shared/cti';
 import type { ThemeMode } from './theme';
 import type {
   AddDecisionRequest,
@@ -469,6 +470,19 @@ export function inspectIp(ip: string, instance: string, signal: AbortSignal): Pr
         { signal, cache: 'no-store' },
         'Failed to inspect IP',
     );
+}
+
+/** Can use up CTI quota, so it is not repeated on a refresh. */
+export function lookupCti(ip: string, signal: AbortSignal): Promise<CtiLookup> {
+    return fetchJson<CtiLookup>(`/api/cti?${new URLSearchParams({ ip })}`, { signal, cache: 'no-store' }, 'Failed to look up IP in CrowdSec CTI');
+}
+
+export function fetchCtiHint(signal: AbortSignal): Promise<CtiHintResponse> {
+    return fetchJson<CtiHintResponse>('/api/cti/hint', { signal, cache: 'no-store' }, 'Failed to load the CTI hint');
+}
+
+export async function dismissCtiHint(): Promise<void> {
+    await sendJson('/api/cti/hint', { method: 'DELETE' }, 'Failed to dismiss the CTI hint');
 }
 
 export async function checkAllowlist(value: string, instanceScope: string): Promise<AllowlistCheckResponse> {
