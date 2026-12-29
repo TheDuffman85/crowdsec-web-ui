@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { BrowserRouter, useNavigate } from 'react-router-dom';
@@ -303,6 +303,40 @@ describe('Metrics page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Select secondary' }));
 
     await waitFor(() => expect(fetchCrowdsecMetricsMock).toHaveBeenLastCalledWith('secondary', 'engine'));
+  });
+
+  test('ignores metrics of the previous instance that arrive after the selected ones', async () => {
+    fetchConfigMock.mockResolvedValue({
+      metrics_enabled: true,
+      instances: [
+        { id: 'primary', name: 'Primary', prometheus: [{ id: 'lapi', name: 'LAPI' }] },
+        { id: 'secondary', name: 'Secondary', prometheus: [{ id: 'engine', name: 'Engine' }] },
+      ],
+    });
+    const withRoute = (route: string): CrowdsecMetricsResponse => ({
+      ...buildMetricsResponse(),
+      lapiRoutes: [{ method: 'GET', route, requests: 4, averageSeconds: 0.2 }],
+    });
+    let resolvePrimary: (value: CrowdsecMetricsResponse) => void = () => {};
+    const primary = new Promise<CrowdsecMetricsResponse>((resolve) => { resolvePrimary = resolve; });
+    fetchCrowdsecMetricsMock.mockImplementation(async (instanceId: string) => (
+      instanceId === 'primary' ? primary : withRoute('/v1/secondary')
+    ));
+    window.history.replaceState({}, '', '/metrics?instance=primary');
+
+    renderMetrics(
+      <>
+        <InstanceSwitcher />
+        <Metrics />
+      </>,
+    );
+    await waitFor(() => expect(fetchCrowdsecMetricsMock).toHaveBeenCalledWith('primary', 'lapi'));
+    await userEvent.click(screen.getByRole('button', { name: 'Select secondary' }));
+    expect(await screen.findByText('/v1/secondary')).toBeInTheDocument();
+
+    await act(async () => resolvePrimary(withRoute('/v1/primary')));
+    expect(screen.queryByText('/v1/primary')).not.toBeInTheDocument();
+    expect(screen.getByText('/v1/secondary')).toBeInTheDocument();
   });
 
   test('translates the endpoint selector label', async () => {

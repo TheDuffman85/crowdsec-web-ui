@@ -1,5 +1,5 @@
 import { SummaryGrid, SummaryItem } from '../components/ui/SummaryGrid';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -1251,11 +1251,16 @@ export function Metrics() {
     saveShowChildParserNodes(next);
   }, []);
 
+  // A slower request for the previous endpoint must not replace the metrics of the selected one.
+  const loadSequenceRef = useRef(0);
   const load = useCallback(async (background = false) => {
+    const sequence = ++loadSequenceRef.current;
+    const isCurrent = () => sequence === loadSequenceRef.current;
     if (!background) setState({ status: 'loading' });
 
     try {
       const config = await fetchConfig();
+      if (!isCurrent()) return;
       const configuredInstances = config.instances || [];
       setInstances(configuredInstances);
       if (configuredInstances.length === 0) {
@@ -1264,6 +1269,7 @@ export function Metrics() {
           return;
         }
         const data = await fetchCrowdsecMetrics();
+        if (!isCurrent()) return;
         setState({ status: 'ready', data });
         return;
       }
@@ -1307,8 +1313,10 @@ export function Metrics() {
           (selectedChoice || endpointChoices[0]).instance.id,
           (selectedChoice || endpointChoices[0]).endpoint.id,
         );
+      if (!isCurrent()) return;
       setState({ status: 'ready', data });
     } catch (error: unknown) {
+      if (!isCurrent()) return;
       setState({ status: 'error', message: getErrorMessage(error, t('pages.metrics.fetchFailed')) });
     }
   }, [requestedEndpointId, requestedInstanceId, requestedMetricsInstanceId, searchParams, setSearchParams, t]);
