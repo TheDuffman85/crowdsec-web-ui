@@ -22,6 +22,7 @@ import {
     Server
 } from "lucide-react";
 import { DASHBOARD_COLORS } from "../lib/dashboardColors";
+import { instanceExternalLinkRecord, useRefreshExternalLinks } from "../lib/externalLinks";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import type {
     ConfigResponse,
@@ -741,6 +742,8 @@ export function Dashboard() {
 
     const [dashboardStats, setDashboardStats] = useState<DashboardStatsResponse | null>(null);
     const [dashboardStatsLoadKey, setDashboardStatsLoadKey] = useState<string | null>(null);
+    // The instance the shown statistics cover; they stay visible while another one loads.
+    const [dashboardStatsInstanceId, setDashboardStatsInstanceId] = useState('all');
     const dashboardStatsRef = useRef<DashboardStatsResponse | null>(null);
     const loadDataRef = useRef<(
         isBackground?: boolean,
@@ -1070,6 +1073,7 @@ export function Dashboard() {
                 const applyDashboardStats = () => {
                     setDashboardStats(dashboardStatsData);
                     setDashboardStatsLoadKey(loadKey);
+                    setDashboardStatsInstanceId(requestFilters.instance || 'all');
                 };
                 if (isBackground && !isFilterApplication && hasCurrentStats) {
                     startTransition(applyDashboardStats);
@@ -1145,6 +1149,7 @@ export function Dashboard() {
     const dashboardData = dashboardStats ?? EMPTY_DASHBOARD_STATS;
     const stats = dashboardData.totals;
     const requestedInstanceId = searchParams.get('instance') || 'all';
+    useRefreshExternalLinks();
     const [loadedMapLayers, setLoadedMapLayers] = useState<{
         instanceId: string;
         layers: DashboardMapLayersResponse;
@@ -1166,6 +1171,7 @@ export function Dashboard() {
         return () => controller.abort();
     }, [requestedInstanceId, dashboardStats]);
     const configuredInstances = useMemo(() => config?.instances || [], [config?.instances]);
+    const scenarioLinkRecord = instanceExternalLinkRecord(dashboardStatsInstanceId, configuredInstances);
     const instanceNames = useMemo(
         () => Object.fromEntries(configuredInstances.map((instance) => [instance.id, instance.name])),
         [configuredInstances],
@@ -1715,7 +1721,7 @@ export function Dashboard() {
                         selectedValue={filters.scenario}
                         selectedValues={selectedScenarioValues}
                         renderLabel={(item) => (
-                            <ScenarioName name={item.label} showLink className="lg:[&>span]:sr-only" />
+                            <ScenarioName name={item.label} showLink linkRecord={scenarioLinkRecord} className="lg:[&>span]:sr-only" />
                         )}
                         total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
                         selectionDisabledReason={quickFilterDisabledReason}

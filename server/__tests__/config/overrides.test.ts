@@ -683,6 +683,21 @@ instances:
     expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_DISCORD_BOT_TOKEN: 'invalid' })).toThrow('discord.botToken');
   });
 
+  test('keeps the CTI API key optional and reads it from YAML, the environment and secret files', () => {
+    const configFile = createMissingConfigPath();
+    expect(createRuntimeConfigImpl({}, { defaultConfigFile: configFile }).ctiApiKey).toBeUndefined();
+    const base = readFileSync(configFile, 'utf8');
+    expect(base).toMatch(/# cti:/);
+    expect(parseYaml(base).cti).toBeUndefined();
+    writeFileSync(configFile, `${base}\ncti:\n  apiKey: { env: MY_CTI }\n`);
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile, MY_CTI: 'yaml-key' }).ctiApiKey).toBe('yaml-key');
+    expect(createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_CTI_API_KEY: 'env-key' }).ctiApiKey).toBe('env-key');
+    const override = createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_CTI_API_KEY_FILE: createTempSecret('file-key\n') });
+    expect(override.ctiApiKey).toBe('file-key');
+    expect(override.configEnvironmentOverrides).toContainEqual({ name: 'CONFIG_CTI_API_KEY_FILE', path: ['cti', 'apiKey'] });
+    expect(() => createRuntimeConfigImpl({ CONFIG_FILE: configFile, CONFIG_CTI_API_KEY: 'two words' })).toThrow('cti.apiKey');
+  });
+
   test('reads Telegram settings from YAML and environment overrides, and sets nothing by default', () => {
     const token = '123456789:AAabcdefghijklmnopqrstuvwxyz0123456';
     const configFile = createMissingConfigPath();

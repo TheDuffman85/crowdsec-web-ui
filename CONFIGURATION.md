@@ -133,6 +133,12 @@ Date patterns require one day, month, and year token in any order: `d`/`dd` (day
 | --- | --- | --- | --- |
 | `discord.botToken` | Unset | Credential for the [Discord bot](#discord-bot). Leave unset to manage it in **Settings → Integrations**. | `CONFIG_DISCORD_BOT_TOKEN` or `CONFIG_DISCORD_BOT_TOKEN_FILE` |
 
+### CrowdSec CTI settings
+
+| YAML field | Default | Purpose | Environment override |
+| --- | --- | --- | --- |
+| `cti.apiKey` | Unset | API key for [CrowdSec CTI](#crowdsec-cti) in the IP Inspector. Leave unset to manage it in **Settings → Integrations**. | `CONFIG_CTI_API_KEY` or `CONFIG_CTI_API_KEY_FILE` |
+
 ### Telegram settings
 
 All of these except `telegram.serverUrl` can also be set under **Settings → Integrations**. See [Telegram bot](#telegram-bot).
@@ -151,7 +157,7 @@ All of these except `telegram.serverUrl` can also be set under **Settings → In
 
 ### Audit log
 
-User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to Discord (`discord.settings-update`), Telegram (`telegram.settings-update`) and MQTT settings (`mqtt.settings-update`), without the token or password, are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
+User actions that change CrowdSec state (adding decisions, deleting decisions and alerts, and per-IP cleanup), data exports (`data.export`, with the exported types and counts, and for filtered exports the format, fields, and filters), and user management changes (`user.create`, `user.update`, `user.password-reset`, `user.mfa-reset`, `user.oidc-link`, `user.oidc-unlink`, `user.telegram-link`, `user.telegram-update`, `user.telegram-unlink`, `user.delete`), and changes to Discord (`discord.settings-update`), Telegram (`telegram.settings-update`), MQTT (`mqtt.settings-update`) and CrowdSec CTI settings (`cti.settings-update`), without the token, password or key, are recorded as single `[audit]` lines in the application log, as are sign-ins (`user.login`). Each entry is a JSON object with the timestamp, acting user and role, action, target (IP, range, or entity IDs), and outcome:
 
 ```
 [audit] {"time":"2026-08-17T01:30:00.000Z","user":"tommy","role":"admin","action":"decision.add","ip":"192.0.2.10","type":"ban","scenario":"manual/web-ui","duration":"4h","reason":"manual","instances":["CrowdSec"],"outcome":"success"}
@@ -213,7 +219,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | `crowdsec.sync.idleThreshold` | `2m` | Inactivity before idle refresh behavior begins. | `CONFIG_CROWDSEC_SYNC_IDLE_THRESHOLD` |
 | `crowdsec.sync.requestTimeout` | `30s` | Timeout for individual LAPI requests. | `CONFIG_CROWDSEC_SYNC_REQUEST_TIMEOUT` |
 | `crowdsec.sync.bouncerPropagationDelay` | `15s` | Grace period before deleting alerts owned by expired decisions. | `CONFIG_CROWDSEC_SYNC_BOUNCER_PROPAGATION_DELAY` |
-| `crowdsec.sync.deletionQueueMaxAge` | `24h` | Stops retrying failed queued deletions after this age; `0` disables the limit. Tombstones remain until the retention window passes. | `CONFIG_CROWDSEC_SYNC_DELETION_QUEUE_MAX_AGE` |
+| `crowdsec.sync.deletionQueueMaxAge` | `24h` | Stops retrying failed queued deletions after this age; `0` disables the limit. Failed deletions are retried every 30 seconds; while LAPI [refuses alert deletions](README.md#trusted-ips-for-alert-deletion) with `403`, the interval grows to up to one hour, or half of this age if that is shorter. Tombstones remain until the retention window passes. | `CONFIG_CROWDSEC_SYNC_DELETION_QUEUE_MAX_AGE` |
 | `crowdsec.sync.metricsRequestTimeout` | `5s` | Default timeout for metrics endpoints. | `CONFIG_CROWDSEC_SYNC_METRICS_REQUEST_TIMEOUT` |
 | `crowdsec.sync.heartbeatInterval` | `30s` | CrowdSec machine heartbeat cadence; `0` disables it. | `CONFIG_CROWDSEC_SYNC_HEARTBEAT_INTERVAL` |
 | `crowdsec.sync.alertSyncChunk` | `12h` | Historical import window size. | `CONFIG_CROWDSEC_SYNC_ALERT_SYNC_CHUNK` |
@@ -645,34 +651,66 @@ Administrators can replace the application name, logo, font, and colors from **S
 - The server injects the branded title, icons, and colors into the page shell, so the page is branded before JavaScript loads.
 - Branding is stored in the application database and requires admin mode to change.
 
+### CrowdSec CTI
+
+With a CrowdSec CTI API key, the IP Inspector shows what CrowdSec knows about an address: its reputation, overall score, background noise, reported behaviors, classifications, and when it was first and last seen. Without a key, the [CrowdSec CTI link](#external-links) on the address still opens its page in the CrowdSec Console.
+
+1. Create a key in the [CrowdSec Console](https://app.crowdsec.net) under **Settings → CTI API Keys**.
+2. Enter it under **Settings → Integrations → CrowdSec CTI** and save. The web UI checks the key with CrowdSec first and stores it encrypted in `state.db`. You can also supply it through [configuration](#crowdsec-cti-settings).
+
+- One key serves all users. Every address opened in the IP Inspector is looked up automatically, and [each key has a monthly quota](https://docs.crowdsec.net/u/console/ip_reputation/api_keys/): 120 lookups for a free key.
+- Results are reused for 60 minutes, for all users. Opening the same address again within that time does not use the quota, and neither does a page refresh. **Reuse results for** in the same settings changes this, from 1 minute to 7 days, and also applies to results that are already there. They are kept in memory, so a restart clears them.
+- After CrowdSec reports that a limit is reached, lookups pause for 5 minutes. After it rejects the key, they stop until the settings are saved again or the server restarts.
+- Inspected public addresses are sent to CrowdSec at `cti.api.crowdsec.net`, which needs outbound HTTPS access. Private and reserved addresses are never sent.
+- Until a key is set, the IP Inspector points administrators to this setting. **Don't show again** hides that for the signed-in user, or for everyone when sign-in is disabled.
+
 ### External links
 
-Administrators can add links under **Settings → Links** that open an alert or decision in another tool, such as a Grafana dashboard or an IP reputation lookup. Every user sees them in the alert details and as a row action on **Alerts** and **Decisions**: one link opens directly, several open a menu. Links are stored in the application database and apply to all users.
+Administrators manage the links under **Settings → Links** that open an alert, a decision, or a single value in another tool, such as a Grafana dashboard or an IP reputation lookup. Every user sees them in the places chosen under **Show on**: one link opens directly, several open a menu. Links are stored in the application database and apply to all users.
 
-A link is a URL template. Its placeholders are replaced with the values of the alert or decision:
+| Show on | Where the link appears |
+| --- | --- |
+| Alerts, Decisions | Row action on **Alerts** (also in the alert details) or **Decisions** |
+| IP Inspector | On the inspected address |
+| IP / Range, Location, AS | On that value in the alert details |
+| Scenario | Beside scenario names on **Dashboard**, **Alerts**, **Decisions**, and **Statistics** |
+
+Every link has a switch that disables it for everyone without deleting it.
+
+Every installation has these default links. They can be edited, reordered, and disabled, but not deleted. **Reset to default** undoes the edits to a link; it does not change its position or whether it is enabled.
+
+| Default link | Show on | URL |
+| --- | --- | --- |
+| CrowdSec CTI | IP / Range, IP Inspector | `https://app.crowdsec.net/cti/{{ip}}` |
+| Map | Location | `https://www.google.com/maps?q={{latitude}},{{longitude}}` |
+| AS Lookup | AS | `https://bgp.he.net/AS{{as_number}}` |
+| CrowdSec Hub | Scenario | `https://app.crowdsec.net/hub/author/{{scenario_author}}/{{hub_type}}/{{scenario_name}}` |
+
+A link is a URL template. Its placeholders are replaced with the values of the alert, decision, or inspected address:
 
 | Placeholder | Value |
 | --- | --- |
 | `{{ip}}`, `{{range}}`, `{{value}}`, `{{scope}}` | Source IP address, IP range, source value, and scope (`Ip`, `Range`, ...). For decisions, they come from the decision value. |
 | `{{country}}`, `{{as_number}}`, `{{as_name}}` | Source country code, AS number (alerts only), and AS name |
+| `{{latitude}}`, `{{longitude}}` | Source coordinates (alerts only); empty when CrowdSec reports the position as unknown (`0, 0`) |
 | `{{scenario}}`, `{{target}}`, `{{machine}}` | Scenario, target, and machine |
+| `{{scenario_author}}`, `{{scenario_name}}`, `{{hub_type}}` | The two parts of a scenario such as `crowdsecurity/ssh-bf`, and its CrowdSec Hub section: `scenarios` or `waf-rules`. `{{hub_type}}` is empty for names that are not in the Hub, such as `manual/web-ui`. |
 | `{{instance}}`, `{{instance_name}}` | ID and name of the CrowdSec instance |
 | `{{alert_id}}`, `{{decision_id}}` | Alert ID; decision ID (decisions only) |
 | `{{from_ms}}`, `{{to_ms}}`, `{{from_s}}`, `{{to_s}}`, `{{from_iso}}`, `{{to_iso}}` | Time range in Unix milliseconds, Unix seconds, or ISO 8601 |
 
-- **Show on** offers a link on alerts and decisions, on alerts only, or on decisions only.
+- An inspected address only fills `{{ip}}`, `{{value}}`, and `{{scope}}`, and a scenario on **Dashboard** or **Statistics** only the scenario placeholders. The instance is filled in as well when a single one is selected or only one is visible.
 - The time range runs from the first to the last event of an alert, or from the creation of a decision, widened by the link's **time padding** (default 15 minutes) on both sides. A grouped session runs from when its first alert started to when its last alert ended, and `{{machine}}` is only filled in when all of its alerts come from the same machine.
 - Values are URL-encoded, so they cannot change the structure of the URL. An IPv6 address in the host part is put in brackets.
 - A link is not offered where a placeholder it uses has no value, for example `{{ip}}` on a decision for a country or `{{decision_id}}` on an alert.
 - The URL must start with a scheme, such as `https://`. `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are rejected.
-- With several instances, a link can be limited to some of them. Users limited to some instances only see links for those instances.
+- With several instances, a link can be limited to some of them. Where a value covers several instances, such as on **Dashboard** with all instances selected, only links for all instances are offered. Users limited to some instances only see links for those instances.
 
 Examples:
 
 ```text
 https://grafana.example.com/d/crowdsec-logs/crowdsec?var-instance={{instance}}&var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}
 https://www.abuseipdb.com/check/{{ip}}
-https://app.crowdsec.net/cti/{{ip}}
 ```
 
 ### Alert Source Filtering
@@ -822,7 +860,9 @@ Destinations are independently enabled and reusable across rules. **Send Test** 
 - The Telegram bot answers nobody. Connected users stay connected, and commands sent during that time are not run later. If Telegram answers slowly or cannot be reached right after the bot is turned on again, commands from the first few seconds and buttons pressed until then can be ignored too, because they cannot be told apart from older ones. Send them again.
 - The published dashboard data is removed from the MQTT broker, and Home Assistant removes its sensors. They come back with the same topics and entities.
 
-The switches also work when `config.yaml` sets the Discord or Telegram bot token.
+[CrowdSec CTI](#crowdsec-cti) has such a switch as well. Turned off, no address is looked up.
+
+The switches also work when `config.yaml` sets the Discord or Telegram bot token or the CTI API key.
 
 ## Discord bot
 

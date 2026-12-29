@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { fetchConfig } from '../lib/api';
 import { apiUrl } from '../lib/basePath';
 import { sessionFetch } from '../lib/sessionFetch';
-import type { ManualRefreshMode, RefreshContextValue, SyncStatus, WithChildren } from '../types';
+import type { BlockedAlertDeletionInstance, ManualRefreshMode, RefreshContextValue, SyncStatus, WithChildren } from '../types';
 import { RefreshContext } from './refresh-context';
 import { SyncStatusContext } from './sync-status-context';
 
@@ -21,6 +21,7 @@ export function RefreshProvider({ children }: WithChildren) {
     const [manualRefreshEnabled, setManualRefreshEnabled] = useState(false);
     const [ipInspectorEnabled, setIpInspectorEnabled] = useState<boolean>();
     const [syncWarningVisible, setSyncWarningVisible] = useState(false);
+    const [blockedAlertDeletions, setBlockedAlertDeletions] = useState<BlockedAlertDeletionInstance[]>([]);
     const [intervalMs, setIntervalMsState] = useState(0);
     const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
     const [nextRefreshAt, setNextRefreshAt] = useState<Date | null>(null);
@@ -30,11 +31,21 @@ export function RefreshProvider({ children }: WithChildren) {
     // Track previous sync status to detect when sync completes
     const prevIsSyncing = useRef<boolean | null>(null);
     const lastPushRevisionRef = useRef<string | null>(null);
+    const startedConfigReads = useRef(0);
+    const appliedConfigRead = useRef(0);
 
     // Function to fetch current config including sync status
-    const updateConfig = useCallback(async () => {
+    const loadConfig = useCallback(async (fresh: boolean) => {
+        const read = ++startedConfigReads.current;
+        // A read that started earlier can finish later, and must not bring back an older state.
+        const isOutdated = () => {
+            if (read < appliedConfigRead.current) return true;
+            appliedConfigRead.current = read;
+            return false;
+        };
         try {
-            const config = await fetchConfig();
+            const config = await fetchConfig({ fresh });
+            if (isOutdated()) return;
             if (config) {
                 const connections = config.instances?.length
                     ? Object.fromEntries(config.instances.map(instance => [instance.id, instance.lapi_status?.isConnected ?? false]))
@@ -43,6 +54,16 @@ export function RefreshProvider({ children }: WithChildren) {
                 setManualRefreshEnabled(config.manual_refresh_enabled === true);
                 setIpInspectorEnabled(config.ip_inspector_enabled !== false);
                 setSyncWarningVisible(config.sync_warning_visible === true);
+                const blocked = (config.instances ?? []).flatMap(({ id, name, blocked_alert_deletions: deletions }) => (
+                    deletions ? [{
+                        instanceId: id,
+                        instanceName: name,
+                        queued: deletions.queued,
+                        reason: deletions.reason,
+                        lastRequestedAt: deletions.last_requested_at,
+                    }] : []
+                ));
+                setBlockedAlertDeletions(current => JSON.stringify(current) === JSON.stringify(blocked) ? current : blocked);
                 if (config.refresh_interval !== undefined) {
                     setIntervalMsState(config.refresh_interval);
                 }
@@ -63,12 +84,14 @@ export function RefreshProvider({ children }: WithChildren) {
                 }
             }
         } catch (err) {
+            if (isOutdated()) return;
             setLapiConnections(null);
             // The server still rejects lookups when disabled, so a failed first load must not block the page.
             setIpInspectorEnabled(current => current ?? true);
             console.error("Failed to load config", err);
         }
     }, []);
+    const updateConfig = useCallback(() => loadConfig(false), [loadConfig]);
 
     // Fetch initial config from backend
     useEffect(() => {
@@ -223,6 +246,7 @@ export function RefreshProvider({ children }: WithChildren) {
         let connectionTimeout: number | null = null;
         let idleTimeout: number | null = null;
         let reconnectAttempt = 0;
+        let wasConnected = false;
 
         const clearConnectionTimeout = () => {
             if (connectionTimeout !== null) {
@@ -260,11 +284,19 @@ export function RefreshProvider({ children }: WithChildren) {
                 clearConnectionTimeout();
                 reconnectAttempt = 0;
                 resetIdleTimeout();
+                // A config change may have been missed, and nothing else loads it while automatic refresh is off.
+                if (wasConnected) void loadConfig(true);
+                wasConnected = true;
             };
             socket.onmessage = (event) => {
                 resetIdleTimeout();
                 try {
                     const message = JSON.parse(String(event.data)) as { type?: string; updated_at?: string | null; instance_ids?: string[] };
+                    // For every instance, because the selected one can change without a reload.
+                    if (message.type === 'config-changed') {
+                        void loadConfig(true);
+                        return;
+                    }
                     if (message.type !== 'ready' && message.type !== 'cache-updated') return;
                     const selectedInstance = new URLSearchParams(window.location.search).get('instance');
                     if (
@@ -311,7 +343,7 @@ export function RefreshProvider({ children }: WithChildren) {
             if (reconnectTimeout !== null) window.clearTimeout(reconnectTimeout);
             if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, 'Page closed');
         };
-    }, []);
+    }, [loadConfig]);
 
     const isSyncing = Boolean(syncStatus?.isSyncing);
     const value = useMemo<RefreshContextValue>(() => ({
@@ -327,7 +359,8 @@ export function RefreshProvider({ children }: WithChildren) {
         ipInspectorEnabled,
         lapiConnections,
         syncWarningVisible,
-    }), [lapiConnections, syncWarningVisible, manualRefreshEnabled, ipInspectorEnabled, lastUpdated, intervalMs, nextRefreshAt, setIntervalMs, refreshSignal, isSyncing, refreshNow]);
+        blockedAlertDeletions,
+    }), [lapiConnections, syncWarningVisible, blockedAlertDeletions, manualRefreshEnabled, ipInspectorEnabled, lastUpdated, intervalMs, nextRefreshAt, setIntervalMs, refreshSignal, isSyncing, refreshNow]);
 
     return (
         <RefreshContext.Provider value={value}>

@@ -101,6 +101,10 @@
 #   botToken:
 #     file: /run/secrets/discord_bot_token
 
+# cti: # Reputation from CrowdSec CTI in the IP Inspector.
+#   apiKey:
+#     file: /run/secrets/cti_api_key
+
 # telegram:
 #   Set these here only to lock them in Settings; everything except serverUrl
 #   can also be set under Settings > Integrations.

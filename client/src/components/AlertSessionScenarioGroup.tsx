@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AlertSessionScenarioGroup as ScenarioGroup } from "../../../shared/contracts";
+import type { ExternalLinkRecord } from "../lib/externalLinks";
 import { useI18n } from "../lib/i18n";
 import { ScenarioName } from "./ScenarioName";
 import { Badge } from "./ui/Badge";
@@ -9,10 +10,12 @@ const COLLAPSED_SCENARIO_COUNT = 3;
 interface AlertSessionScenarioGroupProps {
     group: ScenarioGroup;
     simulated: boolean;
+    /** What the session gives the links of its scenarios. */
+    linkRecord: ExternalLinkRecord;
 }
 
 // Keeps the open state in the cell, so toggling it does not re-render the alert table.
-export function AlertSessionScenarioGroup({ group, simulated }: AlertSessionScenarioGroupProps) {
+export function AlertSessionScenarioGroup({ group, simulated, linkRecord }: AlertSessionScenarioGroupProps) {
     const { t } = useI18n();
     const [expanded, setExpanded] = useState(false);
     const canExpand = group.scenarios.length > COLLAPSED_SCENARIO_COUNT;
@@ -27,7 +30,7 @@ export function AlertSessionScenarioGroup({ group, simulated }: AlertSessionScen
             {visibleScenarios.map((entry) => (
                 <div key={entry.scenario} className="flex min-w-0 items-center gap-1" title={entry.scenario}>
                     <Badge variant="secondary" className="flex-shrink-0">{entry.count}x</Badge>
-                    <ScenarioName name={entry.scenario} simulated={simulated} />
+                    <ScenarioName name={entry.scenario} simulated={simulated} showLink linkRecord={linkRecord} />
                 </div>
             ))}
             {/* The server caps the list, so a group can have scenarios it cannot show. */}

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidDateFormat, type DateFormat } from '../shared/date-format';
 import { parseDurationMs } from '../shared/duration';
+import { CTI_API_KEY_PATTERN } from '../shared/cti';
 import { DISCORD_TOKEN_PATTERN } from '../shared/discord';
 import { TELEGRAM_BOT_TOKEN_PATTERN, TELEGRAM_DEFAULT_SERVER_URL, type TelegramConfig } from '../shared/telegram';
 import type { ManagedSettingSource } from '../shared/contracts';
@@ -184,6 +185,7 @@ export interface RuntimeConfig {
   notificationAllowPrivateAddresses: boolean;
   notificationDebugPayloads: boolean;
   discordBotToken?: string;
+  ctiApiKey?: string;
   telegram: TelegramConfig;
   timeZone: string | null;
   timeFormat: TimeFormat;
@@ -642,6 +644,11 @@ function createRuntimeConfigFromParsedConfig(parsed: ParsedConfigFile): RuntimeC
     throw new Error('Configuration error: discord.botToken is not a valid Discord bot token.');
   }
   runtimeConfig.discordBotToken = discordBotToken || undefined;
+  const ctiApiKey = resolveSecretEnv('CTI_API_KEY', parsed.environment)?.trim();
+  if (ctiApiKey && !CTI_API_KEY_PATTERN.test(ctiApiKey)) {
+    throw new Error('Configuration error: cti.apiKey is not a valid CrowdSec CTI API key.');
+  }
+  runtimeConfig.ctiApiKey = ctiApiKey || undefined;
   const telegramBotToken = resolveSecretEnv('TELEGRAM_BOT_TOKEN', parsed.environment)?.trim();
   if (telegramBotToken && !TELEGRAM_BOT_TOKEN_PATTERN.test(telegramBotToken)) {
     throw new Error('Configuration error: telegram.botToken is not a valid bot token. Copy it from @BotFather; it looks like 123456789:ABC...');
@@ -682,6 +689,7 @@ function persistConfigEnvironmentOverrides(env: NodeJS.ProcessEnv): boolean {
 }
 
 const SECRET_CONFIG_KEYS = new Set([
+  'apiKey',
   'botToken',
   'clientSecret',
   'password',

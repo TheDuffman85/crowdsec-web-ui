@@ -84,6 +84,8 @@ import { registerBrandingRoutes } from './app/branding-routes';
 import { registerExternalLinkRoutes } from './app/external-links';
 import { createDiscordService } from './discord/service';
 import { registerDiscordRoutes } from './discord/routes';
+import { registerCtiRoutes } from './cti/routes';
+import { createCtiService } from './cti/service';
 import { createTelegramService } from './telegram/service';
 import { registerTelegramRoutes } from './telegram/routes';
 import type { MqttOpen } from './mqtt/client';
@@ -279,6 +281,8 @@ export interface AppController {
   getLapiStatus: () => LapiStatus;
   getCacheLastUpdate: () => string | null;
   subscribeCacheUpdates: (listener: (updatedAt: string, instanceIds: string[]) => void) => () => void;
+  /** Calls the listener when `/api/config` changed for instances without a new cache revision. */
+  subscribeConfigChanges: (listener: (instanceIds: string[]) => void) => () => void;
 }
 
 const RECONCILE_WINDOW_STATE_META_KEY = 'alert_reconcile_window_state';
@@ -613,6 +617,13 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
     writeDatabase: writeState,
   });
+  const ctiService = createCtiService({
+    config,
+    database,
+    secretStore: notificationSecretStore,
+    fetchImpl: options.notificationFetchImpl || notificationOutboundGuard.fetch,
+    writeDatabase: writeState,
+  });
   const telegramService = createTelegramService({
     config,
     database,
@@ -701,6 +712,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   // data is safe for every API consumer to read.
   let cacheRefreshCompletedAt = options.initialCacheState?.lastUpdate ?? null;
   const cacheUpdateListeners = new Set<(updatedAt: string, instanceIds: string[]) => void>();
+  const configChangeListeners = new Set<(instanceIds: string[]) => void>();
   const facetResponseCache = new Map<string, FacetResponse>();
   let facetCacheVersion = 0;
 
@@ -718,6 +730,16 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     const revision = new Date().toISOString();
     cacheRefreshCompletedAt = revision;
     publishCacheUpdate(revision, instanceIds);
+  }
+  /** Tells open pages to reload the config, but not their data. */
+  function publishConfigChange(instanceIds: string[]): void {
+    for (const listener of configChangeListeners) {
+      try {
+        listener(instanceIds);
+      } catch (error) {
+        console.error('Config change listener failed:', error);
+      }
+    }
   }
   const dashboardStatsCaches = new Map<string, DashboardStatsCache>();
   let dashboardStatsCacheVersion = 0;
@@ -1278,6 +1300,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     deleteDecisionFromLapi,
     createDeleteResult,
     clearPendingAlertDeletionTimeout,
+    getBlockedAlertDeletions,
     processPendingAlertDeletions,
     deleteAlertsByIds,
     deleteAlertsByRefs,
@@ -1299,6 +1322,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     lapiClients,
     normalizeAlertDetail,
     publishCacheChange,
+    publishConfigChange,
     queryWorker,
     runNotificationEvaluation: (...args: any[]) => syncService.runNotificationEvaluation(...args),
     syncWorker,
@@ -1524,6 +1548,19 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     ensureCanManageSettings,
   });
 
+  registerCtiRoutes({
+    app,
+    basePath: config.basePath,
+    database,
+    writeDatabase: writeState,
+    service: ctiService,
+    auth: dashboardAuth,
+    auditLog,
+    instanceAccess,
+    isIpInspectorEnabled: () => ipInspectorEnabled,
+    ensureCanManageSettings,
+  });
+
   registerTelegramRoutes({
     app,
     basePath: config.basePath,
@@ -1698,6 +1735,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     database,
     deleteAlertFromLapi,
     deleteAlertsByIds,
+    getBlockedAlertDeletions,
     deleteAlertsByRefs,
     deleteDecisionFromLapi,
     deleteDecisionsByIds,
@@ -2139,6 +2177,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       facetQueryWorker.close();
       syncWorker.close();
       cacheUpdateListeners.clear();
+      configChangeListeners.clear();
     },
     getSyncStatus: () => aggregateHistoricalSyncStatus(),
     getLapiStatus: () => lapiClient.getStatus(),
@@ -2146,6 +2185,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     subscribeCacheUpdates: (listener) => {
       cacheUpdateListeners.add(listener);
       return () => cacheUpdateListeners.delete(listener);
+    },
+    subscribeConfigChanges: (listener) => {
+      configChangeListeners.add(listener);
+      return () => configChangeListeners.delete(listener);
     },
   };
 

@@ -11,6 +11,7 @@ const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
 describe.each([
   { name: 'Telegram', pattern: /telegram/i, minimum: 100 },
   { name: 'MQTT', pattern: /mqtt/i, minimum: 30 },
+  { name: 'CrowdSec CTI', pattern: /\.cti\./, minimum: 25 },
 ])('$name locale coverage', ({ pattern, minimum }) => {
   test.each(Object.entries(locales))('%s has every string with the same placeholders', (_language, locale) => {
     const keys = Object.keys(locales.en).filter((key) => pattern.test(key));

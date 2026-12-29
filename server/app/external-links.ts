@@ -6,6 +6,8 @@ import type { InstanceAccess } from './instance-access';
 import {
   MAX_EXTERNAL_LINKS,
   ExternalLinkValidationError,
+  defaultExternalLinkInput,
+  isExternalLinkPlace,
   validateExternalLink,
   type ExternalLink,
   type ExternalLinkInput,
@@ -18,16 +20,17 @@ interface ExternalLinkRow {
   name: string;
   url: string;
   description: string | null;
-  applies_to: string;
+  enabled: number;
+  places_json: string;
   time_padding_minutes: number;
   instance_ids_json: string | null;
   created_at: string;
   updated_at: string;
 }
 
-const SELECT_COLUMNS = 'id, name, url, description, applies_to, time_padding_minutes, instance_ids_json, created_at, updated_at';
+const SELECT_COLUMNS = 'id, name, url, description, enabled, places_json, time_padding_minutes, instance_ids_json, created_at, updated_at';
 
-function parseInstanceIds(json: string | null): string[] | null {
+function parseStrings(json: string | null): string[] | null {
   if (json === null) return null;
   try {
     const parsed = JSON.parse(json) as unknown;
@@ -43,9 +46,10 @@ function toLink(row: ExternalLinkRow): ExternalLink {
     name: row.name,
     url: row.url,
     description: row.description,
-    applies_to: row.applies_to === 'alerts' || row.applies_to === 'decisions' ? row.applies_to : 'all',
+    enabled: row.enabled !== 0,
+    places: (parseStrings(row.places_json) ?? []).filter(isExternalLinkPlace),
     time_padding_minutes: row.time_padding_minutes,
-    instance_ids: parseInstanceIds(row.instance_ids_json),
+    instance_ids: parseStrings(row.instance_ids_json),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -90,8 +94,9 @@ export function registerExternalLinkRoutes(options: {
   const parseInput = (body: Record<string, unknown>): ExternalLinkInput => validateExternalLink(body, configuredInstanceIds());
 
   app.get(root, auth.ensureAuth, (context) => {
-    const links = listExternalLinks(database);
-    if (auth.getPermissions(context).can_manage_settings) return context.json({ links });
+    const allLinks = listExternalLinks(database);
+    if (auth.getPermissions(context).can_manage_settings) return context.json({ links: allLinks });
+    const links = allLinks.filter((link) => link.enabled);
     // Users limited to some instances neither get the links of other instances nor learn their IDs.
     const scope = instanceAccess.scope(context);
     if (!scope) return context.json({ links });
@@ -117,26 +122,28 @@ export function registerExternalLinkRoutes(options: {
     }
 
     const result = await writeDatabase(() => {
-      const { count, last } = database.db.query('SELECT COUNT(*) AS count, MAX(sort_order) AS last FROM external_links')
-        .get() as { count: number; last: number | null };
-      if (count >= MAX_EXTERNAL_LINKS) return null;
+      const existing = listExternalLinks(database);
+      // The default links are always there, so they do not use up the limit.
+      if (existing.filter((link) => !defaultExternalLinkInput(link.id)).length >= MAX_EXTERNAL_LINKS) return null;
       const id = randomUUID();
       const now = new Date().toISOString();
-      database.db.query(`INSERT INTO external_links (${SELECT_COLUMNS}, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      database.db.query(`
+        INSERT INTO external_links (${SELECT_COLUMNS}, sort_order)
+        SELECT ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, COALESCE(MAX(sort_order), -1) + 1 FROM external_links
+      `).run(
         id,
         input.name,
         input.url,
         input.description,
-        input.applies_to,
+        JSON.stringify(input.places),
         input.time_padding_minutes,
         input.instance_ids ? JSON.stringify(input.instance_ids) : null,
         now,
         now,
-        (last ?? -1) + 1,
       );
       return getExternalLink(database, id);
     });
-    if (!result) return context.json({ error: `At most ${MAX_EXTERNAL_LINKS} external links can be configured` }, 409);
+    if (!result) return context.json({ error: `At most ${MAX_EXTERNAL_LINKS} external links can be added` }, 409);
     return context.json(result, 201);
   });
 
@@ -181,13 +188,13 @@ export function registerExternalLinkRoutes(options: {
     const result = await writeDatabase(() => {
       const changes = database.db.query(`
         UPDATE external_links
-        SET name = ?, url = ?, description = ?, applies_to = ?, time_padding_minutes = ?, instance_ids_json = ?, updated_at = ?
+        SET name = ?, url = ?, description = ?, places_json = ?, time_padding_minutes = ?, instance_ids_json = ?, updated_at = ?
         WHERE id = ?
       `).run(
         input.name,
         input.url,
         input.description,
-        input.applies_to,
+        JSON.stringify(input.places),
         input.time_padding_minutes,
         input.instance_ids ? JSON.stringify(input.instance_ids) : null,
         new Date().toISOString(),
@@ -199,10 +206,25 @@ export function registerExternalLinkRoutes(options: {
     return context.json(result);
   });
 
+  app.put(`${root}/:id/enabled`, auth.ensureAuth, async (context) => {
+    const denied = ensureCanManageSettings(context);
+    if (denied) return denied;
+    const enabled = (await readBody(context))?.enabled;
+    if (typeof enabled !== 'boolean') return context.json({ error: 'enabled must be a boolean' }, 400);
+    const id = context.req.param('id');
+    const result = await writeDatabase(() => {
+      database.db.query('UPDATE external_links SET enabled = ?, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, new Date().toISOString(), id);
+      return getExternalLink(database, id);
+    });
+    if (!result) return context.json({ error: 'External link not found' }, 404);
+    return context.json(result);
+  });
+
   app.delete(`${root}/:id`, auth.ensureAuth, async (context) => {
     const denied = ensureCanManageSettings(context);
     if (denied) return denied;
     const id = context.req.param('id');
+    if (defaultExternalLinkInput(id)) return context.json({ error: 'Default links cannot be deleted, only disabled' }, 400);
     const deleted = await writeDatabase(() => database.db.query('DELETE FROM external_links WHERE id = ?').run(id).changes);
     if (!deleted) return context.json({ error: 'External link not found' }, 404);
     return context.json({ success: true });

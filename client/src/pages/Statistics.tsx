@@ -34,6 +34,7 @@ import { mergeStoredQuickFiltersIntoQuery, saveStoredQuickFilters, type QuickFil
 import { getCountryName } from '../lib/utils';
 import { STICKY_ACTIONS_CELL_CLASS_NAME, STICKY_ACTIONS_HEADER_CLASS_NAME } from '../lib/tableColumns';
 import { DASHBOARD_COLORS } from '../lib/dashboardColors';
+import { instanceExternalLinkRecord, useRefreshExternalLinks } from '../lib/externalLinks';
 import { formatCustomDate } from '../../../shared/date-format';
 import type { ConfigResponse, FacetField } from '../types';
 import { formatSearchValue, type SearchDateRange } from '../../../shared/search';
@@ -320,6 +321,7 @@ export function Statistics() {
     : { from: urlFrom || stored.from || presetRange(DEFAULT_PRESET, today).from, to: urlTo || stored.to || today };
   const { from, to } = range;
   const instance = params.get('instance') || 'all';
+  useRefreshExternalLinks();
   const simulationsEnabled = config?.simulations_enabled !== false;
   const simulation = params.get('simulation') || stored.simulation || 'live';
   const limit = params.get('limit') || stored.limit || '10';
@@ -437,6 +439,7 @@ export function Statistics() {
 
   const configuration = config?.statistics ?? data?.configuration;
   const instances = config?.instances || [];
+  const scenarioLinkRecord = instanceExternalLinkRecord(instance, instances);
   // With one visible instance, its own view and the combined one are the same: new dismissals apply to
   // both, and ones made for that instance while others were visible still hide their findings.
   const dismissals = useDismissedFindings(instances.length > 1 ? instance : 'all');
@@ -803,7 +806,7 @@ export function Statistics() {
                     <ClickableTableRow key={row.label} aria-label={row.label} selected={scenario === row.label} onSelect={() => toggleFilters({ scenario: row.label })}>
                       <td className={`${cell} min-w-64`}>
                         <div className="flex items-start gap-2">
-                          <ScenarioName name={row.label} showLink className="min-w-0" />
+                          <ScenarioName name={row.label} showLink linkRecord={scenarioLinkRecord} className="min-w-0" />
                           {row.previous === 0 && <Badge variant="info" className="shrink-0">{t('pages.statistics.new')}</Badge>}
                         </div>
                       </td>

@@ -2,15 +2,20 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Info, ListChecks, ScanSearch, Search } from 'lucide-react';
 import { isInspectorIp } from '../../../shared/search';
+import type { CtiLookup } from '../../../shared/cti';
 import { AlertLink } from '../components/AlertLink';
+import { CtiCard } from '../components/CtiCard';
+import { CtiHint } from '../components/CtiHint';
+import { ExternalLinkValue } from '../components/ExternalLinksMenu';
 import { InstanceIcon } from '../components/InstanceIcon';
 import { Badge } from '../components/ui/Badge';
 import { Card, CardHeader } from '../components/ui/Card';
 import { useRefresh } from '../contexts/useRefresh';
 import { setAlertInstance } from '../lib/alertLocation';
-import { inspectIp } from '../lib/api';
+import { inspectIp, lookupCti } from '../lib/api';
 import { useDateTime } from '../lib/dateTime';
 import { formatRemainingDuration } from '../lib/decisionExpiration';
+import { inspectionExternalLinkRecord, useRefreshExternalLinks, useResolvedExternalLinks } from '../lib/externalLinks';
 import { useI18n } from '../lib/i18n';
 import { readInstanceScope } from '../lib/instanceScope';
 import type { IpInspection } from '../types';
@@ -106,7 +111,7 @@ function InstanceCard({ result, index, scope, now }: {
   );
 }
 
-function Results({ data, scope }: { data: IpInspection; scope: string }) {
+function Results({ data, scope, cti }: { data: IpInspection; scope: string; cti: CtiLookup | null }) {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now);
   const instances = data.instances.map((instance) => ({
@@ -116,6 +121,7 @@ function Results({ data, scope }: { data: IpInspection; scope: string }) {
   const decisions = instances.flatMap((instance) => instance.decisions);
   const simulated = decisions.filter((decision) => decision.simulated).length;
   const hasActive = decisions.length > 0;
+  const links = useResolvedExternalLinks('ip_inspector', inspectionExternalLinkRecord(data));
   useEffect(() => {
     if (!hasActive) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -125,10 +131,13 @@ function Results({ data, scope }: { data: IpInspection; scope: string }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 pt-2">
-        <h2 className="me-auto w-full wrap-anywhere font-mono text-lg font-semibold sm:w-auto" dir="ltr">{data.ip}</h2>
+        <h2 className="me-auto w-full font-mono text-lg font-semibold sm:w-auto" dir="ltr">
+          <ExternalLinkValue links={links} label={data.ip} iconSize={16} wrap>{data.ip}</ExternalLinkValue>
+        </h2>
         <Badge variant="secondary">{t('components.worldMap.activeDecisions')} · {decisions.length - simulated}</Badge>
         {simulated > 0 && <Badge variant="info">{t('pages.dashboard.simulation')} · {simulated}</Badge>}
       </div>
+      {cti && <CtiCard lookup={cti} />}
       {instances.map((instance, index) => (
         <InstanceCard key={instance.instance_id} result={instance} index={index} scope={scope} now={now} />
       ))}
@@ -140,6 +149,15 @@ function Lookup({ ip, scope }: { ip: string; scope: string }) {
   const { t } = useI18n();
   const { refreshSignal } = useRefresh();
   const [result, setResult] = useState<IpInspection | 'error' | null>(null);
+  const [cti, setCti] = useState<CtiLookup | null>(null);
+  // Only once per address: repeating it on every refresh would use up the quota of the CTI key.
+  useEffect(() => {
+    const controller = new AbortController();
+    lookupCti(ip, controller.signal)
+      .catch(() => ({ status: 'failed' }) as const)
+      .then((next) => { if (!controller.signal.aborted) setCti(next); });
+    return () => controller.abort();
+  }, [ip]);
   const runRef = useRef<() => Promise<void>>(undefined);
   useEffect(() => {
     const controller = new AbortController();
@@ -164,14 +182,20 @@ function Lookup({ ip, scope }: { ip: string; scope: string }) {
   useEffect(() => {
     void runRef.current?.();
   }, [ip, scope, refreshSignal]);
-  if (result === 'error') return <p role="alert" className="text-sm text-red-600 dark:text-red-400">{t('pages.ipInspector.failed')}</p>;
+  if (result === 'error') return (
+    <>
+      <p role="alert" className="text-sm text-red-600 dark:text-red-400">{t('pages.ipInspector.failed')}</p>
+      {cti && <CtiCard lookup={cti} />}
+    </>
+  );
   if (!result) return <p role="status" className="text-sm">{t('pages.allowlists.checking')}</p>;
-  return <Results data={result} scope={scope} />;
+  return <Results data={result} scope={scope} cti={cti} />;
 }
 
 export function IpInspector() {
   const { t } = useI18n();
   const { ipInspectorEnabled, lapiConnections } = useRefresh();
+  useRefreshExternalLinks();
   const [params, setParams] = useSearchParams();
   const ip = params.get('ip')?.trim() || '';
   // The sidebar adds the saved instance to the URL later; use it now so other instances are not asked first.
@@ -224,6 +248,7 @@ export function IpInspector() {
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden />{t('pages.ipInspector.coverage')}
         </p>
       </Card>
+      <CtiHint />
       {valid && <Lookup key={`${scope}/${ip}/${retry}`} ip={ip} scope={scope} />}
     </div>
   );

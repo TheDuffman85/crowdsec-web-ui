@@ -45,8 +45,8 @@ export function attachCacheUpdateWebSocket(
     }));
   });
 
-  const unsubscribe = controller.subscribeCacheUpdates((updatedAt, instanceIds) => {
-    const payload = JSON.stringify({ type: 'cache-updated', updated_at: updatedAt, instance_ids: instanceIds });
+  const broadcast = (message: Record<string, unknown>, instanceIds: string[]) => {
+    const payload = JSON.stringify({ ...message, instance_ids: instanceIds });
     for (const socket of webSocketServer.clients) {
       if (socket.readyState !== WebSocket.OPEN) continue;
       const visible = visibleInstances.get(socket);
@@ -57,9 +57,16 @@ export function attachCacheUpdateWebSocket(
       }
       const visibleIds = instanceIds.filter((id) => visible.has(id));
       if (visibleIds.length > 0) {
-        socket.send(JSON.stringify({ type: 'cache-updated', updated_at: updatedAt, instance_ids: visibleIds }));
+        socket.send(JSON.stringify({ ...message, instance_ids: visibleIds }));
       }
     }
+  };
+  const unsubscribeCacheUpdates = controller.subscribeCacheUpdates((updatedAt, instanceIds) => {
+    broadcast({ type: 'cache-updated', updated_at: updatedAt }, instanceIds);
+  });
+  // Names no details: what a user may know of the change is up to `/api/config`.
+  const unsubscribeConfigChanges = controller.subscribeConfigChanges((instanceIds) => {
+    broadcast({ type: 'config-changed' }, instanceIds);
   });
 
   const heartbeat = setInterval(() => {
@@ -108,7 +115,8 @@ export function attachCacheUpdateWebSocket(
     close: () => {
       server.off('upgrade', handleUpgrade);
       clearInterval(heartbeat);
-      unsubscribe();
+      unsubscribeCacheUpdates();
+      unsubscribeConfigChanges();
       for (const socket of webSocketServer.clients) socket.close(1001, 'Server shutting down');
       webSocketServer.close();
     },

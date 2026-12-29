@@ -17,10 +17,12 @@ afterEach(async () => {
 });
 
 type CacheUpdateListener = (updatedAt: string, instanceIds: string[]) => void;
+type ConfigChangeListener = (instanceIds: string[]) => void;
 
 async function startServer(
   fetch = vi.fn<AppController['fetch']>().mockImplementation(async () => new Response(CONFIG_BODY)),
   listeners: CacheUpdateListener[] = [],
+  configListeners: ConfigChangeListener[] = [],
 ) {
   const server = createServer((_request, response) => response.end('ok'));
   const sockets = new Set<Socket>();
@@ -34,6 +36,10 @@ async function startServer(
     getCacheLastUpdate: () => revision,
     subscribeCacheUpdates: (listener: CacheUpdateListener) => {
       listeners.push(listener);
+      return () => {};
+    },
+    subscribeConfigChanges: (listener: ConfigChangeListener) => {
+      configListeners.push(listener);
       return () => {};
     },
   } as unknown as AppController);
@@ -128,12 +134,13 @@ async function openClient(url: string) {
   return messages;
 }
 
-test('sends cache updates only for the instances a connection may see', async () => {
+test('sends cache updates and configuration changes only for the instances a connection may see', async () => {
   const listeners: CacheUpdateListener[] = [];
+  const configListeners: ConfigChangeListener[] = [];
   const fetch = vi.fn<AppController['fetch']>().mockImplementation(async (request) => new Response(
     request.headers.get('cookie') === 'limited' ? JSON.stringify({ instances: [{ id: 'alpha' }] }) : CONFIG_BODY,
   ));
-  const { url } = await startServer(fetch, listeners);
+  const { url } = await startServer(fetch, listeners, configListeners);
   const admin = await openClient(url);
   const limitedClient = new WebSocket(url, { headers: { cookie: 'limited' } });
   cleanups.push(async () => { limitedClient.terminate(); });
@@ -147,17 +154,24 @@ test('sends cache updates only for the instances a connection may see', async ()
     listener('t2', ['alpha', 'beta']);
     listener('t3', []);
   }
+  for (const listener of configListeners) {
+    listener(['beta']);
+    listener(['alpha']);
+  }
 
-  await vi.waitFor(() => expect(admin).toHaveLength(4));
-  await vi.waitFor(() => expect(limited).toHaveLength(3));
+  await vi.waitFor(() => expect(admin).toHaveLength(6));
+  await vi.waitFor(() => expect(limited).toHaveLength(4));
   expect(admin.slice(1)).toEqual([
     { type: 'cache-updated', updated_at: 't1', instance_ids: ['beta'] },
     { type: 'cache-updated', updated_at: 't2', instance_ids: ['alpha', 'beta'] },
     { type: 'cache-updated', updated_at: 't3', instance_ids: [] },
+    { type: 'config-changed', instance_ids: ['beta'] },
+    { type: 'config-changed', instance_ids: ['alpha'] },
   ]);
   expect(limited.slice(1)).toEqual([
     { type: 'cache-updated', updated_at: 't2', instance_ids: ['alpha'] },
     { type: 'cache-updated', updated_at: 't3', instance_ids: [] },
+    { type: 'config-changed', instance_ids: ['alpha'] },
   ]);
 });
 

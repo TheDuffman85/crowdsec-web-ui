@@ -159,8 +159,8 @@ export function Sidebar({ isOpen, onClose, onToggle, replaceOnNavigate = false }
             || (isAlertsPathname(location.pathname) && new URLSearchParams(location.search).has('id'))) return;
         const params = new URLSearchParams(location.search);
         params.set('instance', readInstanceScope(instances.map((instance) => instance.id)));
-        navigate(`${location.pathname}?${params.toString()}`, { replace: true });
-    }, [instances, location.pathname, location.search, navigate, requestedInstance]);
+        navigate(`${location.pathname}?${params.toString()}${location.hash}`, { replace: true });
+    }, [instances, location.hash, location.pathname, location.search, navigate, requestedInstance]);
 
     const links = [
         { to: "/", label: "components.sidebar.nav.dashboard", icon: LayoutDashboard },

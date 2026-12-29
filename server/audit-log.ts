@@ -23,7 +23,8 @@ export type AuditAction =
   | 'user.delete'
   | 'discord.settings-update'
   | 'telegram.settings-update'
-  | 'mqtt.settings-update';
+  | 'mqtt.settings-update'
+  | 'cti.settings-update';
 export type AuditOutcome = 'success' | 'partial' | 'failure' | 'queued';
 
 export interface AuditActor {

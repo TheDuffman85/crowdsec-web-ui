@@ -129,6 +129,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     deleteAlertFromLapi,
     deleteAlertsByIds,
     deleteAlertsByRefs,
+    getBlockedAlertDeletions,
     deleteDecisionFromLapi,
     deleteDecisionsByIds,
     deleteEntriesByIpOnInstance,
@@ -865,6 +866,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
   // Users limited to some instances learn nothing about the others, not even that they exist.
   const limited = instanceAccess.scope(context) !== null;
   const instances: RuntimeConfig['instances'] = instanceAccess.allowed(context);
+  const permissions = dashboardAuth.getPermissions(context);
   const payload: ConfigResponse = {
     statistics: dependencies.statistics.configuration(),
     lookback_period: config.lookbackPeriod,
@@ -876,7 +878,10 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     ip_inspector_enabled: state.ipInspectorEnabled,
     current_interval_name: getIntervalName(state.refreshIntervalMs),
     lapi_status: limited ? lapiClients.get(instances[0].id)!.getStatus() : lapiClient.getStatus(),
-    instances: instances.map(instanceSummary),
+    instances: instances.map((instance) => ({
+      ...instanceSummary(instance),
+      ...(permissions.can_manage_enforcement ? { blocked_alert_deletions: getBlockedAlertDeletions(instance.id) } : {}),
+    })),
     aggregate_lapi_status: limited ? aggregateLapiStatus(instances) : aggregateLapiStatus(),
     sync_status: limited ? aggregateHistoricalSyncStatus(instances) : aggregateHistoricalSyncStatus(),
     cache_last_update: state.cacheRefreshCompletedAt,
@@ -897,7 +902,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     manual_decision_default_duration: state.manualDecisionDefaultDuration,
     ...(config.deploymentMode === 'load-test' ? { deployment_mode: config.deploymentMode } : {}),
     ...(config.loadTestProfile ? { load_test_profile: config.loadTestProfile } : {}),
-    permissions: dashboardAuth.getPermissions(context),
+    permissions,
   };
 
   return context.json(payload);

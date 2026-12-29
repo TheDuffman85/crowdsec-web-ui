@@ -1,5 +1,16 @@
 import { describe, expect, test } from 'vitest';
-import { isUnspecifiedAddress } from '../../../shared/source';
+import { hasKnownCoordinates, isUnspecifiedAddress } from '../../../shared/source';
+
+describe('hasKnownCoordinates', () => {
+  test.each([[52.52, 13.4], [0, 6.6], [51.5, 0], ['0', '6.6']])('accepts %j, %j', (latitude, longitude) => {
+    expect(hasKnownCoordinates(latitude, longitude)).toBe(true);
+  });
+
+  test.each([[0, 0], ['0', '0.0'], [undefined, undefined], [52.52, undefined], [null, 13.4], ['', 13.4], [' ', 13.4], ['north', 13.4], [Number.NaN, 13.4]])(
+    'rejects %j, %j',
+    (latitude, longitude) => expect(hasKnownCoordinates(latitude, longitude)).toBe(false),
+  );
+});
 
 describe('isUnspecifiedAddress', () => {
   test.each([

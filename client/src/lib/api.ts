@@ -1,3 +1,4 @@
+import type { CtiHintResponse, CtiLookup } from '../../../shared/cti';
 import type { ThemeMode } from './theme';
 import type {
   AddDecisionRequest,
@@ -471,6 +472,19 @@ export function inspectIp(ip: string, instance: string, signal: AbortSignal): Pr
     );
 }
 
+/** Can use up CTI quota, so it is not repeated on a refresh. */
+export function lookupCti(ip: string, signal: AbortSignal): Promise<CtiLookup> {
+    return fetchJson<CtiLookup>(`/api/cti?${new URLSearchParams({ ip })}`, { signal, cache: 'no-store' }, 'Failed to look up IP in CrowdSec CTI');
+}
+
+export function fetchCtiHint(signal: AbortSignal): Promise<CtiHintResponse> {
+    return fetchJson<CtiHintResponse>('/api/cti/hint', { signal, cache: 'no-store' }, 'Failed to load the CTI hint');
+}
+
+export async function dismissCtiHint(): Promise<void> {
+    await sendJson('/api/cti/hint', { method: 'DELETE' }, 'Failed to dismiss the CTI hint');
+}
+
 export async function checkAllowlist(value: string, instanceScope: string): Promise<AllowlistCheckResponse> {
     return fetchJson<AllowlistCheckResponse>(
         `/api/allowlists/check?value=${encodeURIComponent(value)}&instance=${encodeURIComponent(instanceScope)}`,
@@ -479,7 +493,13 @@ export async function checkAllowlist(value: string, instanceScope: string): Prom
     );
 }
 
-export async function fetchConfig(): Promise<ConfigResponse> {
+/** With `fresh`, does not reuse a recent or running read, which may be older than a change the server announced. */
+export async function fetchConfig({ fresh = false }: { fresh?: boolean } = {}): Promise<ConfigResponse> {
+    if (fresh) {
+        const url = apiUrl('/api/config');
+        inFlightGetRequests.delete(url);
+        recentGetResponses.delete(url);
+    }
     return fetchJson<ConfigResponse>('/api/config', undefined, 'Failed to fetch config');
 }
 

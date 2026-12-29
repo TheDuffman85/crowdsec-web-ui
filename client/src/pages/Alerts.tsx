@@ -24,12 +24,13 @@ import { MetadataFieldOrderModal } from "../components/MetadataFieldOrderModal";
 import { QuickFilterDisabledNotice, QuickFilters, type QuickFilterDefinition, type QuickFilterSectionId } from "../components/QuickFilters";
 import { CountryFlag } from "../components/CountryFlag";
 import { ScenarioName } from "../components/ScenarioName";
+import { CompactScenarioLinks } from "../components/CompactScenarioLinks";
 import { AlertSessionScenarioGroup } from "../components/AlertSessionScenarioGroup";
 import { TimeDisplay } from "../components/TimeDisplay";
 import { TargetDisplay } from "../components/TargetDisplay";
 import { EventCard } from "../components/EventCard";
-import { ExternalLinksMenu } from "../components/ExternalLinksMenu";
-import { alertExternalLinkRecord, resolveExternalLinks, useExternalLinks } from "../lib/externalLinks";
+import { ExternalLinksMenu, ExternalLinkValue } from "../components/ExternalLinksMenu";
+import { alertExternalLinkRecord, resolveExternalLinks, useExternalLinks, useResolvedExternalLinks } from "../lib/externalLinks";
 import { ContextSummary } from "../components/ContextSummary";
 import { Collapsible } from "../components/ui/Collapsible";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
@@ -556,7 +557,7 @@ export function Alerts() {
         [],
     );
     const visibleAlertColumnCount = visibleAlertColumns.length;
-    const externalLinks = useExternalLinks('alert');
+    const externalLinks = useExternalLinks('alerts');
     const hasExternalLinks = externalLinks.length > 0;
     // External links are offered to every role, so the actions column also shows for viewers when there are any.
     const showAlertActions = !compact && (canManageEnforcement || hasExternalLinks);
@@ -1327,10 +1328,11 @@ export function Alerts() {
     const selectedAlertId = selectedAlert ? String(selectedAlert.id) : null;
     // Alerts of different instances can share an id, so decisions follow the instance as well.
     const selectedAlertDecisionsKey = selectedAlert ? alertKey(selectedAlert) : null;
-    const selectedAlertLinks = useMemo(
-        () => (selectedAlert ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(selectedAlert)) : []),
-        [externalLinks, selectedAlert],
-    );
+    const selectedAlertLinkRecord = useMemo(() => (selectedAlert ? alertExternalLinkRecord(selectedAlert) : null), [selectedAlert]);
+    const selectedAlertLinks = useResolvedExternalLinks('alerts', selectedAlertLinkRecord);
+    const selectedAlertSourceLinks = useResolvedExternalLinks('source', selectedAlertLinkRecord);
+    const selectedAlertLocationLinks = useResolvedExternalLinks('location', selectedAlertLinkRecord);
+    const selectedAlertAsLinks = useResolvedExternalLinks('as', selectedAlertLinkRecord);
     const hasMoreModalDecisions = modalDecisionsPage < modalDecisionsTotalPages;
 
     const loadModalDecisions = useCallback(async (
@@ -1972,6 +1974,14 @@ export function Alerts() {
         || selectedAlertEvents.some(isAppSecEvent);
     const selectedAlertIsSimulated = selectedAlert ? isSimulatedAlert(selectedAlert) : false;
     const selectedAlertSourceValue = getAlertSourceValue(selectedAlert?.source);
+    // Taken from the link values, which leave out coordinates that stand for an unknown position.
+    const { latitude: selectedAlertLatitude, longitude: selectedAlertLongitude } = selectedAlertLinkRecord?.values ?? {};
+    const selectedAlertCoordinates = selectedAlertLatitude != null && selectedAlertLongitude != null
+        ? t('pages.alerts.coordinates', { latitude: selectedAlertLatitude, longitude: selectedAlertLongitude })
+        : null;
+    const selectedAlertAs = selectedAlert?.source?.as_number
+        ? `${selectedAlert.source.as_name || ''} (AS${selectedAlert.source.as_number})`.trim()
+        : selectedAlert?.source?.as_name;
     const selectedAlertAggregateSourceCount = selectedAlert ? getAggregateSourceCount(selectedAlert) : null;
     const alertSummaryGridColumns = multipleInstances
         ? (isAlertColumnVisible('machine') ? 'md:grid-cols-3 xl:grid-cols-6' : 'md:grid-cols-3 xl:grid-cols-5')
@@ -2115,6 +2125,7 @@ export function Alerts() {
                             name={alert.scenario}
                             reason={alert.reason}
                             showLink={true}
+                            linkRecord={alertExternalLinkRecord(alert)}
                             simulated={simulationsEnabled && isSimulatedAlert(alert)}
                         />
                     </td>
@@ -2211,7 +2222,7 @@ export function Alerts() {
     const renderAlertActionsCell = (alert: AlertListItem, session?: AlertSession, cellClassName = STICKY_ACTIONS_CELL_CLASS_NAME) => {
         const sourceValue = getAlertSourceValue(alert.source);
         const deleteLabel = session ? t('pages.alerts.deleteSession') : t('pages.alerts.deleteAlert');
-        const rowLinks = hasExternalLinks ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(alert, session)) : [];
+        const rowLinks = hasExternalLinks ? resolveExternalLinks(externalLinks, 'alerts', alertExternalLinkRecord(alert, session)) : [];
 
         return (
             <td className={`px-6 py-4 whitespace-nowrap text-right text-sm font-medium ${cellClassName}`}>
@@ -2287,6 +2298,7 @@ export function Alerts() {
                                     key={group.kind ?? ''}
                                     group={group}
                                     simulated={simulationsEnabled && isSimulatedAlert(session.latest)}
+                                    linkRecord={alertExternalLinkRecord(session.latest, session)}
                                 />
                             ))}
                         </div>
@@ -2337,9 +2349,12 @@ export function Alerts() {
                         : [alert.scenario ?? ''];
                     const names = scenarios.map((scenario) => scenario.split('/').pop()).filter(Boolean).join(', ');
                     return (
-                        <span className="truncate text-sm font-semibold" title={scenarios.join(', ')}>
-                            {names || alert.reason || `#${alert.id}`}
-                        </span>
+                        <>
+                            <span className="truncate text-sm font-semibold" title={scenarios.join(', ')}>
+                                {names || alert.reason || `#${alert.id}`}
+                            </span>
+                            <CompactScenarioLinks scenarios={scenarios} linkRecord={alertExternalLinkRecord(alert, groupedSession)} />
+                        </>
                     );
                 }
                 case 'source': {
@@ -2465,7 +2480,7 @@ export function Alerts() {
         if (simulationsEnabled && isSimulatedAlert(alert)) {
             details.push({ id: 'simulation', content: <Badge variant="warning">{t('pages.dashboard.simulation')}</Badge> });
         }
-        const compactLinks = hasExternalLinks ? resolveExternalLinks(externalLinks, alertExternalLinkRecord(alert, groupedSession)) : [];
+        const compactLinks = hasExternalLinks ? resolveExternalLinks(externalLinks, 'alerts', alertExternalLinkRecord(alert, groupedSession)) : [];
         const compactLinksSubject = groupedSession
             ? t('components.externalLinks.subjectSession', { source: sourceValue ?? alert.id })
             : t('components.externalLinks.subjectAlert', { id: alert.id });
@@ -2950,6 +2965,7 @@ export function Alerts() {
                                         name={selectedAlert.scenario}
                                         reason={selectedAlert.reason}
                                         showLink={true}
+                                        linkRecord={selectedAlertLinkRecord ?? undefined}
                                         showReason={true}
                                         simulated={simulationsEnabled && selectedAlertIsSimulated}
                                         size="lg"
@@ -2962,27 +2978,19 @@ export function Alerts() {
                                     {selectedAlert.source?.cn && (
                                         <CountryFlag code={selectedAlert.source.cn} />
                                     )}
-                                    <span
-                                        className="truncate"
-                                        title={getCountryName(selectedAlert.source?.cn, language) || '-'}
+                                    {/* The coordinates carry the links; without them the country does. */}
+                                    <ExternalLinkValue
+                                        links={selectedAlertCoordinates ? [] : selectedAlertLocationLinks}
+                                        label={getCountryName(selectedAlert.source?.cn, language) || '-'}
                                     >
                                         {getCountryName(selectedAlert.source?.cn, language) || "-"}
-                                    </span>
+                                    </ExternalLinkValue>
                                 </div>
-                                {selectedAlert.source?.latitude && selectedAlert.source?.longitude && (
+                                {selectedAlertCoordinates && (
                                     <div className={`${ALERT_DETAIL_SECONDARY_CLASS_NAME} font-mono mt-1 overflow-hidden`}>
-                                        <a
-                                            href={`https://www.google.com/maps?q=${encodeURIComponent(String(selectedAlert.source.latitude))},${encodeURIComponent(String(selectedAlert.source.longitude))}`}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="flex min-w-0 max-w-full items-center gap-1 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
-                                            title={t('pages.alerts.viewOnGoogleMaps')}
-                                        >
-                                            <span className="truncate">
-                                                {t('pages.alerts.coordinates', { latitude: selectedAlert.source.latitude, longitude: selectedAlert.source.longitude })}
-                                            </span>
-                                            <ExternalLink size={10} className="shrink-0" />
-                                        </a>
+                                        <ExternalLinkValue links={selectedAlertLocationLinks} label={selectedAlertCoordinates} iconSize={10}>
+                                            {selectedAlertCoordinates}
+                                        </ExternalLinkValue>
                                     </div>
                                 )}
                             </div>
@@ -2990,18 +2998,13 @@ export function Alerts() {
                                 <h4 className={ALERT_DETAIL_LABEL_CLASS_NAME}>{t('tableColumns.source')}</h4>
                                 <div className="flex min-w-0 items-center gap-2">
                                     {selectedAlertSourceValue ? (
-                                        <a
-                                            href={`https://app.crowdsec.net/cti/${encodeURIComponent(String(selectedAlertSourceValue))}`}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className={`${ALERT_DETAIL_PRIMARY_CLASS_NAME} flex max-w-full items-center gap-1 overflow-hidden font-mono hover:text-primary-600 dark:hover:text-primary-400 transition-colors`}
-                                            title={t('pages.alerts.viewOnCti')}
+                                        <ExternalLinkValue
+                                            links={selectedAlertSourceLinks}
+                                            label={selectedAlertSourceValue}
+                                            className={`${ALERT_DETAIL_PRIMARY_CLASS_NAME} font-mono`}
                                         >
-                                            <span className="truncate" title={String(selectedAlertSourceValue)}>
-                                                {selectedAlertSourceValue}
-                                            </span>
-                                            <ExternalLink size={14} className="shrink-0" />
-                                        </a>
+                                            {selectedAlertSourceValue}
+                                        </ExternalLinkValue>
                                     ) : selectedAlertAggregateSourceCount !== null ? (
                                         <span
                                             className={`${ALERT_DETAIL_PRIMARY_CLASS_NAME} truncate`}
@@ -3022,27 +3025,10 @@ export function Alerts() {
                                     </div>
                                 )}
                                 <div className={`${ALERT_DETAIL_SECONDARY_CLASS_NAME} mt-1 overflow-hidden`}>
-                                    {selectedAlert.source?.as_number && (
-                                        <a
-                                            href={`https://bgp.he.net/AS${encodeURIComponent(selectedAlert.source.as_number)}`}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="flex min-w-0 max-w-full items-center gap-1 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
-                                            title={t('pages.alerts.viewAsInfo')}
-                                        >
-                                            <span
-                                                className="truncate"
-                                                title={`${selectedAlert.source?.as_name || ''} (AS${selectedAlert.source.as_number})`.trim()}
-                                            >
-                                                {selectedAlert.source?.as_name} (AS{selectedAlert.source.as_number})
-                                            </span>
-                                            <ExternalLink size={12} className="shrink-0" />
-                                        </a>
-                                    )}
-                                    {!selectedAlert.source?.as_number && selectedAlert.source?.as_name && (
-                                        <span className="block truncate" title={selectedAlert.source.as_name}>
-                                            {selectedAlert.source.as_name}
-                                        </span>
+                                    {selectedAlertAs && (
+                                        <ExternalLinkValue links={selectedAlertAsLinks} label={selectedAlertAs} iconSize={12}>
+                                            {selectedAlertAs}
+                                        </ExternalLinkValue>
                                     )}
                                 </div>
                                 {selectedAlertAllowlistReasons.length > 0 && (

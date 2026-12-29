@@ -1,6 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/Card";
 import { cn } from "../lib/utils";
-import { ExternalLink } from "lucide-react";
 import { useMemo } from "react";
 import type { ComponentType, ReactNode } from 'react';
 import type { LucideProps } from 'lucide-react';
@@ -17,7 +16,6 @@ interface StatCardProps<TItem extends StatListItem> {
     selectedValue?: string | null;
     selectedValues?: string[];
     renderLabel?: (item: TItem) => ReactNode;
-    getExternalLink?: (item: TItem) => string | null;
     total?: number;
     selectionDisabledReason?: string;
     headerAction?: ReactNode;
@@ -40,7 +38,6 @@ export function StatCard<TItem extends StatListItem>({
     selectedValue, // The currently selected value for highlighting
     selectedValues = [],
     renderLabel, // Optional function to render custom label content
-    getExternalLink,
     total, // Optional total count to calculate percentages against global total instead of visible items
     selectionDisabledReason,
     headerAction,
@@ -83,8 +80,6 @@ export function StatCard<TItem extends StatListItem>({
                                 }
                             };
 
-                            const hubUrl = getExternalLink ? getExternalLink(item) : null;
-
                             return (
                                 <div
                                     key={idx}
@@ -122,18 +117,6 @@ export function StatCard<TItem extends StatListItem>({
                                                 </span>
                                             )}
                                         </div>
-                                        {hubUrl && !renderLabel && (
-                                            <a
-                                                href={hubUrl}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                onClick={(e) => e.stopPropagation()}
-                                                className="ml-1 p-1 text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors flex-shrink-0"
-                                                title={t('components.statCard.viewOnHub')}
-                                            >
-                                                <ExternalLink size={12} />
-                                            </a>
-                                        )}
                                     </div>
                                     <div aria-hidden="true" className="hidden h-1.5 w-1/5 @min-[355px]:block overflow-hidden rounded-xs bg-gray-100 dark:bg-gray-700">
                                         <div className="h-full bg-primary-500/80" style={{ width: `${percent}%` }} />

@@ -21,7 +21,7 @@ Investigate alerts, manage decisions, and track attack trends across one or more
 ## Features
 
 - **Dashboard and statistics** show attack locations, active decisions, recurring IPs, and changes over time.
-- **IP Inspector** shows active decisions for a single IPv4 or IPv6 address, including matching networks, expiry times, linked alerts and live allowlist checks per instance. Open it from the sidebar or use the inspection icon next to an IP in Alerts or Decisions.
+- **IP Inspector** shows active decisions for a single IPv4 or IPv6 address, including matching networks, expiry times, linked alerts and live allowlist checks per instance. With a [CrowdSec CTI](CONFIGURATION.md#crowdsec-cti) API key, it also shows the reputation of the address. Open it from the sidebar or use the inspection icon next to an IP in Alerts or Decisions.
 - **Alerts and decisions** support saved searches, IP sessions, manual bans, allowlist checks, and CSV or JSON exports.
 - **Monitoring** includes Prometheus metrics and notifications through Apprise, [Discord](CONFIGURATION.md#discord-bot), Email, Gotify, MQTT, ntfy, Telegram, or webhooks.
 - **[MQTT and Home Assistant](CONFIGURATION.md#mqtt-and-home-assistant)** receive alert counts, active decisions, and top lists, with sensors that Home Assistant adds by itself.
@@ -205,7 +205,7 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
 - **Export** on Alerts and Decisions downloads the rows matching the current search and filters as CSV or JSON, with the fields you choose. Decisions can include expired and duplicate ones.
 - **Settings → Export** downloads all cached alerts, decisions, or both as JSON.
-- **Settings → Links** adds [external links](CONFIGURATION.md#external-links) that open alerts and decisions in tools such as Grafana, with the source IP and time range filled in.
+- **Settings → Links** manages the [external links](CONFIGURATION.md#external-links), such as CrowdSec CTI on a source address, and adds your own that open alerts, decisions, and inspected IPs in tools such as Grafana, with the source IP and time range filled in.
 
 ### Sharing alerts and decisions
 
@@ -243,7 +243,7 @@ Create a rule under **Notifications** to track alerts, bans, recent CVEs, LAPI o
 
 ### Trusted IPs for Alert Deletion
 
-If deleting alerts returns `403 Forbidden`, check `api.server.trusted_ips` in CrowdSec's `/etc/crowdsec/config.yaml`. Machine registration alone does not grant alert deletion. Add the Web UI's source address or the narrowest appropriate Docker network range, then restart CrowdSec.
+If deleting alerts returns `403 Forbidden`, check `api.server.trusted_ips` in CrowdSec's `/etc/crowdsec/config.yaml`. Machine registration alone does not grant alert deletion. Add the Web UI's source address or the narrowest appropriate Docker network range, then restart CrowdSec. Until then, the Web UI keeps the alerts queued and tries again at growing intervals of up to one hour; the application log and a notice for administrators on the Dashboard and Alerts pages name the refused address.
 
 ```yaml
 api:

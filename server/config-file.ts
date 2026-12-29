@@ -234,7 +234,7 @@ function parseLogLevel(value: unknown): LogLevel {
 
 export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.ProcessEnv): ParsedConfigFile {
   const root = record(parsed, 'config');
-  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'discord', 'telegram', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
+  knownKeys(root, ['server', 'storage', 'ui', 'auth', 'notifications', 'discord', 'telegram', 'cti', 'audit', 'updates', 'crowdsec', 'instances', 'statistics'], 'root');
 
   const env: NodeJS.ProcessEnv = {};
   for (const name of RETAINED_METADATA_ENV) {
@@ -324,6 +324,10 @@ export function parseApplicationConfig(parsed: unknown, sourceEnv: NodeJS.Proces
   const telegram = section(root, 'telegram');
   applySecretReference(telegram.botToken, 'telegram.botToken', env, sourceEnv, 'TELEGRAM_BOT_TOKEN');
   const telegramConfig = parseTelegramConfig(telegram);
+
+  const cti = section(root, 'cti');
+  knownKeys(cti, ['apiKey'], 'cti');
+  applySecretReference(cti.apiKey, 'cti.apiKey', env, sourceEnv, 'CTI_API_KEY');
 
   const audit = section(root, 'audit');
   knownKeys(audit, ['enabled', 'logFile'], 'audit');
@@ -495,7 +499,7 @@ const INITIAL_CONFIG_HEADER = [
 ] as const;
 
 export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
-  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'discord', 'telegram', 'audit', 'statistics', 'crowdsec', 'instances']],
+  ['', ['server', 'storage', 'ui', 'updates', 'auth', 'notifications', 'discord', 'telegram', 'cti', 'audit', 'statistics', 'crowdsec', 'instances']],
   ['statistics', ['enabled', 'retentionDays', 'jobInterval', 'jobTimeBudget']],
   ['server', ['port', 'basePath', 'hostname', 'logLevel']],
   ['storage', [
@@ -512,6 +516,7 @@ export const CONFIG_KEY_ORDER = new Map<string, readonly string[]>([
   ['telegram', ['botToken', 'serverUrl', 'webUiUrl', 'actions', 'linkExpiry']],
   ['telegram.actions', ['view', 'deleteDecisions', 'addDecisions', 'deleteAlerts']],
   ['telegram.linkExpiry', ['localDays', 'ssoDays']],
+  ['cti', ['apiKey']],
   ['audit', ['enabled', 'logFile']],
   ['crowdsec', ['simulationsEnabled', 'alertFilters', 'manualDecisions', 'sync']],
   ['crowdsec.alertFilters', ['includeOrigins', 'excludeOrigins', 'includeCapi', 'includeOriginEmpty', 'excludeOriginEmpty', 'legacy']],
@@ -810,6 +815,7 @@ const CONFIG_SECTION_ENV = [
   ['CONFIG_NOTIFICATIONS', ['notifications']],
   ['CONFIG_DISCORD', ['discord']],
   ['CONFIG_TELEGRAM', ['telegram']],
+  ['CONFIG_CTI', ['cti']],
   ['CONFIG_AUDIT', ['audit']],
   ['CONFIG_UPDATES', ['updates']],
   ['CONFIG_CROWDSEC', ['crowdsec']],
@@ -913,6 +919,7 @@ const CONFIG_SECRET_ENV = [
   ['CONFIG_NOTIFICATIONS_SECRET_KEY', ['notifications', 'secretKey']],
   ['CONFIG_DISCORD_BOT_TOKEN', ['discord', 'botToken']],
   ['CONFIG_TELEGRAM_BOT_TOKEN', ['telegram', 'botToken']],
+  ['CONFIG_CTI_API_KEY', ['cti', 'apiKey']],
 ] as const;
 
 const CONFIG_ARRAY_ENV = [
@@ -1643,6 +1650,10 @@ function initialConfigReference(document: UnknownRecord): UnknownRecord {
       ...telegram,
       actions: { view: false, deleteDecisions: false, addDecisions: false, deleteAlerts: false, ...telegramActions },
       linkExpiry: { localDays: TELEGRAM_DEFAULT_EXPIRY_DAYS, ssoDays: TELEGRAM_DEFAULT_EXPIRY_DAYS, ...telegramExpiry },
+    },
+    cti: {
+      apiKey: { file: '/run/secrets/cti_api_key' },
+      ...section(document, 'cti'),
     },
     audit: {
       logFile: '/app/data/audit.log',

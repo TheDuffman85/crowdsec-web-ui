@@ -62,12 +62,24 @@ export interface PrometheusEndpointSummary {
   icon?: string;
 }
 
+/** Alert deletions that wait because the instance's LAPI refuses them, usually for a missing `trusted_ips` entry. */
+export interface BlockedAlertDeletions {
+  /** Alerts removed from the Web UI that LAPI has not deleted yet. */
+  queued: number;
+  /** LAPI's reason, such as "access forbidden from this IP (172.20.0.5)". */
+  reason: string;
+  /** When the newest of these deletions was requested. A dismissed notice returns once this is later. */
+  last_requested_at: string;
+}
+
 export interface InstanceSummary {
   id: string;
   name: string;
   icon?: string;
   lapi_status: LapiStatus;
   sync_status: SyncStatus;
+  /** Only in `GET /api/config`, and only for users who can delete alerts. */
+  blocked_alert_deletions?: BlockedAlertDeletions;
   prometheus: PrometheusEndpointSummary[];
   sync_overrides?: Record<string, string | number | boolean>;
   manual_decision_scenarios?: string[];

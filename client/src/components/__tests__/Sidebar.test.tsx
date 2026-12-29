@@ -346,6 +346,32 @@ describe('Sidebar', () => {
     expect(screen.queryByText('v2026.5.2')).not.toBeInTheDocument();
   });
 
+  test('keeps the rest of the address when adding the selected instance', async () => {
+    vi.mocked(useNotificationUnreadCount).mockReturnValue({
+      unreadCount: 0,
+      setUnreadCount: vi.fn(),
+      refreshUnreadCount: vi.fn(),
+    });
+    fetchMock.mockImplementation(async (input: string | URL | Request) => Response.json(String(input).includes('/api/config')
+      ? { instances: [{ id: 'primary', name: 'Primary' }, { id: 'edge', name: 'Edge' }] }
+      : {}));
+    let address = '';
+    function AddressProbe() {
+      const { pathname, search, hash } = useLocation();
+      address = pathname + search + hash;
+      return null;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=integrations#cti']}>
+        <AddressProbe />
+        <Sidebar isOpen onClose={vi.fn()} onToggle={vi.fn()} />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(address).toBe('/settings?tab=integrations&instance=all#cti'));
+  });
+
   test('replaces the mobile drawer history entry when navigating from it', async () => {
     vi.mocked(useNotificationUnreadCount).mockReturnValue({
       unreadCount: 0,

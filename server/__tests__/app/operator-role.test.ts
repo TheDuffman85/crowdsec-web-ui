@@ -22,8 +22,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function start(env: Record<string, string> = {}) {
+function start(env: Record<string, string> = {}, fetchResolver?: NonNullable<Parameters<typeof createController>[0]>['fetchResolver']) {
   started = createController({
+    fetchResolver,
     env: { AUTH_ENABLED: 'true', ...env },
     initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
   });
@@ -55,6 +56,30 @@ function auditEntries(logSpy: MockInstance): Array<Record<string, unknown>> {
 }
 
 describe('operator role', () => {
+  test('reports refused alert deletions only to users who can delete alerts', async () => {
+    const reason = 'access forbidden from this IP (172.20.0.5)';
+    const { controller, lapiClient, cookies } = start({}, (url, init) => (
+      /\/v1\/alerts\/\d+$/.test(url) && init?.method === 'DELETE' ? Response.json({ message: reason }, { status: 403 }) : undefined
+    ));
+    await lapiClient.login();
+    const blocked = async (role: Role) => {
+      const config = await (await controller.fetch(request('/config', cookies[role]))).json() as any;
+      return config.instances[0].blocked_alert_deletions;
+    };
+    expect(await blocked('admin')).toBeUndefined();
+    const changed: string[][] = [];
+    const unsubscribe = controller.subscribeConfigChanges((instanceIds) => changed.push(instanceIds));
+
+    expect((await controller.fetch(request('/alerts/1', cookies.admin, 'DELETE'))).status).toBe(200);
+
+    await vi.waitFor(async () => expect(await blocked('admin')).toEqual({ queued: 1, reason, last_requested_at: expect.any(String) }));
+    // Open pages learn of it without automatic refresh.
+    expect(changed).toEqual([[controller.config.instances[0].id]]);
+    unsubscribe();
+    expect(await blocked('operator')).toBeUndefined();
+    expect(await blocked('read-only')).toBeUndefined();
+  });
+
   test('reports the permissions of each role', async () => {
     const { controller, cookies } = start();
 

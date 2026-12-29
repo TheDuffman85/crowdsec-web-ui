@@ -165,6 +165,72 @@ describe('RefreshContext', () => {
     expect(await screen.findByText('{"primary":true,"secondary":false}')).toBeVisible();
   });
 
+  test('publishes refused alert deletions and clears them once they are done', async () => {
+    function BlockedProbe() {
+      const { blockedAlertDeletions } = useRefresh();
+      return <span data-testid="blocked">{JSON.stringify(blockedAlertDeletions)}</span>;
+    }
+    const config = makeConfig()!;
+    const withInstances = (queued: number) => ({
+      ...config,
+      instances: ['primary', 'secondary'].map((id, index) => ({
+        id, name: id.toUpperCase(), prometheus: [], sync_status: config.sync_status, lapi_status: config.lapi_status,
+        ...(index === 1 && queued > 0 ? { blocked_alert_deletions: { queued, reason: 'forbidden', last_requested_at: '2026-12-29T10:00:00.000Z' } } : {}),
+      })),
+    });
+    vi.mocked(fetchConfig).mockResolvedValueOnce(withInstances(3)).mockResolvedValueOnce(withInstances(0));
+    render(<RefreshProvider><BlockedProbe /></RefreshProvider>);
+    await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent(
+      '[{"instanceId":"secondary","instanceName":"SECONDARY","queued":3,"reason":"forbidden","lastRequestedAt":"2026-12-29T10:00:00.000Z"}]',
+    ));
+    window.dispatchEvent(new Event('manual-refresh-setting-changed'));
+    await waitFor(() => expect(screen.getByTestId('blocked')).toHaveTextContent('[]'));
+  });
+
+  test('reloads the config on a pushed change and after a reconnect while automatic refresh is off', async () => {
+    vi.useFakeTimers();
+    function BlockedProbe() {
+      const { blockedAlertDeletions = [], refreshSignal } = useRefresh();
+      return <span data-testid="blocked">{`${refreshSignal}:${blockedAlertDeletions.map(({ queued }) => queued).join()}`}</span>;
+    }
+    const config = makeConfig()!;
+    const withQueued = (queued: number) => ({
+      ...config,
+      refresh_interval: 0,
+      instances: [{
+        id: 'secondary', name: 'Secondary', prometheus: [], sync_status: config.sync_status, lapi_status: config.lapi_status,
+        ...(queued > 0 ? { blocked_alert_deletions: { queued, reason: 'forbidden', last_requested_at: '2026-12-29T10:00:00.000Z' } } : {}),
+      }],
+    });
+    vi.mocked(fetchConfig).mockResolvedValue(withQueued(0));
+    // The notice follows the selected instance, but the change must be known when another one is selected.
+    window.history.replaceState({}, '', '/alerts?instance=primary');
+    try {
+      render(<RefreshProvider><BlockedProbe /></RefreshProvider>);
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      const push = async (queued: number) => {
+        vi.mocked(fetchConfig).mockResolvedValue(withQueued(queued));
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        await act(async () => MockWebSocket.instances.at(-1)!.emit({ type: 'config-changed', instance_ids: ['secondary'] }));
+      };
+      await push(3);
+      // Only the config is reloaded, not the data of the page.
+      expect(screen.getByTestId('blocked')).toHaveTextContent('0:3');
+      await push(0);
+      expect(screen.getByTestId('blocked')).toHaveTextContent(/^0:$/);
+
+      // A change is missed while the connection is down.
+      vi.mocked(fetchConfig).mockResolvedValue(withQueued(5));
+      act(() => MockWebSocket.instances.at(-1)!.close());
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(screen.getByTestId('blocked')).toHaveTextContent('0:5');
+    } finally {
+      window.history.replaceState({}, '', '/');
+      vi.useRealTimers();
+    }
+  });
+
   test('shows historical sync status immediately while a full refresh runs', async () => {
     let releaseRefresh: ((response: Response) => void) | null = null;
     const fetchSpy = vi.fn(async () => new Promise<Response>((resolve) => {

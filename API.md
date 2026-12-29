@@ -156,7 +156,7 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/config` | Runtime UI config, LAPI status, sync status, simulation setting, time settings, manual refresh and IP Inspector availability, metrics availability, metrics sidebar preference, permissions, each instance's effective manual decision scenarios (`manual_decision_scenarios`), the configured and Settings-managed scenario lists (`manual_decision_scenario_settings`), the duration the Add Decision form starts with (`manual_decision_default_duration`), and the settings that the application config locks (`managed_settings`, mapping `refresh_interval`, `manual_refresh_enabled`, `ip_inspector_enabled` and `manual_decision_default_duration` to `{ path, env? }` like `/api/auth/settings`). |
+| GET | `/api/config` | Runtime UI config, LAPI status, sync status, simulation setting, time settings, manual refresh and IP Inspector availability, metrics availability, metrics sidebar preference, permissions, each instance's effective manual decision scenarios (`manual_decision_scenarios`), alert deletions its LAPI refuses (`blocked_alert_deletions` with `queued`, `reason` and `last_requested_at`, the time of the newest waiting deletion; only for users who can delete alerts), the configured and Settings-managed scenario lists (`manual_decision_scenario_settings`), the duration the Add Decision form starts with (`manual_decision_default_duration`), and the settings that the application config locks (`managed_settings`, mapping `refresh_interval`, `manual_refresh_enabled`, `ip_inspector_enabled` and `manual_decision_default_duration` to `{ path, env? }` like `/api/auth/settings`). |
 | GET | `/api/instances` | Configured instance identities, LAPI and synchronization status, metrics endpoint identities, per-instance overrides, effective manual decision scenarios (`manual_decision_scenarios`), and aggregate availability. |
 | PUT | `/api/config/metrics-sidebar` | Save the metrics sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. |
 | PUT | `/api/config/allowlists-sidebar` | Save the allowlists sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. Editable in read-only mode. |
@@ -191,17 +191,18 @@ Fonts: `system` (default), `auto` (matches each user's interface language), `int
 
 ## External Links
 
-Links configured under **Settings → Links** that open alerts and decisions in other tools. See [External links](CONFIGURATION.md#external-links) for the placeholders.
+Links configured under **Settings → Links** that open alerts, decisions, and single values in other tools. See [External links](CONFIGURATION.md#external-links) for the places and placeholders.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/external-links` | Return `{ links }` in their configured order. Every signed-in user can read them. Users limited to some instances only receive links for those instances, and `instance_ids` lists only those instances. |
-| POST | `/api/external-links` | Create a link. Body: `{ "name": "Grafana", "url": "https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}", "description": null, "applies_to": "all", "time_padding_minutes": 15, "instance_ids": null }`. `description`, `applies_to` (`all`, `alerts`, or `decisions`; default `all`), `time_padding_minutes` (default `15`), and `instance_ids` (`null` for every instance) are optional. Returns `201` with the link. At most 50 links. Blocked in read-only mode. |
-| PUT | `/api/external-links/:id` | Replace a link. Same body as `POST`. Blocked in read-only mode. |
-| DELETE | `/api/external-links/:id` | Delete a link. Blocked in read-only mode. |
+| GET | `/api/external-links` | Return `{ links }` in their configured order. Every signed-in user can read them; disabled links are only returned to users who can manage settings. Users limited to some instances only receive links for those instances, and `instance_ids` lists only those instances. |
+| POST | `/api/external-links` | Create a link. Body: `{ "name": "Grafana", "url": "https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}", "description": null, "places": ["alerts", "decisions"], "time_padding_minutes": 15, "instance_ids": null }`. `description`, `places` (any of `alerts`, `decisions`, `ip_inspector`, `source`, `location`, `as`, and `scenario`; default `alerts` and `decisions`), `time_padding_minutes` (default `15`), and `instance_ids` (`null` for every instance) are optional. Returns `201` with the link, which starts enabled. At most 50 links besides the default ones. Blocked in read-only mode. |
+| PUT | `/api/external-links/:id` | Replace a link, keeping whether it is enabled. Same body as `POST`. Blocked in read-only mode. |
+| PUT | `/api/external-links/:id/enabled` | Enable or disable a link. Body: `{ "enabled": false }`. Returns the link. Blocked in read-only mode. |
+| DELETE | `/api/external-links/:id` | Delete a link. The default links, whose IDs start with `default-`, return `400`; disable them instead. Blocked in read-only mode. |
 | PUT | `/api/external-links/order` | Reorder the links. Body: `{ "ids": ["...", "..."] }` naming every link once; `409` when the list does not match the stored links. Blocked in read-only mode. |
 
-Each link has `id`, `name`, `url`, `description`, `applies_to`, `time_padding_minutes`, `instance_ids`, `created_at`, and `updated_at`. An invalid link returns `400` with `{ "error", "code", "values" }`, where `code` is one of `nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`, `schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, `descriptionTooLong`, `invalidAppliesTo`, `invalidTimePadding`, `instancesRequired`, or `unknownInstance`.
+Each link has `id`, `name`, `url`, `description`, `enabled`, `places`, `time_padding_minutes`, `instance_ids`, `created_at`, and `updated_at`. `places` replaces the earlier `applies_to` (`all`, `alerts`, or `decisions`), which is still accepted in requests without `places` but no longer returned. An invalid link returns `400` with `{ "error", "code", "values" }`, where `code` is one of `nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`, `schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, `descriptionTooLong`, `invalidPlaces`, `invalidTimePadding`, `instancesRequired`, or `unknownInstance`.
 
 ## Alerts
 
@@ -350,7 +351,7 @@ Alert deletion, bulk deletion, and cleanup responses use:
 }
 ```
 
-Alert deletion requests return after a durable deletion tombstone is stored and the alert is removed from the visible cache. A backend worker expires linked decisions, waits for the configured bouncer propagation delay, and then deletes the owning alert. Pending work survives restarts, is processed before historical sync, and prevents sync from restoring the hidden alert. Failed work is retried until `crowdsec.sync.deletionQueueMaxAge` (24 hours by default); its tombstone remains active after retries stop so historical sync cannot immediately restore the alert. `ip` is only included for cleanup-by-IP responses.
+Alert deletion requests return after a durable deletion tombstone is stored and the alert is removed from the visible cache. A backend worker expires linked decisions, waits for the configured bouncer propagation delay, and then deletes the owning alert. Pending work survives restarts, is processed before historical sync, and prevents sync from restoring the hidden alert. Failed work is retried until `crowdsec.sync.deletionQueueMaxAge` (24 hours by default). While LAPI refuses alert deletions with `403`, the worker pauses them for that instance for up to an hour between attempts, but no longer than half of `deletionQueueMaxAge`. The tombstone remains active after retries stop so historical sync cannot immediately restore the alert. `ip` is only included for cleanup-by-IP responses.
 
 ## Export
 
@@ -459,6 +460,7 @@ Server messages are JSON:
 | --- | --- | --- |
 | `ready` | `updated_at` | Initial cache timestamp after connection. |
 | `cache-updated` | `updated_at`, `instance_ids` | Signals that one or more instance caches changed. |
+| `config-changed` | `instance_ids` | Signals that `/api/config` changed for these instances, for example because LAPI started or stopped refusing alert deletions. |
 | `heartbeat` | `sent_at` | Sent every 30 seconds alongside the WebSocket ping. |
 
 ## Notifications
@@ -543,6 +545,18 @@ Both routes require permission to manage settings.
 | PUT | `/api/discord/settings` | Update `enabled` and/or `botToken` and return the same response as GET. Omit the token to keep it or send an empty string to remove it. |
 
 The server checks a replacement token with Discord before saving it. A token supplied by configuration is locked (`409` on replacement or removal). The switch still works. Changes are audited as `discord.settings-update` without credentials.
+
+## CrowdSec CTI
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/cti` | Look up `ip=203.0.113.42` in CrowdSec CTI. Returns `status`: `found` with `report` and `fetched_at`, `not_found` with `fetched_at`, `off` (no key, or turned off), `not_public` (private or reserved address, not sent), `rejected` (key refused), `limited` (quota or rate limit), or `failed`. Results are reused for the time set in `settings.cacheMinutes`; any other lookup uses the quota of the key. Returns `403` with `code: "IP_INSPECTOR_DISABLED"` when the IP Inspector is disabled. |
+| GET | `/api/cti/hint` | Return `visible`: whether to tell the user that a key can be added. Only true without a key, for users who can manage settings and have not dismissed it. |
+| DELETE | `/api/cti/hint` | Dismiss the hint for good, for the signed-in user or, without dashboard authentication, for the instance. Requires permission to manage settings. |
+| GET | `/api/cti/settings` | Return `settings.enabled`, `settings.cacheMinutes`, `keyConfigured`, `plan` (when CrowdSec named it on saving) and `managed`. The key is never returned. Requires permission to manage settings. |
+| PUT | `/api/cti/settings` | Update `enabled`, `apiKey` and/or `cacheMinutes` (how long results are reused, `1` to `10080`, default `60`) and return the same response as GET. Omit the key to keep it or send an empty string to remove it. Requires permission to manage settings. |
+
+The server checks a replacement key with CrowdSec before saving it. A key supplied by configuration is locked (`409` on replacement or removal). The switch still works. Changes are audited as `cti.settings-update` without the key.
 
 ## MQTT
 

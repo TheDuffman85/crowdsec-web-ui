@@ -1,9 +1,12 @@
+import { DEFAULT_MANUAL_DECISION_SCENARIO } from './contracts';
+import { BOT_DETECTION_SCENARIOS } from './statistics';
+
 /**
- * External links: URL templates an administrator defines once in Settings, offered on alerts and
- * decisions to open them in another tool, such as a Grafana dashboard or a threat-intelligence
- * lookup. Their {{placeholders}} take the values of the alert or decision. Shared by the server,
- * which checks and stores them, and the client, which checks a link while it is edited and fills
- * it for each row.
+ * External links: URL templates an administrator manages in Settings, offered on alerts, decisions
+ * and single values such as a source address to open them in another tool, such as a Grafana
+ * dashboard or a threat-intelligence lookup. Their {{placeholders}} take the values of the record
+ * they are offered on. Shared by the server, which checks and stores them, and the client, which
+ * checks a link while it is edited and fills it for each row.
  */
 
 export const EXTERNAL_LINK_PLACEHOLDERS = [
@@ -14,7 +17,12 @@ export const EXTERNAL_LINK_PLACEHOLDERS = [
   'country',
   'as_number',
   'as_name',
+  'latitude',
+  'longitude',
   'scenario',
+  'scenario_author',
+  'scenario_name',
+  'hub_type',
   'target',
   'machine',
   'instance',
@@ -33,9 +41,20 @@ export type ExternalLinkPlaceholder = (typeof EXTERNAL_LINK_PLACEHOLDERS)[number
 /** The values a link URL can use. An empty value leaves the link out. */
 export type ExternalLinkValues = Partial<Record<ExternalLinkPlaceholder, string | number | null | undefined>>;
 
-/** Where a link is offered: on alerts and decisions, or on one of them. */
-export const EXTERNAL_LINK_APPLIES_TO = ['all', 'alerts', 'decisions'] as const;
-export type ExternalLinkAppliesTo = (typeof EXTERNAL_LINK_APPLIES_TO)[number];
+/**
+ * Where a link is offered: as an action on alerts, decisions or an inspected IP address, or
+ * attached to a source, location, AS or scenario wherever that value is shown with links.
+ */
+export const EXTERNAL_LINK_PLACES = ['alerts', 'decisions', 'ip_inspector', 'source', 'location', 'as', 'scenario'] as const;
+export type ExternalLinkPlace = (typeof EXTERNAL_LINK_PLACES)[number];
+
+const DEFAULT_EXTERNAL_LINK_PLACES: readonly ExternalLinkPlace[] = ['alerts', 'decisions'];
+// What `applies_to` meant before links had places; API clients may still send it.
+const LEGACY_APPLIES_TO_PLACES: Record<string, readonly ExternalLinkPlace[]> = {
+  all: ['alerts', 'decisions'],
+  alerts: ['alerts'],
+  decisions: ['decisions'],
+};
 
 export const MAX_EXTERNAL_LINKS = 50;
 export const MAX_EXTERNAL_LINK_NAME_LENGTH = 60;
@@ -50,8 +69,10 @@ export interface ExternalLink {
   name: string;
   url: string;
   description: string | null;
-  /** Whether alerts, decisions, or both offer the link. */
-  applies_to: ExternalLinkAppliesTo;
+  /** Whether the link is offered at all. */
+  enabled: boolean;
+  /** Where the link is offered; never empty. */
+  places: ExternalLinkPlace[];
   /** Minutes added before the start and after the end of the time range placeholders. */
   time_padding_minutes: number;
   /** The instances whose alerts and decisions offer the link; null for every instance. */
@@ -65,12 +86,69 @@ export interface ExternalLinkInput {
   name: string;
   url: string;
   description: string | null;
-  applies_to: ExternalLinkAppliesTo;
+  places: ExternalLinkPlace[];
   time_padding_minutes: number;
   instance_ids: string[] | null;
 }
 
-/** A link filled in for one alert or decision. */
+/**
+ * The links every installation has. They are stored under these fixed IDs and can be edited,
+ * disabled and reset, but not deleted.
+ */
+export const DEFAULT_EXTERNAL_LINKS: ReadonlyArray<Pick<ExternalLink, 'id' | 'name' | 'url' | 'places'>> = [
+  {
+    id: 'default-crowdsec-cti',
+    name: 'CrowdSec CTI',
+    url: 'https://app.crowdsec.net/cti/{{ip}}',
+    places: ['ip_inspector', 'source'],
+  },
+  {
+    id: 'default-google-maps',
+    name: 'Map',
+    url: 'https://www.google.com/maps?q={{latitude}},{{longitude}}',
+    places: ['location'],
+  },
+  {
+    id: 'default-hurricane-electric',
+    name: 'AS Lookup',
+    url: 'https://bgp.he.net/AS{{as_number}}',
+    places: ['as'],
+  },
+  {
+    id: 'default-crowdsec-hub',
+    name: 'CrowdSec Hub',
+    url: 'https://app.crowdsec.net/hub/author/{{scenario_author}}/{{hub_type}}/{{scenario_name}}',
+    places: ['scenario'],
+  },
+];
+
+/** What a default link says unless it was edited; null for the links administrators added. */
+export function defaultExternalLinkInput(id: string): ExternalLinkInput | null {
+  const link = DEFAULT_EXTERNAL_LINKS.find((candidate) => candidate.id === id);
+  if (!link) return null;
+  return {
+    name: link.name,
+    url: link.url,
+    description: null,
+    places: link.places,
+    time_padding_minutes: DEFAULT_EXTERNAL_LINK_TIME_PADDING_MINUTES,
+    instance_ids: null,
+  };
+}
+
+/** Whether a default link was edited. Its order and whether it is enabled do not count. */
+export function isDefaultExternalLinkEdited(link: ExternalLink): boolean {
+  const original = defaultExternalLinkInput(link.id);
+  if (!original) return false;
+  return link.name !== original.name
+    || link.url !== original.url
+    || link.description !== original.description
+    || link.time_padding_minutes !== original.time_padding_minutes
+    || link.instance_ids !== original.instance_ids
+    || EXTERNAL_LINK_PLACES.some((place) => link.places.includes(place) !== original.places.includes(place));
+}
+
+/** A link filled in for one record. */
 export interface ResolvedExternalLink {
   id: string;
   name: string;
@@ -100,7 +178,12 @@ export const EXTERNAL_LINK_SAMPLE_VALUES: Record<ExternalLinkPlaceholder, string
   country: 'DE',
   as_number: 64496,
   as_name: 'Example AS',
+  latitude: 52.52,
+  longitude: 13.405,
   scenario: 'crowdsecurity/http-probing',
+  scenario_author: 'crowdsecurity',
+  scenario_name: 'http-probing',
+  hub_type: 'scenarios',
   target: 'www.example.com',
   machine: 'web-1',
   instance: 'default',
@@ -125,7 +208,7 @@ export type ExternalLinkErrorCode =
   | 'unknownPlaceholder'
   | 'invalidUrl'
   | 'descriptionTooLong'
-  | 'invalidAppliesTo'
+  | 'invalidPlaces'
   | 'invalidTimePadding'
   | 'instancesRequired'
   | 'unknownInstance';
@@ -140,7 +223,7 @@ const ERROR_MESSAGES: Record<ExternalLinkErrorCode, (values: Record<string, stri
   unknownPlaceholder: ({ placeholder }) => `Unknown placeholder {{${placeholder}}}`,
   invalidUrl: () => 'The URL is not valid',
   descriptionTooLong: ({ max }) => `The description can be at most ${max} characters`,
-  invalidAppliesTo: () => 'Choose whether the link is offered on alerts, decisions, or both',
+  invalidPlaces: () => 'Choose at least one place where the link is offered',
   invalidTimePadding: ({ max }) => `The time padding must be a whole number of minutes from 0 to ${max}`,
   instancesRequired: () => 'Choose at least one instance',
   unknownInstance: ({ instance }) => `Unknown instance ${instance}`,
@@ -192,6 +275,24 @@ export function externalLinkPlaceholders(url: string): ExternalLinkPlaceholder[]
   return [...found];
 }
 
+export function isExternalLinkPlace(value: unknown): value is ExternalLinkPlace {
+  return (EXTERNAL_LINK_PLACES as readonly unknown[]).includes(value);
+}
+
+/** Checks where a link is offered; places come back once each, in a fixed order. */
+function validatePlaces(places: unknown, appliesTo: unknown): ExternalLinkPlace[] {
+  let chosen = places;
+  if (chosen === undefined) {
+    chosen = appliesTo === undefined
+      ? DEFAULT_EXTERNAL_LINK_PLACES
+      : typeof appliesTo === 'string' && Object.hasOwn(LEGACY_APPLIES_TO_PLACES, appliesTo) ? LEGACY_APPLIES_TO_PLACES[appliesTo] : null;
+  }
+  if (!Array.isArray(chosen) || chosen.length === 0 || !chosen.every(isExternalLinkPlace)) {
+    throw new ExternalLinkValidationError('invalidPlaces');
+  }
+  return EXTERNAL_LINK_PLACES.filter((place) => chosen.includes(place));
+}
+
 /**
  * Checks a link and returns it trimmed, with an empty description as null. `instanceIds` lists the
  * configured instances a link may name; leave it out to skip that check. Throws an
@@ -202,6 +303,8 @@ export function validateExternalLink(
     name?: unknown;
     url?: unknown;
     description?: unknown;
+    places?: unknown;
+    /** Superseded by `places` and only read without it. */
     applies_to?: unknown;
     time_padding_minutes?: unknown;
     instance_ids?: unknown;
@@ -237,10 +340,7 @@ export function validateExternalLink(
     throw new ExternalLinkValidationError('descriptionTooLong', { max: MAX_EXTERNAL_LINK_DESCRIPTION_LENGTH });
   }
 
-  const appliesTo = input.applies_to === undefined ? 'all' : input.applies_to;
-  if (!(EXTERNAL_LINK_APPLIES_TO as readonly unknown[]).includes(appliesTo)) {
-    throw new ExternalLinkValidationError('invalidAppliesTo');
-  }
+  const places = validatePlaces(input.places, input.applies_to);
 
   const padding = input.time_padding_minutes === undefined
     ? DEFAULT_EXTERNAL_LINK_TIME_PADDING_MINUTES
@@ -269,7 +369,7 @@ export function validateExternalLink(
     name,
     url,
     description: description || null,
-    applies_to: appliesTo as ExternalLinkAppliesTo,
+    places,
     time_padding_minutes: padding,
     instance_ids: instances,
   };
@@ -330,17 +430,41 @@ export function expandExternalLinkUrl(url: string, values: ExternalLinkValues): 
   return isAllowedScheme(expanded) && canParseUrl(expanded) ? expanded : null;
 }
 
-/** Whether a link is offered for records of an instance. */
+/** Whether a link is offered for records of an instance; undefined for values of several instances. */
 export function externalLinkAppliesToInstance(link: Pick<ExternalLink, 'instance_ids'>, instanceId: string | undefined): boolean {
   if (!link.instance_ids) return true;
   return instanceId !== undefined && link.instance_ids.includes(instanceId);
 }
 
-/** Whether a link is offered on alerts or on decisions. */
-export function externalLinkAppliesToRecordType(link: Pick<ExternalLink, 'applies_to'>, type: ExternalLinkRecord['type']): boolean {
-  if (link.applies_to === 'alerts') return type === 'alert';
-  if (link.applies_to === 'decisions') return type === 'decision';
-  return true;
+// AppSec bot detection and decisions added in this app stamp these fixed names on their alerts.
+// They read like hub scenarios but are no hub items, so a hub link would lead nowhere.
+const NON_HUB_SCENARIOS = new Set<string>([
+  BOT_DETECTION_SCENARIOS.rejected,
+  BOT_DETECTION_SCENARIOS.flagged,
+  DEFAULT_MANUAL_DECISION_SCENARIO,
+]);
+
+/**
+ * The placeholders a scenario name fills. Only `author/name` has an author and a name, and
+ * `hub_type`, the section of the CrowdSec Hub that lists it, stays empty for names that are no hub items.
+ */
+export function scenarioLinkValues(
+  scenario: string | null | undefined,
+): Pick<ExternalLinkValues, 'scenario' | 'scenario_author' | 'scenario_name' | 'hub_type'> {
+  const values = { scenario: scenario?.trim() || undefined, scenario_author: undefined, scenario_name: undefined, hub_type: undefined };
+  const parts = values.scenario?.split('/') ?? [];
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return values;
+  const [author, name] = parts;
+  // AppSec (WAF) rules are virtual patches and CRS rules. Hub items named
+  // appsec-*, such as appsec-vpatch or appsec-bot-challenge-too-many-requests,
+  // are scenarios.
+  const hubType = name.startsWith('vpatch-') || name.startsWith('crs-') ? 'waf-rules' : 'scenarios';
+  return {
+    ...values,
+    scenario_author: author,
+    scenario_name: name,
+    hub_type: NON_HUB_SCENARIOS.has(`${author}/${name}`) ? undefined : hubType,
+  };
 }
 
 /** Splits a source value into an address or a range, for decisions that only carry their value. */
@@ -393,18 +517,18 @@ export function externalLinkTimeValues(
 
 /** What a record contributes to its links, besides its time range. */
 export interface ExternalLinkRecord {
-  type: 'alert' | 'decision';
+  /** Left out for values of several instances, which only get links offered for every instance. */
   instanceId?: string;
   values: Omit<ExternalLinkValues, 'from_ms' | 'to_ms' | 'from_s' | 'to_s' | 'from_iso' | 'to_iso'>;
   start?: string;
   stop?: string;
 }
 
-/** The links a record offers, in the configured order, filled with its values. */
-export function resolveExternalLinks(links: readonly ExternalLink[], record: ExternalLinkRecord): ResolvedExternalLink[] {
+/** The links offered on a record in one place, in the configured order, filled with its values. */
+export function resolveExternalLinks(links: readonly ExternalLink[], place: ExternalLinkPlace, record: ExternalLinkRecord): ResolvedExternalLink[] {
   const resolved: ResolvedExternalLink[] = [];
   for (const link of links) {
-    if (!externalLinkAppliesToRecordType(link, record.type)) continue;
+    if (!link.enabled || !link.places.includes(place)) continue;
     if (!externalLinkAppliesToInstance(link, record.instanceId)) continue;
     const url = expandExternalLinkUrl(link.url, {
       ...record.values,

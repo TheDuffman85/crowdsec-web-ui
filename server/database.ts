@@ -5,6 +5,7 @@ import path from 'path';
 import crypto from 'node:crypto';
 import BetterSqlite3 from 'better-sqlite3';
 import type { AlertDecision, AlertRecord } from '../shared/contracts';
+import { DEFAULT_EXTERNAL_LINKS, DEFAULT_EXTERNAL_LINK_TIME_PADDING_MINUTES } from '../shared/external-links';
 import { createDecisionIpMatcher, matchesIpSearchValue } from '../shared/search';
 import { deriveAlertIndexValues, deriveAlertIndexValuesFromRecord, deriveDecisionIndexValues, deriveDecisionIndexValuesFromRecord } from './record-index';
 import {
@@ -70,6 +71,8 @@ const STATE_SETTING_KEYS = new Set([
   'discord_settings',
   'telegram_settings',
   'mqtt_settings',
+  'cti_settings',
+  'cti_hint_dismissed',
 ]);
 const STATE_SETTING_PREFIXES = ['auth_', 'branding_'];
 const DECISION_DUPLICATE_RANK_VERSION = '2';
@@ -2226,6 +2229,15 @@ export class CrowdsecDatabase {
     `).all() as PendingAlertDeletionRow[];
   }
 
+  /** How many alert deletions of an instance are pending, and when the newest of them was requested. */
+  summarizePendingAlertDeletions(instanceId: string): { count: number; last_requested_at: string | null } {
+    // Queue keys are the instance, a NUL and the upstream ID, so this range covers one instance.
+    return this.db.prepare(`
+      SELECT COUNT(*) AS count, MAX(requested_at) AS last_requested_at FROM pending_alert_deletions
+      WHERE completed_at IS NULL AND alert_id > ? AND alert_id < ?
+    `).get(`${instanceId}\u0000`, `${instanceId}\u0001`) as { count: number; last_requested_at: string | null };
+  }
+
   markAlertDeletionDecisionsExpired(alertId: string | number, deletedAt: string, deleteAfter: string): void {
     this.db.prepare(`
       UPDATE pending_alert_deletions
@@ -4031,7 +4043,8 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
       name TEXT NOT NULL,
       url TEXT NOT NULL,
       description TEXT,
-      applies_to TEXT NOT NULL DEFAULT 'all',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      places_json TEXT NOT NULL DEFAULT '["alerts","decisions"]',
       time_padding_minutes INTEGER NOT NULL,
       instance_ids_json TEXT,
       created_at TEXT NOT NULL,
@@ -4056,6 +4069,27 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     .map((column) => column.name);
   if (!notificationRuleColumns.includes('mark_read_on_delivery')) {
     db.exec(`ALTER TABLE ${schema}.notification_rules ADD COLUMN mark_read_on_delivery INTEGER NOT NULL DEFAULT 0`);
+  }
+  // places_json replaced applies_to, which stays behind unused in databases that had it.
+  const externalLinkColumns = (db.prepare(`PRAGMA ${schema}.table_info(external_links)`).all() as Array<{ name: string }>)
+    .map((column) => column.name);
+  if (!externalLinkColumns.includes('places_json')) {
+    db.exec(`
+      ALTER TABLE ${schema}.external_links ADD COLUMN places_json TEXT NOT NULL DEFAULT '["alerts","decisions"]';
+      UPDATE ${schema}.external_links SET places_json = json_array(applies_to) WHERE applies_to IN ('alerts', 'decisions');
+    `);
+  }
+  if (!externalLinkColumns.includes('enabled')) {
+    db.exec(`ALTER TABLE ${schema}.external_links ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`);
+  }
+  // Every installation has the default links; the ones already there keep their changes.
+  const now = new Date().toISOString();
+  const insertDefaultLink = db.prepare(`
+    INSERT OR IGNORE INTO ${schema}.external_links (id, sort_order, name, url, places_json, time_padding_minutes, created_at, updated_at)
+    SELECT ?, COALESCE(MAX(sort_order), -1) + 1, ?, ?, ?, ?, ?, ? FROM ${schema}.external_links
+  `);
+  for (const link of DEFAULT_EXTERNAL_LINKS) {
+    insertDefaultLink.run(link.id, link.name, link.url, JSON.stringify(link.places), DEFAULT_EXTERNAL_LINK_TIME_PADDING_MINUTES, now, now);
   }
   // Only new installations enable authentication by default; migrated ones keep their previous state.
   db.prepare(`INSERT OR IGNORE INTO ${schema}.settings (key, value) VALUES ('auth_existing_install_default_disabled', ?)`)
