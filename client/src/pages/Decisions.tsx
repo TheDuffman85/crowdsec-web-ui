@@ -946,12 +946,13 @@ export function Decisions() {
                 : fetchDecisionsPaginated(requestedPage, PAGE_SIZE, filters);
             let decisionsResult = await fetchPage(page);
             if (!isCurrentRequest()) return;
-            let decisionsData = decisionsResult.data;
+            const loadedKeys = new Set(append ? loadedDecisionsRef.current.map(decisionKey) : []);
+            // Decisions that arrive between page loads shift the next page onto rows already loaded.
+            let decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
             // Loaded rows the new total no longer counts.
             let expiredKeys = new Set<string>();
             if (append && filters.expires_within) {
                 const loaded = loadedDecisionsRef.current;
-                const loadedKeys = new Set(loaded.map(decisionKey));
                 // Rows can expire while a page is requested, and the browser's clock can be off. Compare
                 // with the server's time, and read an earlier page when this one leaves a gap.
                 for (let attempt = 0; ; attempt += 1) {
