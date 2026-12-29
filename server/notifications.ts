@@ -462,94 +462,102 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
     // What is found now is not sent through an integration that is off now, even if it is turned on again before its turn comes.
     const activeChannels = loadChannels(false).filter((channel) => channel.enabled && !options.describeTurnedOff?.(channel.type));
-    const timestamp = now.toISOString();
     const t = getServerTranslator(database);
     for (const rule of rules) {
-      if (rule.type === 'crowdsec-update' && !crowdsecUpdateChecker) continue;
-      const crowdsecObservations = rule.type === 'crowdsec-update'
-        ? await crowdsecUpdateChecker?.() || []
-        : null;
-      const matches = crowdsecObservations
-        ? evaluateCrowdsecUpdateRule(rule, crowdsecObservations, t)
-        : await evaluateRule(rule, now, t);
-      const activeIncidents = loadActiveIncidents(rule.id);
-      const recurrences = findRecurrences(matches, activeIncidents, previousEvaluations.get(rule.id)?.lastRecordedAt);
-      const candidates = dedupeCandidates(matches)
-        .map((candidate) => recurrences.repeated.get(candidate.dedupeKey) || candidate);
-      const candidateKeys = new Set(candidates.map((candidate) => candidate.dedupeKey));
-      const unknownPrefixes = crowdsecObservations?.filter((observation) => observation.updateAvailable === null)
-        .map((observation) => crowdsecUpdateIncidentPrefix(observation)) || [];
-
-      const writes: Array<() => void> = [];
-
-      for (const incident of activeIncidents.values()) {
-        if (!candidateKeys.has(incident.incidentKey)
-          && !unknownPrefixes.some((prefix) => incident.incidentKey.startsWith(prefix))) {
-          writes.push(() => {
-            database.resolveNotificationIncident(rule.id, incident.incidentKey, timestamp);
-            if (rule.type === 'application-update' || rule.type === 'crowdsec-update') {
-              database.deleteNotificationByRuleAndDedupeKey(rule.id, incident.incidentKey);
-            }
-          });
-        }
+      try {
+        await evaluateAndNotify(rule, now, activeChannels, t);
+      } catch (error) {
+        console.error(`Failed to evaluate notification rule "${rule.name}":`, error);
       }
-
-      for (const candidate of candidates) {
-        const existingIncident = activeIncidents.get(candidate.dedupeKey);
-        if (existingIncident && !recurrences.repeated.has(candidate.dedupeKey)) {
-          writes.push(() => database.upsertNotificationIncident({
-            $rule_id: rule.id,
-            $incident_key: existingIncident.incidentKey,
-            $first_seen_at: existingIncident.firstSeenAt,
-            $last_seen_at: timestamp,
-            $resolved_at: null,
-          }));
-          continue;
-        }
-
-        const candidateSeverity = candidate.severity || rule.severity;
-        // Sent at the same time, so a destination that times out does not hold back the others.
-        const results = await Promise.all(activeChannels
-          .filter((channel) => rule.channel_ids.includes(channel.id))
-          .map((channel) => sendToChannel(channel, candidate, candidateSeverity, rule)));
-        // Like a destination that is disabled itself, one whose integration is turned off does not count.
-        const deliveries: NotificationDeliveryResult[] = results.filter((delivery) => delivery.status !== 'skipped');
-
-        // Later evaluations do not resend, so a failed or missing delivery has to stay unread in the app.
-        const markRead = rule.mark_read_on_delivery
-          && deliveries.length > 0
-          && deliveries.every((delivery) => delivery.status === 'delivered');
-        const incidentStartedAt = candidate.incidentStartedAt || timestamp;
-        writes.push(() => {
-          database.insertNotification({
-            $id: crypto.randomUUID(),
-            $created_at: timestamp,
-            $updated_at: timestamp,
-            $rule_id: rule.id,
-            $rule_name: rule.name,
-            $rule_type: rule.type,
-            $severity: candidateSeverity,
-            $title: candidate.title,
-            $message: candidate.message,
-            $read_at: markRead ? timestamp : null,
-            $metadata_json: JSON.stringify(candidate.metadata),
-            $deliveries_json: JSON.stringify(deliveries),
-            $dedupe_key: candidate.dedupeKey,
-          });
-          database.upsertNotificationIncident({
-            $rule_id: rule.id,
-            $incident_key: candidate.dedupeKey,
-            $first_seen_at: incidentStartedAt,
-            $last_seen_at: timestamp,
-            $resolved_at: null,
-          });
-        });
-        // Record sent notifications promptly so a crash cannot resend a large backlog.
-        if (writes.length >= NOTIFICATION_WRITE_BATCH_SIZE) await flushWrites(writes);
-      }
-      await flushWrites(writes);
-      previousEvaluations.set(rule.id, { at: now.getTime(), lastRecordedAt: recurrences.lastRecordedAt });
     }
+  }
+
+  async function evaluateAndNotify(rule: NotificationRule, now: Date, activeChannels: NotificationChannel[], t: Translator): Promise<void> {
+    const timestamp = now.toISOString();
+    if (rule.type === 'crowdsec-update' && !crowdsecUpdateChecker) return;
+    const crowdsecObservations = rule.type === 'crowdsec-update'
+      ? await crowdsecUpdateChecker?.() || []
+      : null;
+    const matches = crowdsecObservations
+      ? evaluateCrowdsecUpdateRule(rule, crowdsecObservations, t)
+      : await evaluateRule(rule, now, t);
+    const activeIncidents = loadActiveIncidents(rule.id);
+    const recurrences = findRecurrences(matches, activeIncidents, previousEvaluations.get(rule.id)?.lastRecordedAt);
+    const candidates = dedupeCandidates(matches)
+      .map((candidate) => recurrences.repeated.get(candidate.dedupeKey) || candidate);
+    const candidateKeys = new Set(candidates.map((candidate) => candidate.dedupeKey));
+    const unknownPrefixes = crowdsecObservations?.filter((observation) => observation.updateAvailable === null)
+      .map((observation) => crowdsecUpdateIncidentPrefix(observation)) || [];
+
+    const writes: Array<() => void> = [];
+
+    for (const incident of activeIncidents.values()) {
+      if (!candidateKeys.has(incident.incidentKey)
+        && !unknownPrefixes.some((prefix) => incident.incidentKey.startsWith(prefix))) {
+        writes.push(() => {
+          database.resolveNotificationIncident(rule.id, incident.incidentKey, timestamp);
+          if (rule.type === 'application-update' || rule.type === 'crowdsec-update') {
+            database.deleteNotificationByRuleAndDedupeKey(rule.id, incident.incidentKey);
+          }
+        });
+      }
+    }
+
+    for (const candidate of candidates) {
+      const existingIncident = activeIncidents.get(candidate.dedupeKey);
+      if (existingIncident && !recurrences.repeated.has(candidate.dedupeKey)) {
+        writes.push(() => database.upsertNotificationIncident({
+          $rule_id: rule.id,
+          $incident_key: existingIncident.incidentKey,
+          $first_seen_at: existingIncident.firstSeenAt,
+          $last_seen_at: timestamp,
+          $resolved_at: null,
+        }));
+        continue;
+      }
+
+      const candidateSeverity = candidate.severity || rule.severity;
+      // Sent at the same time, so a destination that times out does not hold back the others.
+      const results = await Promise.all(activeChannels
+        .filter((channel) => rule.channel_ids.includes(channel.id))
+        .map((channel) => sendToChannel(channel, candidate, candidateSeverity, rule)));
+      // Like a destination that is disabled itself, one whose integration is turned off does not count.
+      const deliveries: NotificationDeliveryResult[] = results.filter((delivery) => delivery.status !== 'skipped');
+
+      // Later evaluations do not resend, so a failed or missing delivery has to stay unread in the app.
+      const markRead = rule.mark_read_on_delivery
+        && deliveries.length > 0
+        && deliveries.every((delivery) => delivery.status === 'delivered');
+      const incidentStartedAt = candidate.incidentStartedAt || timestamp;
+      writes.push(() => {
+        database.insertNotification({
+          $id: crypto.randomUUID(),
+          $created_at: timestamp,
+          $updated_at: timestamp,
+          $rule_id: rule.id,
+          $rule_name: rule.name,
+          $rule_type: rule.type,
+          $severity: candidateSeverity,
+          $title: candidate.title,
+          $message: candidate.message,
+          $read_at: markRead ? timestamp : null,
+          $metadata_json: JSON.stringify(candidate.metadata),
+          $deliveries_json: JSON.stringify(deliveries),
+          $dedupe_key: candidate.dedupeKey,
+        });
+        database.upsertNotificationIncident({
+          $rule_id: rule.id,
+          $incident_key: candidate.dedupeKey,
+          $first_seen_at: incidentStartedAt,
+          $last_seen_at: timestamp,
+          $resolved_at: null,
+        });
+      });
+      // Record sent notifications promptly so a crash cannot resend a large backlog.
+      if (writes.length >= NOTIFICATION_WRITE_BATCH_SIZE) await flushWrites(writes);
+    }
+    await flushWrites(writes);
+    previousEvaluations.set(rule.id, { at: now.getTime(), lastRecordedAt: recurrences.lastRecordedAt });
   }
 
   // Rules that report single records look back one window before their previous evaluation.
