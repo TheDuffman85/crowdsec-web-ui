@@ -434,9 +434,10 @@ async function main() {
       // Without a sync, the IP Inspector marks the results of the other instances as incomplete.
       // Last, because the refresh also runs the notification rules and raises the unread count.
       await refreshCache(cdp);
-      await cdp.send("Emulation.setDeviceMetricsOverride", viewport);
+      await cdp.send("Emulation.setDeviceMetricsOverride", { ...viewport, height: 1216 });
       await navigate(cdp, "/ip-inspector?instance=all&ip=45.146.164.110");
       await waitForText(cdp, "45.146.164.0/24");
+      await waitForText(cdp, "SSH Bruteforce");
       await screenshot(cdp, "ip_inspector.png");
     } finally {
       cdp.close();
