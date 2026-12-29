@@ -594,6 +594,7 @@ export class CrowdsecDatabase {
   private readonly listNotificationIdsStatement: any;
   private readonly insertNotificationStatement: any;
   private readonly listNotificationIncidentsByRuleStatement: any;
+  private readonly listActiveNotificationIncidentsStatement: any;
   private readonly upsertNotificationIncidentStatement: any;
   private readonly resolveNotificationIncidentStatement: any;
   private readonly deleteNotificationIncidentsByRuleStatement: any;
@@ -1080,6 +1081,14 @@ export class CrowdsecDatabase {
       SELECT rule_id, incident_key, first_seen_at, last_seen_at, resolved_at
       FROM notification_incidents
       WHERE rule_id = $rule_id
+      ORDER BY incident_key ASC
+    `);
+    // Resolved incidents are kept, so a rule collects far more of them than active ones. The unary
+    // plus keeps SQLite from walking all rows of the rule instead of using the index on resolved_at.
+    this.listActiveNotificationIncidentsStatement = this.stateQuery(`
+      SELECT rule_id, incident_key, first_seen_at, last_seen_at, resolved_at
+      FROM notification_incidents
+      WHERE resolved_at IS NULL AND +rule_id = $rule_id
       ORDER BY incident_key ASC
     `);
     this.upsertNotificationIncidentStatement = this.stateQuery(`
@@ -3291,6 +3300,10 @@ export class CrowdsecDatabase {
 
   listNotificationIncidentsByRule(ruleId: string): JsonRow[] {
     return this.listNotificationIncidentsByRuleStatement.all({ $rule_id: ruleId }) as JsonRow[];
+  }
+
+  listActiveNotificationIncidents(ruleId: string): JsonRow[] {
+    return this.listActiveNotificationIncidentsStatement.all({ $rule_id: ruleId }) as JsonRow[];
   }
 
   upsertNotificationIncident(params: {
