@@ -60,6 +60,10 @@ import type { DatabaseQueryWorker } from './query-worker-client';
 import type { DatabaseWrite } from './sync-worker-client';
 
 const NOTIFICATION_WRITE_BATCH_SIZE = 100;
+const CVE_LOOKUP_TIMEOUT_MS = 10_000;
+/** How long no CVE is looked up after NVD failed or refused a request. */
+const CVE_LOOKUP_PAUSE_MS = 5 * 60_000;
+const UNLISTED_CVE_RETRY_MS = 60 * 60_000;
 /** Destinations that send through an integration, which can be turned off in Settings. */
 const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram', 'discord'];
 
@@ -172,6 +176,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
   const instanceNames = new Map((options.instances || []).map((instance) => [instance.id, instance.name]));
   const instanceOrder = new Map((options.instances || []).map((instance, index) => [instance.id, index]));
   const previousEvaluations = new Map<string, { at: number; lastRecordedAt: Map<string, number> }>();
+  // Evaluations hold up the cache refresh, so they must not wait for NVD again and again.
+  let cveLookupsPausedUntil = 0;
+  const unlistedCves = new Map<string, number>();
 
   return {
     listSettings,
@@ -1365,6 +1372,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
     if (cached?.published_at) {
       return new Date(String(cached.published_at));
     }
+    if (Date.now() < cveLookupsPausedUntil || Date.now() < (unlistedCves.get(cveId) ?? 0)) {
+      return null;
+    }
 
     try {
       const response = await fetchImpl(`https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${encodeURIComponent(cveId)}`, {
@@ -1372,20 +1382,26 @@ export function createNotificationService(options: NotificationServiceOptions): 
           Accept: 'application/json',
           'User-Agent': 'crowdsec-web-ui',
         },
+        signal: AbortSignal.timeout(CVE_LOOKUP_TIMEOUT_MS),
       });
-      if (!response.ok) {
-        return null;
+      if (!response.ok && response.status !== 404) {
+        throw new Error(`NVD responded with status ${response.status}`);
       }
 
-      const payload = await response.json() as { vulnerabilities?: Array<{ cve?: { published?: string } }> };
-      const published = payload.vulnerabilities?.[0]?.cve?.published;
+      const payload = response.ok
+        ? await response.json() as { vulnerabilities?: Array<{ cve?: { published?: string } }> }
+        : null;
+      const published = payload?.vulnerabilities?.[0]?.cve?.published;
       if (!published) {
+        unlistedCves.set(cveId, Date.now() + UNLISTED_CVE_RETRY_MS);
         return null;
       }
+      unlistedCves.delete(cveId);
 
       await writeCache(() => database.upsertCveCacheEntry(cveId, published, new Date().toISOString()));
       return new Date(published);
     } catch (error) {
+      cveLookupsPausedUntil = Date.now() + CVE_LOOKUP_PAUSE_MS;
       console.error(`Failed to resolve ${cveId} from NVD:`, error);
       return null;
     }
