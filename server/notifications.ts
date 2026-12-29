@@ -507,13 +507,13 @@ export function createNotificationService(options: NotificationServiceOptions): 
           continue;
         }
 
-        const deliveries: NotificationDeliveryResult[] = [];
         const candidateSeverity = candidate.severity || rule.severity;
-        for (const channel of activeChannels.filter((item) => rule.channel_ids.includes(item.id))) {
-          const delivery = await sendToChannel(channel, candidate, candidateSeverity, rule);
-          // Like a destination that is disabled itself, one whose integration is turned off does not count.
-          if (delivery.status !== 'skipped') deliveries.push(delivery);
-        }
+        // Sent at the same time, so a destination that times out does not hold back the others.
+        const results = await Promise.all(activeChannels
+          .filter((channel) => rule.channel_ids.includes(channel.id))
+          .map((channel) => sendToChannel(channel, candidate, candidateSeverity, rule)));
+        // Like a destination that is disabled itself, one whose integration is turned off does not count.
+        const deliveries: NotificationDeliveryResult[] = results.filter((delivery) => delivery.status !== 'skipped');
 
         // Later evaluations do not resend, so a failed or missing delivery has to stay unread in the app.
         const markRead = rule.mark_read_on_delivery
