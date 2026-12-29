@@ -16,6 +16,18 @@ export function isUnspecifiedSourceAddress(value: string | null | undefined): bo
   return typeof value === 'string' && UNSPECIFIED_SOURCE_ADDRESSES.has(value.trim().toLowerCase());
 }
 
+/**
+ * Whether both coordinates are present and usable. LAPI reports an unknown position as 0, 0; a
+ * single zero is a real place on the equator or the prime meridian.
+ */
+export function hasKnownCoordinates(latitude: unknown, longitude: unknown): boolean {
+  const isMissing = (value: unknown) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+  if (isMissing(latitude) || isMissing(longitude)) return false;
+  const lat = Number(latitude);
+  const lon = Number(longitude);
+  return Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0);
+}
+
 /** SQL condition that is true when `column` holds a placeholder source address. */
 export function unspecifiedSourceSql(column: string): string {
   return `LOWER(TRIM(${column})) IN (${UNSPECIFIED_SOURCE_ADDRESS_LIST.map((value) => `'${value}'`).join(', ')})`;

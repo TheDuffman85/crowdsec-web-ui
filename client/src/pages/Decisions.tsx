@@ -23,6 +23,7 @@ import { TableColumnsModal } from "../components/TableColumnsModal";
 import { QuickFilterDisabledNotice, QuickFilters, type QuickFilterDefinition, type QuickFilterSectionId } from "../components/QuickFilters";
 import { CountryFlag } from "../components/CountryFlag";
 import { ScenarioName } from "../components/ScenarioName";
+import { CompactScenarioLinks } from "../components/CompactScenarioLinks";
 import { TimeDisplay } from "../components/TimeDisplay";
 import { TargetDisplay } from "../components/TargetDisplay";
 import { ExternalLinksMenu } from "../components/ExternalLinksMenu";
@@ -353,7 +354,7 @@ export function Decisions() {
         [],
     );
     const visibleDecisionColumnCount = visibleDecisionColumns.length;
-    const externalLinks = useExternalLinks('decision');
+    const externalLinks = useExternalLinks('decisions');
     const hasExternalLinks = externalLinks.length > 0;
     // External links are offered to every role, so the actions column also shows for viewers when there are any.
     const showDecisionActions = !compact && (canDeleteDecision || hasExternalLinks);
@@ -361,7 +362,7 @@ export function Decisions() {
         ? 1 + Number(canManageEnforcement)
         : visibleDecisionColumnCount + Number(canManageEnforcement) + Number(showDecisionActions);
     const decisionLinksFor = (decision: DecisionListItem) => (
-        hasExternalLinks ? resolveExternalLinks(externalLinks, decisionExternalLinkRecord(decision)) : []
+        hasExternalLinks ? resolveExternalLinks(externalLinks, 'decisions', decisionExternalLinkRecord(decision)) : []
     );
     // The compact view fills its two lines from the selected columns and lists the rest below them.
     const compactDecisionSlots = useMemo(() => {
@@ -396,7 +397,12 @@ export function Decisions() {
                         </>
                     );
                 case 'scenario':
-                    return <span className="truncate" title={decision.detail.reason}>{decision.detail.reason?.split('/').pop() || '—'}</span>;
+                    return (
+                        <>
+                            <span className="truncate" title={decision.detail.reason}>{decision.detail.reason?.split('/').pop() || '—'}</span>
+                            <CompactScenarioLinks scenarios={[decision.detail.reason ?? '']} linkRecord={decisionExternalLinkRecord(decision)} />
+                        </>
+                    );
                 case 'expiration':
                     return isExpired ? t('pages.decisions.expired') : decisionDuration;
                 case 'action':
@@ -1793,6 +1799,7 @@ export function Decisions() {
                                                                 <ScenarioName
                                                                     name={decision.detail.reason}
                                                                     showLink={true}
+                                                                    linkRecord={decisionExternalLinkRecord(decision)}
                                                                     simulated={simulationsEnabled && isSimulatedDecision(decision)}
                                                                 />
                                                             </td>

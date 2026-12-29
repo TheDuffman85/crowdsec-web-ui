@@ -191,17 +191,18 @@ Fonts: `system` (default), `auto` (matches each user's interface language), `int
 
 ## External Links
 
-Links configured under **Settings → Links** that open alerts and decisions in other tools. See [External links](CONFIGURATION.md#external-links) for the placeholders.
+Links configured under **Settings → Links** that open alerts, decisions, and single values in other tools. See [External links](CONFIGURATION.md#external-links) for the places and placeholders.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/external-links` | Return `{ links }` in their configured order. Every signed-in user can read them. Users limited to some instances only receive links for those instances, and `instance_ids` lists only those instances. |
-| POST | `/api/external-links` | Create a link. Body: `{ "name": "Grafana", "url": "https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}", "description": null, "applies_to": "all", "time_padding_minutes": 15, "instance_ids": null }`. `description`, `applies_to` (`all`, `alerts`, or `decisions`; default `all`), `time_padding_minutes` (default `15`), and `instance_ids` (`null` for every instance) are optional. Returns `201` with the link. At most 50 links. Blocked in read-only mode. |
-| PUT | `/api/external-links/:id` | Replace a link. Same body as `POST`. Blocked in read-only mode. |
-| DELETE | `/api/external-links/:id` | Delete a link. Blocked in read-only mode. |
+| GET | `/api/external-links` | Return `{ links }` in their configured order. Every signed-in user can read them; disabled links are only returned to users who can manage settings. Users limited to some instances only receive links for those instances, and `instance_ids` lists only those instances. |
+| POST | `/api/external-links` | Create a link. Body: `{ "name": "Grafana", "url": "https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}", "description": null, "places": ["alerts", "decisions"], "time_padding_minutes": 15, "instance_ids": null }`. `description`, `places` (any of `alerts`, `decisions`, `ip_inspector`, `source`, `location`, `as`, and `scenario`; default `alerts` and `decisions`), `time_padding_minutes` (default `15`), and `instance_ids` (`null` for every instance) are optional. Returns `201` with the link, which starts enabled. At most 50 links besides the default ones. Blocked in read-only mode. |
+| PUT | `/api/external-links/:id` | Replace a link, keeping whether it is enabled. Same body as `POST`. Blocked in read-only mode. |
+| PUT | `/api/external-links/:id/enabled` | Enable or disable a link. Body: `{ "enabled": false }`. Returns the link. Blocked in read-only mode. |
+| DELETE | `/api/external-links/:id` | Delete a link. The default links, whose IDs start with `default-`, return `400`; disable them instead. Blocked in read-only mode. |
 | PUT | `/api/external-links/order` | Reorder the links. Body: `{ "ids": ["...", "..."] }` naming every link once; `409` when the list does not match the stored links. Blocked in read-only mode. |
 
-Each link has `id`, `name`, `url`, `description`, `applies_to`, `time_padding_minutes`, `instance_ids`, `created_at`, and `updated_at`. An invalid link returns `400` with `{ "error", "code", "values" }`, where `code` is one of `nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`, `schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, `descriptionTooLong`, `invalidAppliesTo`, `invalidTimePadding`, `instancesRequired`, or `unknownInstance`.
+Each link has `id`, `name`, `url`, `description`, `enabled`, `places`, `time_padding_minutes`, `instance_ids`, `created_at`, and `updated_at`. `places` replaces the earlier `applies_to` (`all`, `alerts`, or `decisions`), which is still accepted in requests without `places` but no longer returned. An invalid link returns `400` with `{ "error", "code", "values" }`, where `code` is one of `nameRequired`, `nameTooLong`, `urlRequired`, `urlTooLong`, `schemeRequired`, `schemeNotAllowed`, `unknownPlaceholder`, `invalidUrl`, `descriptionTooLong`, `invalidPlaces`, `invalidTimePadding`, `instancesRequired`, or `unknownInstance`.
 
 ## Alerts
 

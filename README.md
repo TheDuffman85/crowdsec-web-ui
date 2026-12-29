@@ -205,7 +205,7 @@ Use `:` for a case-insensitive substring and `=` for an exact match. Expand sear
 - On phones, Alerts and Decisions default to [compact view](screenshots/compact_alerts.png). Use the rows icon to switch views and **Table columns** to choose details. The browser remembers each page's layout.
 - **Export** on Alerts and Decisions downloads the rows matching the current search and filters as CSV or JSON, with the fields you choose. Decisions can include expired and duplicate ones.
 - **Settings → Export** downloads all cached alerts, decisions, or both as JSON.
-- **Settings → Links** adds [external links](CONFIGURATION.md#external-links) that open alerts and decisions in tools such as Grafana, with the source IP and time range filled in.
+- **Settings → Links** manages the [external links](CONFIGURATION.md#external-links), such as CrowdSec CTI on a source address, and adds your own that open alerts, decisions, and inspected IPs in tools such as Grafana, with the source IP and time range filled in.
 
 ### Sharing alerts and decisions
 

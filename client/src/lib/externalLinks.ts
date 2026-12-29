@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import type { AlertRecord, AlertSession, DecisionListItem, SlimAlert } from '../types';
+import type { AlertRecord, AlertSession, DecisionListItem, IpInspection, SlimAlert } from '../types';
+import type { InstanceSummary } from '../../../shared/contracts';
 import { resolveMachineName } from '../../../shared/machine';
-import { isUnspecifiedSourceAddress } from '../../../shared/source';
+import { hasKnownCoordinates, isUnspecifiedSourceAddress } from '../../../shared/source';
 import {
     ExternalLinkValidationError,
     classifySourceValue,
-    externalLinkAppliesToRecordType,
     isExternalLinkErrorCode,
     resolveExternalLinks,
+    scenarioLinkValues,
     type ExternalLink,
     type ExternalLinkErrorCode,
     type ExternalLinkInput,
+    type ExternalLinkPlace,
     type ExternalLinkRecord,
     type ResolvedExternalLink,
 } from '../../../shared/external-links';
@@ -63,6 +65,8 @@ let loadPromise: Promise<boolean> | null = null;
 let generation = 0;
 // Raised by each reset only, so a change answered after another user signed in leaves their links alone.
 let session = 0;
+// Settles when every change made so far has been answered.
+let changes: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
 
 function setState(next: ExternalLinksState): void {
@@ -110,36 +114,81 @@ export function resetExternalLinksCache(): void {
     generation += 1;
     session += 1;
     loadPromise = null;
+    changes = Promise.resolve();
     setState({ links: [], loaded: false });
+}
+
+/** Loads the links again when the calling page opens. Every page that shows links calls this once. */
+export function useRefreshExternalLinks(): void {
+    useEffect(() => {
+        void refreshExternalLinks();
+    }, []);
 }
 
 /** The configured links and whether they have loaded, loaded again when the calling page opens. */
 export function useExternalLinksState(): ExternalLinksState {
-    useEffect(() => {
-        void refreshExternalLinks();
-    }, []);
+    useRefreshExternalLinks();
     return useSyncExternalStore(subscribe, () => state, () => state);
 }
 
-/** The links offered on alerts or on decisions, loaded when the calling page opens. */
-export function useExternalLinks(type: ExternalLinkRecord['type']): ExternalLink[] {
+/** The links offered in a place, loaded when the calling page opens. */
+export function useExternalLinks(place: ExternalLinkPlace): ExternalLink[] {
     const { links } = useExternalLinksState();
-    return useMemo(() => links.filter((link) => externalLinkAppliesToRecordType(link, type)), [links, type]);
+    return useMemo(() => links.filter((link) => link.enabled && link.places.includes(place)), [links, place]);
+}
+
+/**
+ * The links a record offers in a place. Reads the links its page loaded without loading them, so
+ * components repeated in many rows can use it. Empty without a record.
+ */
+export function useResolvedExternalLinks(place: ExternalLinkPlace, record: ExternalLinkRecord | null): ResolvedExternalLink[] {
+    const { links } = useSyncExternalStore(subscribe, () => state, () => state);
+    return record ? resolveExternalLinks(links, place, record) : [];
+}
+
+/**
+ * The links offered on several scenarios of one record, for places with room for a single control.
+ * A link that opens the same page for several scenarios is listed once; one that does not open the
+ * same page for all of them is described by the scenarios it is for.
+ */
+export function useScenarioExternalLinks(scenarios: readonly string[], record?: ExternalLinkRecord): ResolvedExternalLink[] {
+    const { links } = useSyncExternalStore(subscribe, () => state, () => state);
+    const names = [...new Set(scenarios.filter(Boolean))];
+    const destinations = new Map<string, { link: ResolvedExternalLink; scenarios: string[] }>();
+    for (const name of names) {
+        for (const link of resolveExternalLinks(links, 'scenario', scenarioExternalLinkRecord(name, record))) {
+            const id = `${link.id}:${link.url}`;
+            const destination = destinations.get(id);
+            if (destination) destination.scenarios.push(name);
+            else destinations.set(id, { link: { ...link, id }, scenarios: [name] });
+        }
+    }
+    return [...destinations.values()].map(({ link, scenarios: covered }) => (
+        covered.length === names.length ? link : { ...link, description: covered.join(', ') }
+    ));
 }
 
 /**
  * Sends a change and applies its answer to the links. Loads still running began before the change
  * was made and may answer with the links as they were, so they are ignored and the next one starts fresh.
+ * Changes are sent one after another: answers out of order would bring back what a later change replaced.
  */
-async function change<T>(send: () => Promise<T>, apply: (result: T) => ExternalLink[]): Promise<T> {
+function change<T>(send: () => Promise<T>, apply: (result: T) => ExternalLink[]): Promise<T> {
     const changeSession = session;
-    const result = await send();
-    if (changeSession === session) {
-        generation += 1;
-        loadPromise = null;
-        setCachedLinks(apply(result));
-    }
-    return result;
+    const run = changes.then(async () => {
+        // It must not be made in the name of the user who signed in since.
+        if (changeSession !== session) throw new ExternalLinkRequestError('The session ended before the change was sent');
+        const result = await send();
+        if (changeSession === session) {
+            generation += 1;
+            loadPromise = null;
+            setCachedLinks(apply(result));
+        }
+        return result;
+    });
+    // A failed change does not hold up the next one.
+    changes = run.catch(() => undefined);
+    return run;
 }
 
 export function createExternalLink(input: ExternalLinkInput): Promise<ExternalLink> {
@@ -152,6 +201,13 @@ export function createExternalLink(input: ExternalLinkInput): Promise<ExternalLi
 export function updateExternalLink(id: string, input: ExternalLinkInput): Promise<ExternalLink> {
     return change(
         () => request<ExternalLink>(`/${encodeURIComponent(id)}`, jsonInit('PUT', input)),
+        (link) => cachedLinks.map((candidate) => (candidate.id === id ? link : candidate)),
+    );
+}
+
+export function setExternalLinkEnabled(id: string, enabled: boolean): Promise<ExternalLink> {
+    return change(
+        () => request<ExternalLink>(`/${encodeURIComponent(id)}/enabled`, jsonInit('PUT', { enabled })),
         (link) => cachedLinks.map((candidate) => (candidate.id === id ? link : candidate)),
     );
 }
@@ -181,7 +237,7 @@ const ERROR_KEYS: Record<ExternalLinkErrorCode, string> = {
     unknownPlaceholder: 'components.externalLinks.error.unknownPlaceholder',
     invalidUrl: 'components.externalLinks.error.invalidUrl',
     descriptionTooLong: 'components.externalLinks.error.descriptionTooLong',
-    invalidAppliesTo: 'components.externalLinks.error.invalidAppliesTo',
+    invalidPlaces: 'components.externalLinks.error.invalidPlaces',
     invalidTimePadding: 'components.externalLinks.error.invalidTimePadding',
     instancesRequired: 'components.externalLinks.error.instancesRequired',
     unknownInstance: 'components.externalLinks.error.unknownInstance',
@@ -202,6 +258,22 @@ export function translateExternalLinkError(error: unknown, t: Translate): string
     return error instanceof Error ? error.message : String(error);
 }
 
+/** The values an inspected IP address gives its links. It has no time range. */
+export function inspectionExternalLinkRecord(inspection: IpInspection): ExternalLinkRecord {
+    // Results of several instances belong to none of them in particular.
+    const instance = inspection.instances.length === 1 ? inspection.instances[0] : undefined;
+    return {
+        instanceId: instance?.instance_id,
+        values: {
+            ip: inspection.ip,
+            value: inspection.ip,
+            scope: 'Ip',
+            instance: instance?.instance_id,
+            instance_name: instance?.instance_name,
+        },
+    };
+}
+
 function usableAddress(value: unknown): string | undefined {
     if (typeof value !== 'string') return undefined;
     const trimmed = value.trim();
@@ -219,34 +291,55 @@ function isFullAlert(alert: SlimAlert | AlertRecord): alert is AlertRecord {
 }
 
 /**
+ * What totals give their links: the instance they cover, or none when they cover several. The
+ * only visible instance counts as selected, since the instance menu is hidden then.
+ */
+export function instanceExternalLinkRecord(selected: string, instances: readonly Pick<InstanceSummary, 'id' | 'name'>[]): ExternalLinkRecord {
+    const instanceId = selected !== 'all' ? selected : instances.length === 1 ? instances[0].id : undefined;
+    if (instanceId === undefined) return { values: {} };
+    return {
+        instanceId,
+        values: { instance: instanceId, instance_name: instances.find(({ id }) => id === instanceId)?.name },
+    };
+}
+
+/** What a scenario gives its links, with the values of the record it belongs to. */
+export function scenarioExternalLinkRecord(name: string, record?: ExternalLinkRecord): ExternalLinkRecord {
+    return { ...record, values: { ...record?.values, ...scenarioLinkValues(name) } };
+}
+
+/**
  * The values an alert gives its links. A session of several alerts covers all of them: its time
  * range runs from when the first alert started to when the last one ended, and values that differ
  * between them stay empty.
  */
 export function alertExternalLinkRecord(alert: SlimAlert | AlertRecord, session?: AlertSession): ExternalLinkRecord {
     const source = alert.source ?? undefined;
-    const ip = usableAddress(source?.ip);
+    const sourceValue = usableAddress(source?.value);
+    const ip = usableAddress(source?.ip) ?? classifySourceValue(sourceValue).ip;
     const range = usableAddress(source?.range);
     const grouped = session !== undefined && session.alert_count > 1;
     const start = grouped ? session.first_seen : isFullAlert(alert) ? (alert.start_at || alert.created_at) : alert.created_at;
     const stop = grouped ? (session.ended_at || session.last_seen) : (typeof alert.stop_at === 'string' ? alert.stop_at : undefined);
     const sameScenario = !grouped || session.scenario_count === 1;
+    const located = hasKnownCoordinates(source?.latitude, source?.longitude);
     const sameTarget = !grouped || session.target_count <= 1;
 
     return {
-        type: 'alert',
         instanceId: alert.instance_id,
         start,
         stop,
         values: {
             ip,
             range,
-            value: usableAddress(source?.value) ?? ip ?? range,
+            value: sourceValue ?? ip ?? range,
             scope: optionalText(source?.scope),
             country: optionalText(source?.cn),
             as_number: optionalText(source?.as_number),
             as_name: optionalText(source?.as_name),
-            scenario: sameScenario ? optionalText(alert.scenario) : undefined,
+            latitude: located ? optionalText(source?.latitude) : undefined,
+            longitude: located ? optionalText(source?.longitude) : undefined,
+            ...scenarioLinkValues(sameScenario ? alert.scenario : undefined),
             target: sameTarget ? optionalText(alert.target) : undefined,
             // A session names a machine only when all of its alerts share it.
             machine: grouped ? optionalText(session.machine) : resolveMachineName(alert),
@@ -262,7 +355,6 @@ export function decisionExternalLinkRecord(decision: DecisionListItem): External
     const value = usableAddress(decision.value);
     const address = classifySourceValue(value);
     return {
-        type: 'decision',
         instanceId: decision.instance_id,
         start: decision.created_at,
         stop: decision.created_at,
@@ -273,7 +365,7 @@ export function decisionExternalLinkRecord(decision: DecisionListItem): External
             scope: address.scope,
             country: optionalText(decision.detail.country),
             as_name: optionalText(decision.detail.as),
-            scenario: optionalText(decision.scenario),
+            ...scenarioLinkValues(decision.scenario),
             target: optionalText(decision.detail.target),
             machine: resolveMachineName({ machine_id: decision.machine_id, machine_alias: decision.machine_alias ?? decision.machine }),
             instance: optionalText(decision.instance_id),
@@ -284,10 +376,5 @@ export function decisionExternalLinkRecord(decision: DecisionListItem): External
     };
 }
 
-/** The links a record offers, kept stable while neither the links nor the record change. */
-export function useResolvedExternalLinks(links: readonly ExternalLink[], record: ExternalLinkRecord | null): ResolvedExternalLink[] {
-    return useMemo(() => (record ? resolveExternalLinks(links, record) : []), [links, record]);
-}
-
 export { resolveExternalLinks };
-export type { ExternalLink, ExternalLinkInput, ResolvedExternalLink };
+export type { ExternalLink, ExternalLinkInput, ExternalLinkRecord, ResolvedExternalLink };

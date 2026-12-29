@@ -1,5 +1,5 @@
 import type { AlertDecision, AlertRecord, AlertSource } from '../shared/contracts';
-import { isUnspecifiedAddress } from '../shared/source';
+import { hasKnownCoordinates, isUnspecifiedAddress } from '../shared/source';
 import type { AttackLocationResolver } from './attack-location-geocoder';
 import type { CrowdsecInstanceConfig } from './instances-config';
 import {
@@ -76,22 +76,16 @@ function createEventLoopSlicer(sliceMs = EVENT_LOOP_SLICE_MS) {
 }
 
 const isMissing = (value: unknown): boolean => value === undefined || value === null || value === '';
-// LAPI reports unknown coordinates as 0, 0.
-const hasKnownLocation = (latitude: unknown, longitude: unknown): boolean => {
-  const lat = Number(latitude);
-  const lon = Number(longitude);
-  return !isMissing(latitude) && !isMissing(longitude) && Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0);
-};
 
 /** Whether the source carries a country or coordinates from CrowdSec, before anything was filled here. */
 function hasCrowdsecLocation(source: AlertSource | null | undefined): boolean {
-  return Boolean(source) && (!isMissing(source!.cn) || hasKnownLocation(source!.latitude, source!.longitude));
+  return Boolean(source) && (!isMissing(source!.cn) || hasKnownCoordinates(source!.latitude, source!.longitude));
 }
 
 /** Whether CrowdSec left any field empty that a lookup could fill. */
 function sourceNeedsLocation(source: AlertSource): boolean {
   return isMissing(source.cn)
-    || !hasKnownLocation(source.latitude, source.longitude)
+    || !hasKnownCoordinates(source.latitude, source.longitude)
     || (isMissing(source.as_name) && isMissing(source.as_number));
 }
 
@@ -227,7 +221,7 @@ export function createGeoEnricher(options: {
     }
     if (
       !contradictsCountry
-      && !hasKnownLocation(next.latitude, next.longitude)
+      && !hasKnownCoordinates(next.latitude, next.longitude)
       && located.latitude !== undefined
       && located.longitude !== undefined
     ) {

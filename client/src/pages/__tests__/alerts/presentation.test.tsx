@@ -1,4 +1,4 @@
-import { chineseI18nValue, createDefaultConfigResponse, getVisibleColumnHeaderNames, toPaginatedAlerts } from './harness';
+import { chineseI18nValue, createDefaultConfigResponse, getVisibleColumnHeaderNames, installDefaultExternalLinks, toPaginatedAlerts } from './harness';
 import { describe, expect, test, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -385,6 +385,7 @@ describe('Alerts page presentation and columns', () => {
   });
 
   test('shows the primary target, distinct target count, and target detail card', async () => {
+    installDefaultExternalLinks();
     vi.mocked(api.fetchAlertsPaginated).mockImplementationOnce(async (page, pageSize) => toPaginatedAlerts([{
       id: 91,
       created_at: '2026-03-23T10:00:00.000Z',
@@ -526,6 +527,7 @@ describe('Alerts page presentation and columns', () => {
   });
 
   test('shows the instance in alert details only when multiple instances are configured', async () => {
+    installDefaultExternalLinks();
     const config = createDefaultConfigResponse();
     vi.mocked(api.fetchConfig).mockResolvedValue({
       ...config,

@@ -76,9 +76,10 @@ describe('AuthProvider external links', () => {
     name: 'Lookup',
     url: 'https://example.com/{{ip}}',
     description: null,
-    applies_to: 'all' as const,
+    places: ['alerts'],
     time_padding_minutes: 0,
     instance_ids: null,
+    enabled: true,
     created_at: '',
     updated_at: '',
   };
@@ -96,7 +97,7 @@ describe('AuthProvider external links', () => {
   function cachedLinkIds(): string[] {
     // Pages load the links again when they open; keep that load pending to see what is cached.
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)));
-    const { result, unmount } = renderHook(() => useExternalLinks('alert'));
+    const { result, unmount } = renderHook(() => useExternalLinks('alerts'));
     const ids = result.current.map((candidate) => candidate.id);
     unmount();
     return ids;

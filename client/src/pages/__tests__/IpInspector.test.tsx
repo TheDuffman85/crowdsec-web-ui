@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Link, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -6,6 +6,8 @@ import { InspectorLink } from '../../components/InspectorLink';
 import { inspectIp } from '../../lib/api';
 import type { IpInspection } from '../../types';
 import { IpInspector } from '../IpInspector';
+import { resetExternalLinksCache } from '../../lib/externalLinks';
+import { DEFAULT_EXTERNAL_LINKS } from '../../../../shared/external-links';
 
 vi.mock('../../lib/api', () => ({ inspectIp: vi.fn() }));
 let refresh: { refreshSignal: number; ipInspectorEnabled?: boolean; lapiConnections?: Record<string, boolean> };
@@ -40,6 +42,20 @@ afterEach(() => {
 });
 
 describe('IP Inspector', () => {
+  test('opens the inspected address in CrowdSec CTI', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      links: DEFAULT_EXTERNAL_LINKS.map((link) => ({ ...link, description: null, time_padding_minutes: 15, instance_ids: null, enabled: true, created_at: '', updated_at: '' })),
+    })));
+    vi.mocked(inspectIp).mockResolvedValue(sample());
+    const { unmount } = render(<MemoryRouter initialEntries={['/?ip=192.0.2.1']}><IpInspector /></MemoryRouter>);
+    const link = await within(await screen.findByRole('heading', { name: '192.0.2.1' })).findByRole('link', { name: '192.0.2.1' });
+    expect(link).toHaveAttribute('href', 'https://app.crowdsec.net/cti/192.0.2.1');
+    expect(link).toHaveAttribute('title', '192.0.2.1 · Open in CrowdSec CTI');
+    unmount();
+    vi.unstubAllGlobals();
+    resetExternalLinksCache();
+  });
+
   test('validates a single IP and distinguishes simulated matches, partial coverage and failed checks', async () => {
     const user = userEvent.setup();
     vi.mocked(inspectIp).mockResolvedValue(sample());

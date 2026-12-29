@@ -1,13 +1,17 @@
 import { describe, expect, test } from 'vitest';
 import {
+  DEFAULT_EXTERNAL_LINKS,
   DEFAULT_EXTERNAL_LINK_TIME_PADDING_MINUTES,
   ExternalLinkValidationError,
   classifySourceValue,
+  defaultExternalLinkInput,
   expandExternalLinkUrl,
   externalLinkPlaceholders,
   externalLinkTimeValues,
   getExternalLinkError,
+  isDefaultExternalLinkEdited,
   resolveExternalLinks,
+  scenarioLinkValues,
   validateExternalLink,
   type ExternalLink,
   type ExternalLinkRecord,
@@ -19,9 +23,10 @@ function link(overrides: Partial<ExternalLink> = {}): ExternalLink {
     name: 'Grafana',
     url: 'https://grafana.example.com/d/crowdsec?var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}',
     description: null,
-    applies_to: 'all',
+    places: ['alerts', 'decisions'],
     time_padding_minutes: 15,
     instance_ids: null,
+    enabled: true,
     created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-01-01T00:00:00.000Z',
     ...overrides,
@@ -34,16 +39,27 @@ describe('validateExternalLink', () => {
       name: 'Grafana',
       url: 'https://grafana.example.com/?ip={{ ip }}',
       description: null,
-      applies_to: 'all',
+      places: ['alerts', 'decisions'],
       time_padding_minutes: DEFAULT_EXTERNAL_LINK_TIME_PADDING_MINUTES,
       instance_ids: null,
     });
   });
 
   test('accepts where the link is offered and rejects anything else', () => {
-    expect(validateExternalLink({ name: 'Link', url: 'https://example.com', applies_to: 'decisions' }).applies_to).toBe('decisions');
-    expect(getExternalLinkError({ name: 'Link', url: 'https://example.com', applies_to: 'everywhere' })?.code).toBe('invalidAppliesTo');
-    expect(getExternalLinkError({ name: 'Link', url: 'https://example.com', applies_to: null })?.code).toBe('invalidAppliesTo');
+    const base = { name: 'Link', url: 'https://example.com' };
+    expect(validateExternalLink({ ...base, places: ['scenario', 'alerts', 'scenario'] }).places).toEqual(['alerts', 'scenario']);
+    for (const places of [[], ['alerts', 'everywhere'], 'alerts', null]) {
+      expect(getExternalLinkError({ ...base, places })?.code).toBe('invalidPlaces');
+    }
+  });
+
+  test('still understands applies_to when places is missing', () => {
+    const base = { name: 'Link', url: 'https://example.com' };
+    expect(validateExternalLink({ ...base, applies_to: 'all' }).places).toEqual(['alerts', 'decisions']);
+    expect(validateExternalLink({ ...base, applies_to: 'decisions' }).places).toEqual(['decisions']);
+    expect(validateExternalLink({ ...base, applies_to: 'decisions', places: ['source'] }).places).toEqual(['source']);
+    expect(getExternalLinkError({ ...base, applies_to: 'everywhere' })?.code).toBe('invalidPlaces');
+    expect(getExternalLinkError({ ...base, applies_to: null })?.code).toBe('invalidPlaces');
   });
 
   test.each([
@@ -158,7 +174,6 @@ describe('classifySourceValue', () => {
 
 describe('resolveExternalLinks', () => {
   const record: ExternalLinkRecord = {
-    type: 'alert',
     instanceId: 'alpha',
     start: '2026-01-01T10:00:00.000Z',
     stop: '2026-01-01T10:01:00.000Z',
@@ -169,7 +184,7 @@ describe('resolveExternalLinks', () => {
     const links = resolveExternalLinks([
       link(),
       link({ id: 'abuse', name: 'AbuseIPDB', url: 'https://www.abuseipdb.com/check/{{ip}}', description: 'Reputation' }),
-    ], record);
+    ], 'alerts', record);
     expect(links).toEqual([
       {
         id: 'grafana',
@@ -186,17 +201,77 @@ describe('resolveExternalLinks', () => {
       link({ id: 'beta-only', instance_ids: ['beta'] }),
       link({ id: 'alpha-only', instance_ids: ['alpha'] }),
       link({ id: 'decision', url: 'https://example.com/{{decision_id}}' }),
-    ], record).map((entry) => entry.id)).toEqual(['alpha-only']);
-    expect(resolveExternalLinks([link({ instance_ids: ['alpha'] })], { ...record, instanceId: undefined })).toEqual([]);
+    ], 'alerts', record).map((entry) => entry.id)).toEqual(['alpha-only']);
+    expect(resolveExternalLinks([link({ instance_ids: ['alpha'] })], 'alerts', { ...record, instanceId: undefined })).toEqual([]);
   });
 
-  test('offers links on alerts, decisions or both, as configured', () => {
+  test('leaves out disabled links', () => {
+    expect(resolveExternalLinks([link({ id: 'off', enabled: false }), link({ id: 'on' })], 'alerts', record).map((entry) => entry.id)).toEqual(['on']);
+  });
+
+  test('offers links only in their places', () => {
     const links = [
       link({ id: 'both' }),
-      link({ id: 'alerts', applies_to: 'alerts' }),
-      link({ id: 'decisions', applies_to: 'decisions' }),
+      link({ id: 'alerts', places: ['alerts'] }),
+      link({ id: 'decisions', places: ['decisions', 'source'] }),
     ];
-    expect(resolveExternalLinks(links, record).map((entry) => entry.id)).toEqual(['both', 'alerts']);
-    expect(resolveExternalLinks(links, { ...record, type: 'decision' }).map((entry) => entry.id)).toEqual(['both', 'decisions']);
+    expect(resolveExternalLinks(links, 'alerts', record).map((entry) => entry.id)).toEqual(['both', 'alerts']);
+    expect(resolveExternalLinks(links, 'decisions', record).map((entry) => entry.id)).toEqual(['both', 'decisions']);
+    expect(resolveExternalLinks(links, 'source', record).map((entry) => entry.id)).toEqual(['decisions']);
+  });
+});
+
+describe('default links', () => {
+  const urlFor = (id: string, values: ExternalLinkRecord['values']) => (
+    expandExternalLinkUrl(DEFAULT_EXTERNAL_LINKS.find((entry) => entry.id === id)!.url, values)
+  );
+
+  test('can all be saved', () => {
+    for (const entry of DEFAULT_EXTERNAL_LINKS) expect(getExternalLinkError(entry), entry.id).toBeNull();
+  });
+
+  test('know whether they were edited', () => {
+    const { id } = DEFAULT_EXTERNAL_LINKS[0];
+    const original = link({ id, ...defaultExternalLinkInput(id)! });
+    expect(isDefaultExternalLinkEdited(original)).toBe(false);
+    expect(isDefaultExternalLinkEdited({ ...original, enabled: false, places: [...original.places].reverse() })).toBe(false);
+    for (const change of [
+      { name: 'Other' }, { url: 'https://example.com' }, { description: 'Note' },
+      { places: ['source' as const] }, { time_padding_minutes: 0 }, { instance_ids: ['alpha'] },
+    ]) {
+      expect(isDefaultExternalLinkEdited({ ...original, ...change }), JSON.stringify(change)).toBe(true);
+    }
+    expect(isDefaultExternalLinkEdited(link())).toBe(false);
+  });
+
+  test('open the source, location, and AS', () => {
+    expect(urlFor('default-crowdsec-cti', { ip: '192.0.2.1' })).toBe('https://app.crowdsec.net/cti/192.0.2.1');
+    expect(urlFor('default-google-maps', { latitude: 52.5, longitude: -13.4 })).toBe('https://www.google.com/maps?q=52.5,-13.4');
+    expect(urlFor('default-hurricane-electric', { as_number: '64496' })).toBe('https://bgp.he.net/AS64496');
+  });
+
+  test.each([
+    ['crowdsecurity/ssh-bf', 'scenarios/ssh-bf'],
+    ['crowdsecurity/vpatch-test', 'waf-rules/vpatch-test'],
+    ['crowdsecurity/crs-test', 'waf-rules/crs-test'],
+    // Hub items named appsec-* are scenarios, not AppSec rules.
+    ['crowdsecurity/appsec-vpatch', 'scenarios/appsec-vpatch'],
+    ['crowdsecurity/appsec-bot-challenge-too-many-requests', 'scenarios/appsec-bot-challenge-too-many-requests'],
+  ])('open %s in the hub', (scenario, path) => {
+    expect(urlFor('default-crowdsec-hub', scenarioLinkValues(scenario))).toBe(`https://app.crowdsec.net/hub/author/crowdsecurity/${path}`);
+  });
+
+  // Bot detection alert names and the scenario of manual decisions are not hub items.
+  test.each(['crowdsecurity/rejected-browser-submission', 'crowdsecurity/suspicious-browser-submission', 'manual/web-ui', 'invalid', 'a/b/c', '/name', null])(
+    'leave out the hub for %s',
+    (scenario) => {
+      expect(urlFor('default-crowdsec-hub', scenarioLinkValues(scenario))).toBeNull();
+    },
+  );
+
+  test('keeps the other placeholders of the manual decision scenario', () => {
+    expect(scenarioLinkValues('manual/web-ui')).toEqual({
+      scenario: 'manual/web-ui', scenario_author: 'manual', scenario_name: 'web-ui', hub_type: undefined,
+    });
   });
 });

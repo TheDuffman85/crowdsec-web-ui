@@ -647,32 +647,51 @@ Administrators can replace the application name, logo, font, and colors from **S
 
 ### External links
 
-Administrators can add links under **Settings → Links** that open an alert or decision in another tool, such as a Grafana dashboard or an IP reputation lookup. Every user sees them in the alert details and as a row action on **Alerts** and **Decisions**: one link opens directly, several open a menu. Links are stored in the application database and apply to all users.
+Administrators manage the links under **Settings → Links** that open an alert, a decision, or a single value in another tool, such as a Grafana dashboard or an IP reputation lookup. Every user sees them in the places chosen under **Show on**: one link opens directly, several open a menu. Links are stored in the application database and apply to all users.
 
-A link is a URL template. Its placeholders are replaced with the values of the alert or decision:
+| Show on | Where the link appears |
+| --- | --- |
+| Alerts, Decisions | Row action on **Alerts** (also in the alert details) or **Decisions** |
+| IP Inspector | On the inspected address |
+| IP / Range, Location, AS | On that value in the alert details |
+| Scenario | Beside scenario names on **Dashboard**, **Alerts**, **Decisions**, and **Statistics** |
+
+Every link has a switch that disables it for everyone without deleting it.
+
+Every installation has these default links. They can be edited, reordered, and disabled, but not deleted. **Reset to default** undoes the edits to a link; it does not change its position or whether it is enabled.
+
+| Default link | Show on | URL |
+| --- | --- | --- |
+| CrowdSec CTI | IP / Range, IP Inspector | `https://app.crowdsec.net/cti/{{ip}}` |
+| Map | Location | `https://www.google.com/maps?q={{latitude}},{{longitude}}` |
+| AS Lookup | AS | `https://bgp.he.net/AS{{as_number}}` |
+| CrowdSec Hub | Scenario | `https://app.crowdsec.net/hub/author/{{scenario_author}}/{{hub_type}}/{{scenario_name}}` |
+
+A link is a URL template. Its placeholders are replaced with the values of the alert, decision, or inspected address:
 
 | Placeholder | Value |
 | --- | --- |
 | `{{ip}}`, `{{range}}`, `{{value}}`, `{{scope}}` | Source IP address, IP range, source value, and scope (`Ip`, `Range`, ...). For decisions, they come from the decision value. |
 | `{{country}}`, `{{as_number}}`, `{{as_name}}` | Source country code, AS number (alerts only), and AS name |
+| `{{latitude}}`, `{{longitude}}` | Source coordinates (alerts only); empty when CrowdSec reports the position as unknown (`0, 0`) |
 | `{{scenario}}`, `{{target}}`, `{{machine}}` | Scenario, target, and machine |
+| `{{scenario_author}}`, `{{scenario_name}}`, `{{hub_type}}` | The two parts of a scenario such as `crowdsecurity/ssh-bf`, and its CrowdSec Hub section: `scenarios` or `waf-rules`. `{{hub_type}}` is empty for names that are not in the Hub, such as `manual/web-ui`. |
 | `{{instance}}`, `{{instance_name}}` | ID and name of the CrowdSec instance |
 | `{{alert_id}}`, `{{decision_id}}` | Alert ID; decision ID (decisions only) |
 | `{{from_ms}}`, `{{to_ms}}`, `{{from_s}}`, `{{to_s}}`, `{{from_iso}}`, `{{to_iso}}` | Time range in Unix milliseconds, Unix seconds, or ISO 8601 |
 
-- **Show on** offers a link on alerts and decisions, on alerts only, or on decisions only.
+- An inspected address only fills `{{ip}}`, `{{value}}`, and `{{scope}}`, and a scenario on **Dashboard** or **Statistics** only the scenario placeholders. The instance is filled in as well when a single one is selected or only one is visible.
 - The time range runs from the first to the last event of an alert, or from the creation of a decision, widened by the link's **time padding** (default 15 minutes) on both sides. A grouped session runs from when its first alert started to when its last alert ended, and `{{machine}}` is only filled in when all of its alerts come from the same machine.
 - Values are URL-encoded, so they cannot change the structure of the URL. An IPv6 address in the host part is put in brackets.
 - A link is not offered where a placeholder it uses has no value, for example `{{ip}}` on a decision for a country or `{{decision_id}}` on an alert.
 - The URL must start with a scheme, such as `https://`. `javascript:`, `data:`, `vbscript:`, `file:`, and `blob:` links are rejected.
-- With several instances, a link can be limited to some of them. Users limited to some instances only see links for those instances.
+- With several instances, a link can be limited to some of them. Where a value covers several instances, such as on **Dashboard** with all instances selected, only links for all instances are offered. Users limited to some instances only see links for those instances.
 
 Examples:
 
 ```text
 https://grafana.example.com/d/crowdsec-logs/crowdsec?var-instance={{instance}}&var-ip={{ip}}&from={{from_ms}}&to={{to_ms}}
 https://www.abuseipdb.com/check/{{ip}}
-https://app.crowdsec.net/cti/{{ip}}
 ```
 
 ### Alert Source Filtering

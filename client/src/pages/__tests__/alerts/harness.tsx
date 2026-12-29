@@ -5,6 +5,8 @@ import * as api from '../../../lib/api';
 import { compileAlertSearch } from '../../../../../shared/search';
 import { I18nContext, type I18nContextValue, type TranslationValues } from '../../../lib/i18n';
 import en from '../../../locales/en.json';
+import { resetExternalLinksCache } from '../../../lib/externalLinks';
+import { DEFAULT_EXTERNAL_LINKS } from '../../../../../shared/external-links';
 
 const largeDecisionList = Array.from({ length: 75 }, (_, index) => ({
   id: 1000 + index,
@@ -254,6 +256,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Serves the links every installation starts with. */
+function installDefaultExternalLinks() {
+  resetExternalLinksCache();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (String(input).includes('/api/external-links')
+    ? Response.json({
+      links: DEFAULT_EXTERNAL_LINKS.map((link) => ({
+        ...link, description: null, time_padding_minutes: 15, instance_ids: null, enabled: true, created_at: '', updated_at: '',
+      })),
+    })
+    : Response.json({ error: 'not found' }, { status: 404 }))));
+}
+
 function installControlledIntersectionObserver() {
   const callbacks: Array<() => void> = [];
 
@@ -304,4 +318,4 @@ function setRefreshSignalMock(value: number): void {
   refreshSignalMock = value;
 }
 
-export { largeDecisionList, setLastUpdatedMock, refreshSignalMock, createDefaultConfigResponse, translateEnglish, chineseI18nValue, toPaginatedAlerts, toPaginatedDecisions, installControlledIntersectionObserver, createDeferred, flushAlertSearchDebounce, getVisibleColumnHeaderNames, setRefreshSignalMock };
+export { installDefaultExternalLinks, largeDecisionList, setLastUpdatedMock, refreshSignalMock, createDefaultConfigResponse, translateEnglish, chineseI18nValue, toPaginatedAlerts, toPaginatedDecisions, installControlledIntersectionObserver, createDeferred, flushAlertSearchDebounce, getVisibleColumnHeaderNames, setRefreshSignalMock };

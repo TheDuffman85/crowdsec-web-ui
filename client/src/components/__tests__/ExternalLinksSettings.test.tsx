@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { ExternalLinksSettings } from '../ExternalLinksSettings';
 import { refreshExternalLinks, resetExternalLinksCache } from '../../lib/externalLinks';
-import type { ExternalLink } from '../../../../shared/external-links';
+import { DEFAULT_EXTERNAL_LINKS, type ExternalLink } from '../../../../shared/external-links';
 
 afterEach(() => {
     // Unmounts first, so forgetting the shared links does not update a rendered tab.
@@ -20,9 +20,10 @@ function storedLink(overrides: Partial<ExternalLink> = {}): ExternalLink {
         name: 'Grafana',
         url: 'https://grafana.example.com/?ip={{ip}}',
         description: 'Logs around the alert',
-        applies_to: 'all',
+        places: ['alerts', 'decisions'],
         time_padding_minutes: 15,
         instance_ids: null,
+        enabled: true,
         created_at: '',
         updated_at: '',
         ...overrides,
@@ -47,7 +48,7 @@ function installApi(initial: ExternalLink[]) {
             return Response.json({ links });
         }
         if (method === 'PUT') {
-            const id = path.split('/').at(-1);
+            const id = path.split('/external-links/')[1].split('/')[0];
             links = links.map((link) => (link.id === id ? { ...link, ...(body as Partial<ExternalLink>) } : link));
             return Response.json(links.find((link) => link.id === id));
         }
@@ -82,13 +83,13 @@ const requests = (fetchMock: ReturnType<typeof installApi>, method: string) => f
 
 describe('ExternalLinksSettings', () => {
     test('lists the configured links', async () => {
-        installApi([storedLink(), storedLink({ id: 'abuse', name: 'AbuseIPDB', description: null, applies_to: 'decisions', instance_ids: ['beta'], time_padding_minutes: 0 })]);
+        installApi([storedLink(), storedLink({ id: 'abuse', name: 'AbuseIPDB', description: null, places: ['decisions', 'ip_inspector', 'source'], instance_ids: ['beta'], time_padding_minutes: 0 })]);
         await renderSettings();
         const list = await screen.findByTestId('external-links-list');
         expect(within(list).getByText('Grafana')).toBeInTheDocument();
         expect(within(list).getByText('Logs around the alert')).toBeInTheDocument();
-        expect(within(list).getByText('Alerts and decisions · Time padding: 15 min · All instances')).toBeInTheDocument();
-        expect(within(list).getByText('Decisions only · Time padding: 0 min · Instances: Customer B')).toBeInTheDocument();
+        expect(within(list).getByText('Alerts, Decisions · Time padding: 15 min · All instances')).toBeInTheDocument();
+        expect(within(list).getByText('Decisions, IP Inspector, IP / Range · Time padding: 0 min · Instances: Customer B')).toBeInTheDocument();
     });
 
     test('adds a link built with the placeholder buttons', async () => {
@@ -108,6 +109,7 @@ describe('ExternalLinksSettings', () => {
         expect(within(dialog).getByRole('checkbox', { name: 'Alerts' })).toBeChecked();
         expect(within(dialog).getByRole('checkbox', { name: 'Decisions' })).toBeChecked();
         await user.click(within(dialog).getByRole('checkbox', { name: 'Alerts' }));
+        await user.click(within(dialog).getByRole('checkbox', { name: 'Scenario' }));
         await user.click(within(dialog).getByLabelText('All instances'));
         await user.click(within(dialog).getByLabelText('Customer A'));
         await user.click(within(dialog).getByRole('button', { name: 'Save' }));
@@ -119,17 +121,17 @@ describe('ExternalLinksSettings', () => {
                 name: 'AbuseIPDB',
                 url: 'https://www.abuseipdb.com/check/{{ip}}',
                 description: null,
-                applies_to: 'decisions',
+                places: ['decisions', 'scenario'],
                 time_padding_minutes: 15,
                 instance_ids: ['beta'],
             },
         }]);
         expect(showToast).toHaveBeenCalledWith('External link "AbuseIPDB" added', 'success');
-        expect(await screen.findByText('Decisions only · Time padding: 15 min · Instances: Customer B')).toBeInTheDocument();
+        expect(await screen.findByText('Decisions, Scenario · Time padding: 15 min · Instances: Customer B')).toBeInTheDocument();
     });
 
-    test('cannot save a link shown neither on alerts nor on decisions', async () => {
-        const api = installApi([storedLink({ applies_to: 'alerts' })]);
+    test('cannot save a link without a place', async () => {
+        const api = installApi([storedLink({ places: ['alerts'] })]);
         await renderSettings();
         const user = userEvent.setup();
         await user.click(await screen.findByRole('button', { name: 'Edit Grafana' }));
@@ -138,14 +140,14 @@ describe('ExternalLinksSettings', () => {
         expect(within(dialog).getByRole('checkbox', { name: 'Decisions' })).not.toBeChecked();
 
         await user.click(within(dialog).getByRole('checkbox', { name: 'Alerts' }));
-        expect(within(dialog).getByRole('alert')).toHaveTextContent('Choose whether the link is offered on alerts, decisions, or both.');
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('Choose at least one place where the link is offered.');
         expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
 
         await user.click(within(dialog).getByRole('checkbox', { name: 'Decisions' }));
         expect(within(dialog).queryByRole('alert')).toBeNull();
         await user.click(within(dialog).getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-        expect(requests(api, 'PUT')).toEqual([{ path: expect.stringContaining('/grafana'), body: expect.objectContaining({ applies_to: 'decisions' }) }]);
+        expect(requests(api, 'PUT')).toEqual([{ path: expect.stringContaining('/grafana'), body: expect.objectContaining({ places: ['decisions'] }) }]);
     });
 
     test('explains a link that cannot be saved without sending it', async () => {
@@ -190,5 +192,72 @@ describe('ExternalLinksSettings', () => {
         await user.click(within(confirm).getByRole('button', { name: 'Delete' }));
         await waitFor(() => expect(screen.queryByText('AbuseIPDB')).toBeNull());
         expect(requests(api, 'DELETE')).toEqual([{ path: expect.stringMatching(/\/api\/external-links\/abuse$/), body: undefined }]);
+    });
+
+    test('turns links off and on', async () => {
+        const api = installApi([storedLink()]);
+        await renderSettings();
+        const user = userEvent.setup();
+        const toggle = screen.getByRole('switch', { name: 'Grafana' });
+        expect(toggle).toBeChecked();
+        await user.click(toggle);
+        await waitFor(() => expect(toggle).not.toBeChecked());
+        await user.click(toggle);
+        await waitFor(() => expect(toggle).toBeChecked());
+        expect(requests(api, 'PUT')).toEqual([false, true].map((enabled) => (
+            { path: expect.stringMatching(/\/external-links\/grafana\/enabled$/), body: { enabled } }
+        )));
+    });
+
+    test('keeps later changes when earlier ones are answered slowly', async () => {
+        const api = installApi([storedLink(), storedLink({ id: 'abuse', name: 'AbuseIPDB' }), storedLink({ id: 'other', name: 'Other' })]);
+        await renderSettings();
+        const user = userEvent.setup();
+        const answer = api.getMockImplementation()!;
+        const release: (() => void)[] = [];
+        api.mockImplementation(async (input, init) => {
+            if (String(input).endsWith('/order')) await new Promise<void>((resolve) => { release.push(resolve); });
+            return answer(input, init);
+        });
+        const names = () => screen.getAllByRole('button', { name: /^Reorder / })
+            .map((handle) => handle.getAttribute('aria-label')!.replace(/^Reorder (.+);.*$/, '$1'));
+
+        screen.getByRole('button', { name: 'Reorder Grafana; use the arrow keys to move it' }).focus();
+        await user.keyboard('{ArrowDown}');
+        await user.keyboard('{ArrowDown}');
+        await user.click(screen.getByRole('switch', { name: 'Grafana' }));
+        expect(names()).toEqual(['AbuseIPDB', 'Other', 'Grafana']);
+        await waitFor(() => expect(release).toHaveLength(1));
+
+        // The first order is confirmed; the second one stays shown while it is sent.
+        await act(async () => release[0]());
+        await waitFor(() => expect(release).toHaveLength(2));
+        expect(names()).toEqual(['AbuseIPDB', 'Other', 'Grafana']);
+
+        await act(async () => release[1]());
+        await waitFor(() => expect(screen.getByRole('switch', { name: 'Grafana' })).not.toBeChecked());
+        expect(names()).toEqual(['AbuseIPDB', 'Other', 'Grafana']);
+        expect(requests(api, 'PUT').map(({ path }) => path.split('/').at(-1))).toEqual(['order', 'order', 'enabled']);
+    });
+
+    test('resets edited default links instead of deleting them', async () => {
+        const [cti, map] = DEFAULT_EXTERNAL_LINKS.map((link) => storedLink({ ...link, description: null }));
+        const api = installApi([{ ...cti, name: 'Edited', url: 'https://example.com' }, map, storedLink()]);
+        await renderSettings();
+        const user = userEvent.setup();
+        expect(screen.queryByRole('button', { name: 'Delete Edited' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Delete Grafana' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Reset Grafana to default' })).toBeNull();
+        // Nothing to reset on a link that was not edited.
+        expect(screen.getByRole('button', { name: `Reset ${map.name} to default` })).toBeDisabled();
+
+        await user.click(screen.getByRole('button', { name: 'Reset Edited to default' }));
+        const confirm = screen.getByRole('dialog', { name: 'Reset to default' });
+        await user.click(within(confirm).getByRole('button', { name: 'Reset' }));
+        expect(await screen.findByText(cti.name)).toBeInTheDocument();
+        expect(requests(api, 'PUT')).toEqual([{
+            path: expect.stringMatching(new RegExp(`/external-links/${cti.id}$`)),
+            body: { name: cti.name, url: cti.url, description: null, places: cti.places, time_padding_minutes: 15, instance_ids: null },
+        }]);
     });
 });

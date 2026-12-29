@@ -7,14 +7,15 @@ import * as api from '../../../lib/api';
 import { Decisions } from '../../Decisions';
 import { resetExternalLinksCache } from '../../../lib/externalLinks';
 
-const link = (id: string, name: string, url: string, appliesTo = 'all') => ({
+const link = (id: string, name: string, url: string, places = ['alerts', 'decisions']) => ({
     id,
     name,
     url,
     description: id === 'decision' ? 'Look the decision up' : null,
-    applies_to: appliesTo,
+    places,
     time_padding_minutes: 15,
     instance_ids: null,
+    enabled: true,
     created_at: '',
     updated_at: '',
 });
@@ -40,7 +41,7 @@ describe('Decisions page external links', () => {
         });
         installLinks([
             link('decision', 'Lookup', 'https://example.com/decision/{{decision_id}}?ip={{ip}}&alert={{alert_id}}'),
-            link('alerts', 'Alert logs', 'https://example.com/logs?ip={{ip}}', 'alerts'),
+            link('alerts', 'Alert logs', 'https://example.com/logs?ip={{ip}}', ['alerts']),
         ]);
         render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
 
@@ -66,5 +67,20 @@ describe('Decisions page external links', () => {
             'https://www.abuseipdb.com/check/5.6.7.8',
         ]);
         expect(menu).toHaveTextContent('Look the decision up');
+    });
+
+    test('links the scenario in the compact phone view', async () => {
+        vi.stubGlobal('matchMedia', (query: string) => ({
+            matches: query === '(width < 40rem)',
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+        }));
+        installLinks([link('hub', 'Hub', 'https://example.com/{{scenario_name}}?decision={{decision_id}}', ['scenario'])]);
+        render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+
+        const row = (await screen.findByText('1.2.3.4')).closest('tr')!;
+        const scenarioLink = await within(row).findByRole('link', { name: 'Open in Hub' });
+        expect(scenarioLink.getAttribute('href')).toMatch(/^https:\/\/example\.com\/[\w-]+\?decision=10$/);
+        expect(scenarioLink).toHaveClass('relative');
     });
 });

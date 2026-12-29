@@ -3,6 +3,7 @@ import { Navigate, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Info, ListChecks, ScanSearch, Search } from 'lucide-react';
 import { isInspectorIp } from '../../../shared/search';
 import { AlertLink } from '../components/AlertLink';
+import { ExternalLinkValue } from '../components/ExternalLinksMenu';
 import { InstanceIcon } from '../components/InstanceIcon';
 import { Badge } from '../components/ui/Badge';
 import { Card, CardHeader } from '../components/ui/Card';
@@ -11,6 +12,7 @@ import { setAlertInstance } from '../lib/alertLocation';
 import { inspectIp } from '../lib/api';
 import { useDateTime } from '../lib/dateTime';
 import { formatRemainingDuration } from '../lib/decisionExpiration';
+import { inspectionExternalLinkRecord, useRefreshExternalLinks, useResolvedExternalLinks } from '../lib/externalLinks';
 import { useI18n } from '../lib/i18n';
 import { readInstanceScope } from '../lib/instanceScope';
 import type { IpInspection } from '../types';
@@ -116,6 +118,7 @@ function Results({ data, scope }: { data: IpInspection; scope: string }) {
   const decisions = instances.flatMap((instance) => instance.decisions);
   const simulated = decisions.filter((decision) => decision.simulated).length;
   const hasActive = decisions.length > 0;
+  const links = useResolvedExternalLinks('ip_inspector', inspectionExternalLinkRecord(data));
   useEffect(() => {
     if (!hasActive) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -125,7 +128,9 @@ function Results({ data, scope }: { data: IpInspection; scope: string }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 pt-2">
-        <h2 className="me-auto w-full wrap-anywhere font-mono text-lg font-semibold sm:w-auto" dir="ltr">{data.ip}</h2>
+        <h2 className="me-auto w-full font-mono text-lg font-semibold sm:w-auto" dir="ltr">
+          <ExternalLinkValue links={links} label={data.ip} iconSize={16} wrap>{data.ip}</ExternalLinkValue>
+        </h2>
         <Badge variant="secondary">{t('components.worldMap.activeDecisions')} · {decisions.length - simulated}</Badge>
         {simulated > 0 && <Badge variant="info">{t('pages.dashboard.simulation')} · {simulated}</Badge>}
       </div>
@@ -172,6 +177,7 @@ function Lookup({ ip, scope }: { ip: string; scope: string }) {
 export function IpInspector() {
   const { t } = useI18n();
   const { ipInspectorEnabled, lapiConnections } = useRefresh();
+  useRefreshExternalLinks();
   const [params, setParams] = useSearchParams();
   const ip = params.get('ip')?.trim() || '';
   // The sidebar adds the saved instance to the URL later; use it now so other instances are not asked first.
