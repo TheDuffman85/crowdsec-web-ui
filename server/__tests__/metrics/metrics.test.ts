@@ -120,6 +120,83 @@ cs_parsing_time_seconds_sum{source="/var/log/auth.log",type="syslog"} 0.25
     expect(summary.appsecChallenges).toEqual([]);
   });
 
+  test('merges parser node counters that CrowdSec splits across stages', () => {
+    // Captured from CrowdSec v1.8.3. A nested node with `onsuccess: next_stage` advances the event,
+    // so the parent's success is labelled with the following stage.
+    const { parserNodes } = summarizeCrowdsecMetrics(parsePrometheusText(`
+cs_node_hits_ko_total{acquis_type="apache2",name="child-crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 60
+cs_node_hits_ko_total{acquis_type="apache2",name="crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 10
+cs_node_hits_ko_total{acquis_type="nginx",name="child-crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 90
+cs_node_hits_ko_total{acquis_type="nginx",name="crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 10
+cs_node_hits_ko_total{acquis_type="npmplus",name="ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s01-parse",type="file"} 20
+cs_node_hits_ko_total{acquis_type="npmplus",name="child-ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s01-parse",type="file"} 100
+cs_node_hits_ok_total{acquis_type="apache2",name="child-child-crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 40
+cs_node_hits_ok_total{acquis_type="apache2",name="child-crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 90
+cs_node_hits_ok_total{acquis_type="apache2",name="child-crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s02-enrich",type="file"} 40
+cs_node_hits_ok_total{acquis_type="apache2",name="crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s02-enrich",type="file"} 130
+cs_node_hits_ok_total{acquis_type="nginx",name="child-child-crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 30
+cs_node_hits_ok_total{acquis_type="nginx",name="child-crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 90
+cs_node_hits_ok_total{acquis_type="nginx",name="crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 60
+cs_node_hits_ok_total{acquis_type="nginx",name="crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s02-enrich",type="file"} 30
+cs_node_hits_ok_total{acquis_type="npmplus",name="ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s02-enrich",type="file"} 80
+cs_node_hits_ok_total{acquis_type="npmplus",name="child-ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s01-parse",type="file"} 80
+cs_node_hits_total{acquis_type="apache2",name="child-child-crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 40
+cs_node_hits_total{acquis_type="apache2",name="child-crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 190
+cs_node_hits_total{acquis_type="apache2",name="crowdsecurity/apache2-logs",source="/logs/apache2.log",stage="s01-parse",type="file"} 140
+cs_node_hits_total{acquis_type="nginx",name="child-child-crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 30
+cs_node_hits_total{acquis_type="nginx",name="child-crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 180
+cs_node_hits_total{acquis_type="nginx",name="crowdsecurity/nginx-logs",source="/logs/nginx.log",stage="s01-parse",type="file"} 100
+cs_node_hits_total{acquis_type="npmplus",name="ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s01-parse",type="file"} 100
+cs_node_hits_total{acquis_type="npmplus",name="child-ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s01-parse",type="file"} 180
+`));
+
+    // Expected counts are the ones `cscli metrics show parsers` reports for the same run.
+    const rows = parserNodes.map((node) => [node.name, node.stage, node.processed, node.parsedOk, node.parsedKo, node.successRate]);
+    expect(rows).toHaveLength(8);
+    expect(rows).toEqual(expect.arrayContaining([
+      ['ZoeyVid/npmplus-logs', 's01-parse', 100, 80, 20, 80 / 100],
+      ['child-ZoeyVid/npmplus-logs', 's01-parse', 180, 80, 100, 80 / 180],
+      ['crowdsecurity/nginx-logs', 's01-parse', 100, 90, 10, 90 / 100],
+      ['child-crowdsecurity/nginx-logs', 's01-parse', 180, 90, 90, 90 / 180],
+      ['child-child-crowdsecurity/nginx-logs', 's01-parse', 30, 30, 0, 1],
+      ['crowdsecurity/apache2-logs', 's01-parse', 140, 130, 10, 130 / 140],
+      ['child-crowdsecurity/apache2-logs', 's01-parse', 190, 130, 60, 130 / 190],
+      ['child-child-crowdsecurity/apache2-logs', 's01-parse', 40, 40, 0, 1],
+    ]));
+  });
+
+  test('keeps parser nodes of different endpoints, sources, and acquisition types separate when merging stages', () => {
+    const nodeSamples = (sourceId: string, source: string, acquisType: string, processed: number, ok: number) => parsePrometheusText(`
+cs_node_hits_ok_total{acquis_type="${acquisType}",name="ZoeyVid/npmplus-logs",source="${source}",stage="s02-enrich",type="file"} ${ok}
+cs_node_hits_total{acquis_type="${acquisType}",name="ZoeyVid/npmplus-logs",source="${source}",stage="s01-parse",type="file"} ${processed}
+`).map((sample) => ({ ...sample, source_id: sourceId }));
+
+    const { parserNodes } = summarizeCrowdsecMetrics([
+      ...nodeSamples('agent-1', '/logs/a.log', 'npmplus', 40, 40),
+      ...nodeSamples('agent-2', '/logs/a.log', 'npmplus', 30, 15),
+      ...nodeSamples('agent-1', '/logs/b.log', 'npmplus', 20, 5),
+      ...nodeSamples('agent-1', '/logs/a.log', 'npmplus-custom', 10, 1),
+    ]);
+
+    expect(parserNodes.map((node) => [node.source_id, node.source, node.acquisType, node.stage, node.processed, node.parsedOk])).toEqual([
+      ['agent-1', '/logs/a.log', 'npmplus', 's01-parse', 40, 40],
+      ['agent-2', '/logs/a.log', 'npmplus', 's01-parse', 30, 15],
+      ['agent-1', '/logs/b.log', 'npmplus', 's01-parse', 20, 5],
+      ['agent-1', '/logs/a.log', 'npmplus-custom', 's01-parse', 10, 1],
+    ]);
+  });
+
+  test('reports the earliest stage when a later stage is aggregated first', () => {
+    // Without a hits sample, the s02-enrich success creates the node before the s01-parse failure is read.
+    const { parserNodes } = summarizeCrowdsecMetrics(parsePrometheusText(`
+cs_node_hits_ok_total{acquis_type="npmplus",name="ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s02-enrich",type="file"} 3
+cs_node_hits_ko_total{acquis_type="npmplus",name="ZoeyVid/npmplus-logs",source="/logs/npmplus.log",stage="s01-parse",type="file"} 1
+`));
+
+    expect(parserNodes).toHaveLength(1);
+    expect(parserNodes[0]).toMatchObject({ stage: 's01-parse', processed: 0, parsedOk: 3, parsedKo: 1, successRate: 0.75 });
+  });
+
   test('summarizes the AppSec bot-detection challenge funnel per engine', () => {
     const summary = summarizeCrowdsecMetrics(parsePrometheusText(`
 cs_appsec_challenge_requested_total{source="10.0.0.2",appsec_engine="web"} 120
