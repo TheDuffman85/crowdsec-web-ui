@@ -156,7 +156,7 @@ User management rejects changes to the signed-in user's own account and to OIDC 
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| GET | `/api/config` | Runtime UI config, LAPI status, sync status, simulation setting, time settings, manual refresh and IP Inspector availability, metrics availability, metrics sidebar preference, permissions, each instance's effective manual decision scenarios (`manual_decision_scenarios`), the configured and Settings-managed scenario lists (`manual_decision_scenario_settings`), the duration the Add Decision form starts with (`manual_decision_default_duration`), and the settings that the application config locks (`managed_settings`, mapping `refresh_interval`, `manual_refresh_enabled`, `ip_inspector_enabled` and `manual_decision_default_duration` to `{ path, env? }` like `/api/auth/settings`). |
+| GET | `/api/config` | Runtime UI config, LAPI status, sync status, simulation setting, time settings, manual refresh and IP Inspector availability, metrics availability, metrics sidebar preference, permissions, each instance's effective manual decision scenarios (`manual_decision_scenarios`), alert deletions its LAPI refuses (`blocked_alert_deletions` with `queued`, `reason` and `last_requested_at`, the time of the newest waiting deletion; only for users who can delete alerts), the configured and Settings-managed scenario lists (`manual_decision_scenario_settings`), the duration the Add Decision form starts with (`manual_decision_default_duration`), and the settings that the application config locks (`managed_settings`, mapping `refresh_interval`, `manual_refresh_enabled`, `ip_inspector_enabled` and `manual_decision_default_duration` to `{ path, env? }` like `/api/auth/settings`). |
 | GET | `/api/instances` | Configured instance identities, LAPI and synchronization status, metrics endpoint identities, per-instance overrides, effective manual decision scenarios (`manual_decision_scenarios`), and aggregate availability. |
 | PUT | `/api/config/metrics-sidebar` | Save the metrics sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. |
 | PUT | `/api/config/allowlists-sidebar` | Save the allowlists sidebar preference. Body: `{ "visible": true }`. With dashboard authentication it is saved for the signed-in user; otherwise for the instance. Editable in read-only mode. |
@@ -460,6 +460,7 @@ Server messages are JSON:
 | --- | --- | --- |
 | `ready` | `updated_at` | Initial cache timestamp after connection. |
 | `cache-updated` | `updated_at`, `instance_ids` | Signals that one or more instance caches changed. |
+| `config-changed` | `instance_ids` | Signals that `/api/config` changed for these instances, for example because LAPI started or stopped refusing alert deletions. |
 | `heartbeat` | `sent_at` | Sent every 30 seconds alongside the WebSocket ping. |
 
 ## Notifications

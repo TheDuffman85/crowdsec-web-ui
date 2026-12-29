@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { BlockedAlertDeletionInstance } from '../../types';
 import { Layout } from '../Layout';
 
 vi.mock('../Sidebar', () => ({
@@ -13,9 +14,10 @@ vi.mock('../Sidebar', () => ({
 let connections: Record<string, boolean> = {};
 let manualRefreshEnabled = true;
 let syncWarningVisible = false;
+let blockedAlertDeletions: BlockedAlertDeletionInstance[] = [];
 const lastUpdated = new Date(2026, 0, 1, 15, 4, 5);
 vi.mock('../../contexts/useRefresh', () => ({
-  useRefresh: () => ({ lapiConnections: connections, manualRefreshEnabled, syncWarningVisible, lastUpdated }),
+  useRefresh: () => ({ lapiConnections: connections, manualRefreshEnabled, syncWarningVisible, blockedAlertDeletions, lastUpdated }),
 }));
 
 vi.mock('../../contexts/useSyncStatus', () => ({
@@ -38,7 +40,7 @@ function renderLayout(initialEntries: Parameters<typeof MemoryRouter>[0]['initia
     <MemoryRouter initialEntries={initialEntries}>
       <Routes>
         <Route element={<Layout />}>
-          <Route path="/" element={<LocationState />} />
+          <Route path="*" element={<LocationState />} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -50,6 +52,7 @@ describe('Layout sidebar state', () => {
     connections = {};
     manualRefreshEnabled = true;
     syncWarningVisible = false;
+    blockedAlertDeletions = [];
     localStorage.clear();
   });
 
@@ -80,6 +83,15 @@ describe('Layout sidebar state', () => {
     if (shown) expect(warning).toBeInTheDocument();
     else expect(warning).not.toBeInTheDocument();
   });
+
+  test.each([['/', true], ['/alerts', true], ['/decisions', false], ['/settings', false]])(
+    'shows refused alert deletions on %s: %s',
+    (path, shown) => {
+      blockedAlertDeletions = [{ instanceId: 'home', instanceName: 'Home', queued: 2, reason: 'access forbidden from this IP', lastRequestedAt: '2026-12-29T10:00:00.000Z' }];
+      renderLayout([path]);
+      expect(screen.queryAllByText(/Home refuses to delete alerts/)).toHaveLength(shown ? 1 : 0);
+    },
+  );
 
   test('shows only the selected instance LAPI status', () => {
     connections = { primary: true, secondary: false };

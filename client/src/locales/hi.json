@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "नवीनतम विंडो",
   "components.sidebar.unreadNotifications": "{count} अपठित सूचनाएं",
   "components.sidebar.updateAvailable": "अपडेट उपलब्ध है",
+  "components.blockedAlertDeletions.message": "{instance} अलर्ट हटाने से इनकार कर रहा है: {reason}। यहाँ हटाए गए अलर्ट जो CrowdSec में अब भी मौजूद हैं: {count}।",
+  "components.blockedAlertDeletions.hint": "CrowdSec कॉन्फ़िगरेशन में api.server.trusted_ips में इस वेब UI का पता जोड़ें और CrowdSec को रीस्टार्ट करें। इसके बाद कतार में लगे अलर्ट अपने आप हटने लगेंगे।",
   "components.syncIncomplete.instances": "{instances} का पिछला सिंक पूरा नहीं हुआ। सिंक सफल होने तक खोज और गिनती में उनके कुछ रिकॉर्ड छूट सकते हैं।",
   "components.syncIncomplete.single": "पिछला सिंक पूरा नहीं हुआ। सिंक सफल होने तक खोज और गिनती में कुछ रिकॉर्ड छूट सकते हैं।",
   "components.syncOverlay.description": "डेटा प्राप्त होने तक प्रतीक्षा करें...",

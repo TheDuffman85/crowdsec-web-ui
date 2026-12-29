@@ -493,7 +493,13 @@ export async function checkAllowlist(value: string, instanceScope: string): Prom
     );
 }
 
-export async function fetchConfig(): Promise<ConfigResponse> {
+/** With `fresh`, does not reuse a recent or running read, which may be older than a change the server announced. */
+export async function fetchConfig({ fresh = false }: { fresh?: boolean } = {}): Promise<ConfigResponse> {
+    if (fresh) {
+        const url = apiUrl('/api/config');
+        inFlightGetRequests.delete(url);
+        recentGetResponses.delete(url);
+    }
     return fetchJson<ConfigResponse>('/api/config', undefined, 'Failed to fetch config');
 }
 

@@ -28,6 +28,7 @@ describe('alert deletion pause after a 403 from LAPI', () => {
   let edge: ReturnType<typeof createClient>;
   let errors: string[];
   let config: { deletionQueueMaxAgeMs: number };
+  let publishConfigChange: ReturnType<typeof vi.fn>;
 
   const queue = (instanceId: string, ids: number[], decisionIds: string[] = []) => {
     for (const id of ids) database.queueAlertDeletion(`${instanceId}\u0000${id}`, decisionIds, new Date().toISOString());
@@ -49,6 +50,7 @@ describe('alert deletion pause after a 403 from LAPI', () => {
       pendingAlertDeletionRerunRequested: false,
       pendingAlertDeletionStopped: false,
     };
+    publishConfigChange = vi.fn();
     config = {
       instances: [{ id: 'home', name: 'Home', sync: {} }, { id: 'edge', name: 'Edge', sync: {} }],
       bouncerPropagationDelayMs: 0,
@@ -62,6 +64,7 @@ describe('alert deletion pause after a 403 from LAPI', () => {
       getIntervalName,
       lapiClient: home,
       lapiClients: new Map([['home', home], ['edge', edge]]),
+      publishConfigChange,
       queryWorker: {},
       state,
       syncWorker: { runExclusive: async (operation: () => unknown) => operation() },
@@ -94,6 +97,7 @@ describe('alert deletion pause after a 403 from LAPI', () => {
     expect(errors[0]).toContain('trusted_ips');
     expect(getRow('home', 1)?.last_error).toBe(`HTTP 403: Forbidden (${REFUSAL})`);
     expect(database.getPendingAlertDeletions()).toHaveLength(50);
+    expect(service.getBlockedAlertDeletions('home')).toEqual({ queued: 50, reason: REFUSAL, last_requested_at: getRow('home', 1)?.requested_at });
 
     await vi.advanceTimersByTimeAsync(23 * HOUR_MS);
 
@@ -109,6 +113,7 @@ describe('alert deletion pause after a 403 from LAPI', () => {
     // The maximum queue age still ends the retries during a pause.
     await vi.advanceTimersByTimeAsync(HOUR_MS);
     expect(database.getPendingAlertDeletions()).toEqual([]);
+    expect(service.getBlockedAlertDeletions('home')).toBeUndefined();
     expect(getRow('home', 50)?.last_error).toContain('Maximum deletion queue age of 1d exceeded');
   });
 
@@ -120,6 +125,11 @@ describe('alert deletion pause after a 403 from LAPI', () => {
 
     queue('home', [11], ['110']);
     queue('edge', [1, 2]);
+    // Another instance's queue is not counted, also not one whose ID starts the same.
+    queue('home2', [1]);
+    expect(service.getBlockedAlertDeletions('home')?.queued).toBe(11);
+    expect(service.getBlockedAlertDeletions('edge')).toBeUndefined();
+    database.completeAlertDeletion('home2\u00001', new Date().toISOString());
     await service.processPendingAlertDeletions('new request');
 
     expect(home.deleteAlert).toHaveBeenCalledTimes(attempts);
@@ -132,6 +142,7 @@ describe('alert deletion pause after a 403 from LAPI', () => {
 
     expect(home.deleteAlert).toHaveBeenCalledTimes(11);
     expect(database.getPendingAlertDeletions()).toEqual([]);
+    expect(service.getBlockedAlertDeletions('home')).toBeUndefined();
 
     // A later refusal starts with the short delay again.
     home.deleteAlert.mockReset().mockRejectedValue(lapiError(403, 'Forbidden', { message: REFUSAL }));
@@ -206,6 +217,60 @@ describe('alert deletion pause after a 403 from LAPI', () => {
     // The pause is over, but it must not turn the retries into a loop.
     await vi.advanceTimersByTimeAsync(19_000);
     expect(home.deleteAlert).toHaveBeenCalledTimes(2);
+  });
+
+  test('publishes when an instance starts or stops refusing and when its count changes', async () => {
+    home.deleteAlert.mockRejectedValue(lapiError(403, 'Forbidden', { message: REFUSAL }));
+    queue('home', range(1, 10));
+    queue('edge', [1]);
+    await service.processPendingAlertDeletions('test');
+    expect(publishConfigChange.mock.calls).toEqual([[['home']]]);
+
+    // Another refusal of the same alerts changes nothing.
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(publishConfigChange).toHaveBeenCalledTimes(1);
+
+    queue('home', [11]);
+    await service.processPendingAlertDeletions('test');
+    expect(publishConfigChange).toHaveBeenCalledTimes(2);
+
+    const blocked: unknown[] = [];
+    publishConfigChange.mockClear().mockImplementation(() => blocked.push(service.getBlockedAlertDeletions('home')));
+    home.deleteAlert.mockReset().mockResolvedValue({ message: 'Deleted' });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(database.getPendingAlertDeletions()).toEqual([]);
+    expect(blocked).toEqual([undefined]);
+  });
+
+  test('publishes a new deletion although another alert expired and the count stayed the same', async () => {
+    config.deletionQueueMaxAgeMs = 60_000;
+    home.deleteAlert.mockRejectedValue(lapiError(403, 'Forbidden', { message: REFUSAL }));
+    queue('home', [1]);
+    await service.processPendingAlertDeletions('test');
+    const before = service.getBlockedAlertDeletions('home');
+    publishConfigChange.mockClear();
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    queue('home', [2]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const after = service.getBlockedAlertDeletions('home');
+    expect([before?.queued, after?.queued]).toEqual([1, 1]);
+    expect(Date.parse(after!.last_requested_at) - Date.parse(before!.last_requested_at)).toBe(59_999);
+    expect(publishConfigChange).toHaveBeenCalled();
+  });
+
+  test('publishes when the refused alerts expire', async () => {
+    config.deletionQueueMaxAgeMs = 60_000;
+    home.deleteAlert.mockRejectedValue(lapiError(403, 'Forbidden', { message: REFUSAL }));
+    queue('home', [1]);
+    await service.processPendingAlertDeletions('test');
+    publishConfigChange.mockClear();
+
+    await vi.advanceTimersByTimeAsync(61_000);
+
+    expect(service.getBlockedAlertDeletions('home')).toBeUndefined();
+    expect(publishConfigChange.mock.calls).toEqual([[['home']]]);
   });
 
   test('keeps retrying other errors every 30 seconds without a pause', async () => {

@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "最新時間範圍",
   "components.sidebar.unreadNotifications": "{count} 則未讀通知",
   "components.sidebar.updateAvailable": "有更新可用",
+  "components.blockedAlertDeletions.message": "{instance} 拒絕刪除警示：{reason}。已在此處刪除但仍存在於 CrowdSec 中的警示：{count}。",
+  "components.blockedAlertDeletions.hint": "請將此 Web UI 的位址加入 CrowdSec 設定的 api.server.trusted_ips，然後重新啟動 CrowdSec。之後佇列中的刪除作業會自動繼續。",
   "components.syncIncomplete.instances": "{instances} 的上次同步未完成。在同步成功之前，搜尋與計數可能遺漏其記錄。",
   "components.syncIncomplete.single": "上次同步未完成。在同步成功之前，搜尋與計數可能遺漏記錄。",
   "components.syncOverlay.description": "請稍候，正在擷取資料…",

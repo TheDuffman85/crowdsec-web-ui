@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "Latest Window",
   "components.sidebar.unreadNotifications": "{count} unread notifications",
   "components.sidebar.updateAvailable": "Update available",
+  "components.blockedAlertDeletions.message": "{instance} refuses to delete alerts: {reason}. Alerts deleted here that still exist in CrowdSec: {count}.",
+  "components.blockedAlertDeletions.hint": "Add the address of this web UI to api.server.trusted_ips in the CrowdSec configuration and restart CrowdSec. Queued deletions then continue automatically.",
   "components.syncIncomplete.instances": "The last sync of {instances} did not complete. Searches and counts may miss their records until a sync succeeds.",
   "components.syncIncomplete.single": "The last sync did not complete. Searches and counts may miss records until a sync succeeds.",
   "components.syncOverlay.description": "Please wait while fetching data...",

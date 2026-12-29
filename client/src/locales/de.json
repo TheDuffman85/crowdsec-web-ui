@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "Neuestes Zeitfenster",
   "components.sidebar.unreadNotifications": "{count} ungelesene Benachrichtigungen",
   "components.sidebar.updateAvailable": "Update verfügbar",
+  "components.blockedAlertDeletions.message": "{instance} verweigert das Löschen von Alarmen: {reason}. Hier gelöschte Alarme, die in CrowdSec noch vorhanden sind: {count}.",
+  "components.blockedAlertDeletions.hint": "Tragen Sie die Adresse dieser Web-UI in der CrowdSec-Konfiguration unter api.server.trusted_ips ein und starten Sie CrowdSec neu. Ausstehende Löschungen werden dann automatisch fortgesetzt.",
   "components.syncIncomplete.instances": "Die letzte Synchronisierung von {instances} wurde nicht abgeschlossen. Suchen und Zählungen können deren Einträge auslassen, bis eine Synchronisierung gelingt.",
   "components.syncIncomplete.single": "Die letzte Synchronisierung wurde nicht abgeschlossen. Suchen und Zählungen können Einträge auslassen, bis eine Synchronisierung gelingt.",
   "components.syncOverlay.description": "Bitte warten, während Daten abgerufen werden...",

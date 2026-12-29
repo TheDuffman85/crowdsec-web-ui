@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "Fenêtre la plus récente",
   "components.sidebar.unreadNotifications": "{count} notifications non lues",
   "components.sidebar.updateAvailable": "Mise à jour disponible",
+  "components.blockedAlertDeletions.message": "{instance} refuse de supprimer des alertes : {reason}. Alertes supprimées ici mais toujours présentes dans CrowdSec : {count}.",
+  "components.blockedAlertDeletions.hint": "Ajoutez l'adresse de cette interface web à api.server.trusted_ips dans la configuration de CrowdSec, puis redémarrez CrowdSec. Les suppressions en attente reprendront automatiquement.",
   "components.syncIncomplete.instances": "La dernière synchronisation de {instances} ne s'est pas terminée. Les recherches et les comptages peuvent omettre leurs enregistrements jusqu'à ce qu'une synchronisation réussisse.",
   "components.syncIncomplete.single": "La dernière synchronisation ne s'est pas terminée. Les recherches et les comptages peuvent omettre des enregistrements jusqu'à ce qu'une synchronisation réussisse.",
   "components.syncOverlay.description": "Veuillez patienter pendant la récupération des données...",

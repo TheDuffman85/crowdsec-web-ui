@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "Janela mais recente",
   "components.sidebar.unreadNotifications": "{count} notificações não lidas",
   "components.sidebar.updateAvailable": "Atualização disponível",
+  "components.blockedAlertDeletions.message": "{instance} recusa eliminar alertas: {reason}. Alertas eliminados aqui que ainda existem no CrowdSec: {count}.",
+  "components.blockedAlertDeletions.hint": "Adicione o endereço desta interface web a api.server.trusted_ips na configuração do CrowdSec e reinicie o CrowdSec. As eliminações pendentes continuarão automaticamente.",
   "components.syncIncomplete.instances": "A última sincronização de {instances} ficou incompleta. Até à próxima sincronização bem-sucedida, alguns registos destas instâncias poderão faltar nas pesquisas e nas contagens.",
   "components.syncIncomplete.single": "A última sincronização ficou incompleta. Até à próxima sincronização bem-sucedida, alguns registos poderão faltar nas pesquisas e nas contagens.",
   "components.syncOverlay.description": "Aguarde enquanto os dados são obtidos...",

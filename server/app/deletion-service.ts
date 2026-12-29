@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import type {
   AlertRecord,
+  BlockedAlertDeletions,
   BulkDeleteFailure,
   BulkDeleteResult,
   InstanceEntityRef,
@@ -72,6 +73,7 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
     normalizeAlertDetail,
     prepareOnDemandRefresh,
     publishCacheChange,
+    publishConfigChange,
     queryWorker,
     runNotificationEvaluation,
     syncWorker,
@@ -83,7 +85,9 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
   const alertDeletionsExpiringNow = new Map<string, Promise<void>>();
   // Instances whose LAPI refused an alert deletion. It accepts them only from trusted IPs, so
   // one refusal applies to all alerts of the instance. Kept in memory: a restart tries again.
-  const alertDeletionPauses = new Map<string, { until: number; delayMs: number }>();
+  const alertDeletionPauses = new Map<string, { until: number; delayMs: number; reason: string }>();
+  // What open pages were last told to load per instance, as JSON.
+  const publishedBlockedAlertDeletions = new Map<string, string | undefined>();
 
 function normalizeDeleteIds(ids: Array<string | number> | undefined): string[] {
   if (!Array.isArray(ids)) {
@@ -295,6 +299,23 @@ function getAlertDeletionPauseEnd(instanceId: string): number {
   return alertDeletionPauses.get(instanceId)?.until ?? 0;
 }
 
+/** The alert deletions of an instance that wait because its LAPI refuses them, or undefined when it does not. */
+function getBlockedAlertDeletions(instanceId: string): BlockedAlertDeletions | undefined {
+  const pause = alertDeletionPauses.get(instanceId);
+  if (!pause) return undefined;
+  const { count, last_requested_at: lastRequestedAt } = database.summarizePendingAlertDeletions(instanceId);
+  return lastRequestedAt === null ? undefined : { queued: count, reason: pause.reason, last_requested_at: lastRequestedAt };
+}
+
+/** Tells open pages to reload the config when an instance's refused deletions changed since the last time. */
+function publishBlockedAlertDeletions(instanceId: string): void {
+  const blocked = getBlockedAlertDeletions(instanceId);
+  const current = blocked && JSON.stringify(blocked);
+  if (publishedBlockedAlertDeletions.get(instanceId) === current) return;
+  publishedBlockedAlertDeletions.set(instanceId, current);
+  publishConfigChange([instanceId]);
+}
+
 function pauseAlertDeletions(instance: { id: string; name: string }, reason: string): void {
   const now = Date.now();
   const previous = alertDeletionPauses.get(instance.id);
@@ -305,15 +326,17 @@ function pauseAlertDeletions(instance: { id: string; name: string }, reason: str
     ? Math.min(FORBIDDEN_PAUSE_MAX_MS, Math.ceil(config.deletionQueueMaxAgeMs / 2))
     : FORBIDDEN_PAUSE_MAX_MS;
   const delayMs = Math.min(previous ? previous.delayMs * 2 : FORBIDDEN_PAUSE_MIN_MS, maxDelayMs);
-  alertDeletionPauses.set(instance.id, { until: now + delayMs, delayMs });
+  alertDeletionPauses.set(instance.id, { until: now + delayMs, delayMs, reason });
   console.error(
     `[deletion-queue] ${instance.name} refused to delete alerts: ${reason}. Check that api.server.trusted_ips in its CrowdSec configuration includes the Web UI. Queued alerts are kept; next attempt in ${getIntervalName(delayMs)}.`,
   );
+  publishBlockedAlertDeletions(instance.id);
 }
 
 function resumeAlertDeletions(instance: { id: string; name: string }): void {
   if (alertDeletionPauses.delete(instance.id)) {
     console.log(`[deletion-queue] ${instance.name} accepts alert deletions again.`);
+    publishBlockedAlertDeletions(instance.id);
   }
 }
 
@@ -547,7 +570,8 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
 
     for (const { id } of config.instances) {
       // Nothing is left to protect LAPI from, and the next alert may be queued after the permission was fixed.
-      if (alertDeletionPauses.has(id) && database.countPendingAlertDeletions(id) === 0) alertDeletionPauses.delete(id);
+      if (alertDeletionPauses.has(id) && database.summarizePendingAlertDeletions(id).count === 0) alertDeletionPauses.delete(id);
+      publishBlockedAlertDeletions(id);
     }
 
     const tombstoneRetentionMs = Math.max(config.lookbackMs, config.lapiRequestTimeoutMs * 2, 60_000);
@@ -909,6 +933,7 @@ async function handleApiError(
     deleteDecisionFromLapi,
     createDeleteResult,
     clearPendingAlertDeletionTimeout,
+    getBlockedAlertDeletions,
     processPendingAlertDeletions,
     deleteAlertsByIds,
     deleteAlertsByRefs,

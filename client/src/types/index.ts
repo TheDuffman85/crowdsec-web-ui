@@ -153,6 +153,15 @@ export interface WorldMapDatum {
 export type ActivityChartSeriesPoint = AggregatedChartPoint;
 export type ManualRefreshMode = 'delta' | 'latest' | 'full';
 
+/** An instance whose LAPI refuses to delete alerts that are already removed here. */
+export interface BlockedAlertDeletionInstance {
+  instanceId: string;
+  instanceName: string;
+  queued: number;
+  reason: string;
+  lastRequestedAt: string;
+}
+
 export interface RefreshContextValue {
   lastUpdated: Date | null;
   setLastUpdated: Dispatch<SetStateAction<Date | null>>;
@@ -168,6 +177,7 @@ export interface RefreshContextValue {
   lapiConnections?: Record<string, boolean> | null;
   /** Whether the data pages warn about an incomplete last sync (`ui.syncWarningVisible`). */
   syncWarningVisible?: boolean;
+  blockedAlertDeletions?: BlockedAlertDeletionInstance[];
   refreshNow?: (mode: ManualRefreshMode) => Promise<void>;
 }
 

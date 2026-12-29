@@ -1,5 +1,6 @@
 import { Outlet, useLocation } from "react-router-dom";
 import { Menu } from "lucide-react";
+import { BlockedAlertDeletionsNotice } from "./BlockedAlertDeletionsNotice";
 import { LapiStatus } from "./LapiStatus";
 import { LastRefresh, RefreshControls } from "./RefreshControls";
 import { Sidebar } from "./Sidebar";
@@ -133,6 +134,7 @@ export function Layout() {
                     </div>
                 </header>
                 <div className="p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3">
+                    {(isDashboard || location.pathname === '/alerts') && <BlockedAlertDeletionsNotice />}
                     {showsSyncWarning && <SyncIncompleteNotice />}
                     <Outlet />
                 </div>

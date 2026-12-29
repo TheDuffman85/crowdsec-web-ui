@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "最新ウィンドウ",
   "components.sidebar.unreadNotifications": "{count} 件の未読通知",
   "components.sidebar.updateAvailable": "更新があります",
+  "components.blockedAlertDeletions.message": "{instance} がアラートの削除を拒否しています: {reason}。ここでは削除済みで CrowdSec にまだ残っているアラート: {count} 件。",
+  "components.blockedAlertDeletions.hint": "CrowdSec の設定の api.server.trusted_ips にこの Web UI のアドレスを追加し、CrowdSec を再起動してください。その後、保留中の削除は自動的に再開されます。",
   "components.syncIncomplete.instances": "{instances} の前回の同期は完了していません。同期が成功するまで、検索や件数にそのレコードの一部が含まれない場合があります。",
   "components.syncIncomplete.single": "前回の同期は完了していません。同期が成功するまで、検索や件数に一部のレコードが含まれない場合があります。",
   "components.syncOverlay.description": "データを取得しています。しばらくお待ちください...",

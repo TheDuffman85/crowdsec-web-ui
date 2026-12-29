@@ -2229,12 +2229,13 @@ export class CrowdsecDatabase {
     `).all() as PendingAlertDeletionRow[];
   }
 
-  countPendingAlertDeletions(instanceId: string): number {
+  /** How many alert deletions of an instance are pending, and when the newest of them was requested. */
+  summarizePendingAlertDeletions(instanceId: string): { count: number; last_requested_at: string | null } {
     // Queue keys are the instance, a NUL and the upstream ID, so this range covers one instance.
-    return (this.db.prepare(`
-      SELECT COUNT(*) AS count FROM pending_alert_deletions
+    return this.db.prepare(`
+      SELECT COUNT(*) AS count, MAX(requested_at) AS last_requested_at FROM pending_alert_deletions
       WHERE completed_at IS NULL AND alert_id > ? AND alert_id < ?
-    `).get(`${instanceId}\u0000`, `${instanceId}\u0001`) as CountRow).count;
+    `).get(`${instanceId}\u0000`, `${instanceId}\u0001`) as { count: number; last_requested_at: string | null };
   }
 
   markAlertDeletionDecisionsExpired(alertId: string | number, deletedAt: string, deleteAfter: string): void {

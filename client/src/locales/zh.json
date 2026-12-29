@@ -344,6 +344,8 @@
   "components.sidebar.refresh.latestNow": "最新窗口",
   "components.sidebar.unreadNotifications": "{count} 条未读通知",
   "components.sidebar.updateAvailable": "有可用更新",
+  "components.blockedAlertDeletions.message": "{instance} 拒绝删除告警：{reason}。已在此处删除但仍存在于 CrowdSec 中的告警：{count}。",
+  "components.blockedAlertDeletions.hint": "请将此 Web UI 的地址添加到 CrowdSec 配置的 api.server.trusted_ips 中，然后重启 CrowdSec。之后排队的删除操作会自动继续。",
   "components.syncIncomplete.instances": "{instances} 的上次同步未完成。在同步成功之前，搜索和计数可能缺少其部分记录。",
   "components.syncIncomplete.single": "上次同步未完成。在同步成功之前，搜索和计数可能缺少部分记录。",
   "components.syncOverlay.description": "正在获取数据，请稍候...",
