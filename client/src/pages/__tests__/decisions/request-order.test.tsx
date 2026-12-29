@@ -1,4 +1,4 @@
-import { installControlledIntersectionObserver, createDeferred, toPaginatedDecisions } from './harness';
+import { installControlledIntersectionObserver, createDeferred, toPaginatedDecisions, setRefreshSignalMock } from './harness';
 import { test, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
@@ -41,4 +41,21 @@ test('ignores an old pagination response after changing the filter', async () =>
   await act(async () => oldPage.resolve(toPaginatedDecisions(oldRows, 2)));
   expect(within(screen.getByRole('table')).queryByText('1.2.3.4')).not.toBeInTheDocument();
   expect(within(screen.getByRole('table')).getByText('5.6.7.8')).toBeInTheDocument();
+});
+
+test('a refresh that overtakes the first load ends the initial loading state', async () => {
+  const first = createDeferred<PaginatedResponse<DecisionListItem>>();
+  let calls = 0;
+  vi.mocked(api.fetchDecisionsPaginated).mockImplementation(async () => {
+    calls += 1;
+    return calls === 1 ? first.promise : toPaginatedDecisions([]);
+  });
+  const page = <MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>;
+  const { rerender } = render(page);
+  await waitFor(() => expect(calls).toBe(1));
+  setRefreshSignalMock(1);
+  rerender(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+  await waitFor(() => expect(calls).toBe(2));
+  await act(async () => first.resolve(toPaginatedDecisions([])));
+  expect(screen.getByText('No decisions found')).toBeInTheDocument();
 });
