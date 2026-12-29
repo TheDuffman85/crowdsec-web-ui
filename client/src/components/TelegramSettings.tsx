@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Save, TriangleAlert } from "lucide-react";
 import { Switch } from "./ui/Switch";
+import { Badge } from "./ui/Badge";
 import { Notice } from "./ui/Notice";
 import { IntegrationCard } from "./IntegrationCard";
 import { apiUrl, withBasePath } from "../lib/basePath";
@@ -134,6 +135,7 @@ export function TelegramSettings({ inputClass, labelClass, renderManagedLock, sh
             id="telegram"
             title={t("pages.settings.telegram.title")}
             description={t("pages.settings.telegram.description")}
+            badge={saved.problem && <Badge variant="warning">{t("pages.settings.telegram.problemTitle")}</Badge>}
             isConfigured={saved.tokenConfigured}
             enabled={saved.settings.enabled}
             disabled={isSaving}

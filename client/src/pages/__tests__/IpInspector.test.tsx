@@ -105,7 +105,7 @@ describe('CrowdSec CTI', () => {
     vi.mocked(fetchCtiHint).mockResolvedValue({ visible: true });
     render(<MemoryRouter><IpInspector /></MemoryRouter>);
     expect(await screen.findByText(/Settings → Integrations/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Add key' })).toHaveAttribute('href', '/settings?tab=integrations');
+    expect(screen.getByRole('link', { name: 'Add key' })).toHaveAttribute('href', '/settings?tab=integrations#cti');
     await user.click(screen.getByRole('button', { name: "Don't show again" }));
     expect(screen.queryByText(/Settings → Integrations/)).not.toBeInTheDocument();
     expect(dismissCtiHint).toHaveBeenCalledTimes(1);

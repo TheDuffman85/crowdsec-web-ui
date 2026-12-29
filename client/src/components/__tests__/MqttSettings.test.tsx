@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MqttSettings } from '../MqttSettings';
@@ -30,7 +30,10 @@ function setUp(initial: MqttSettingsResponse, handler: (method: string, path: st
   return { requests, showToast, user: userEvent.setup(), respondWith: (next: MqttSettingsResponse) => { current = next; } };
 }
 
+// Opens the card, which is collapsed otherwise.
+beforeEach(() => { window.location.hash = '#mqtt'; });
 afterEach(() => {
+  window.location.hash = '';
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

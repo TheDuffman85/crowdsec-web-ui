@@ -25,7 +25,7 @@ export function CtiHint() {
     <Notice variant="info" title="CrowdSec CTI">
       <p>{t('pages.ipInspector.cti.hint')}</p>
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-        <Link to="/settings?tab=integrations" className="font-medium underline underline-offset-2">{t('pages.ipInspector.cti.hintLink')}</Link>
+        <Link to="/settings?tab=integrations#cti" className="font-medium underline underline-offset-2">{t('pages.ipInspector.cti.hintLink')}</Link>
         <button type="button" onClick={dismiss} className="cursor-pointer underline-offset-2 hover:underline">{t('pages.ipInspector.cti.hintDismiss')}</button>
       </div>
     </Notice>

@@ -1,9 +1,14 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { CtiSettings } from '../CtiSettings';
 
-afterEach(() => vi.unstubAllGlobals());
+// Opens the card, which is collapsed otherwise.
+beforeEach(() => { window.location.hash = '#cti'; });
+afterEach(() => {
+  window.location.hash = '';
+  vi.unstubAllGlobals();
+});
 
 function setup(managed = false) {
   const calls: unknown[] = [];

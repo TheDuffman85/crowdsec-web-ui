@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TelegramSettings } from '../TelegramSettings';
@@ -35,7 +35,10 @@ function stubFetch(handler: Handler) {
   return requests;
 }
 
+// Opens the card, which is collapsed otherwise.
+beforeEach(() => { window.location.hash = '#telegram'; });
 afterEach(() => {
+  window.location.hash = '';
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -111,6 +114,8 @@ describe('Telegram settings', () => {
     const requests = stubFetch(() => ({ ...SETTINGS, managed, tokenConfigured: true, problem: 'conflict' }));
     renderSettings();
     expect(await screen.findByText('pages.settings.telegram.problem.conflict')).toBeInTheDocument();
+    // Once in the notice and once in the header, where it can be seen while the card is collapsed.
+    expect(screen.getAllByText('pages.settings.telegram.problemTitle')).toHaveLength(2);
     expect(screen.getAllByText('locked')).toHaveLength(5);
     expect(screen.getByLabelText('pages.settings.telegram.token')).toBeDisabled();
     expect(action('view')).toBeDisabled();
