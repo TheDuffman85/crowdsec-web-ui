@@ -89,12 +89,6 @@ export function DiscordSettings({ inputClass, labelClass, renderManagedLock, sho
                             onChange={(event) => setToken(event.target.value)}
                         />
                     </div>
-                    {!locked && (
-                        <button type="button" disabled={saving || !token.trim()} onClick={() => void save({ botToken: token.trim() })}
-                            className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60">
-                            <Save className="size-4" aria-hidden />{t('common.save')}
-                        </button>
-                    )}
                     {saved.tokenConfigured && !locked && (
                         <button type="button" disabled={saving} onClick={() => void save({ botToken: '' })}
                             className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:hover:bg-gray-800">
@@ -105,6 +99,12 @@ export function DiscordSettings({ inputClass, labelClass, renderManagedLock, sho
                 {saved.botUsername && <p className="text-sm">@{saved.botUsername}</p>}
                 <p className="text-xs text-gray-500 dark:text-gray-400">{t('pages.settings.discord.tokenHelp')}</p>
             </div>
+            {!locked && (
+                <button type="button" disabled={saving || !token.trim()} onClick={() => void save({ botToken: token.trim() })}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60">
+                    <Save className="size-4" aria-hidden />{t(saving ? 'common.saving' : 'common.save')}
+                </button>
+            )}
         </IntegrationCard>
     );
 }

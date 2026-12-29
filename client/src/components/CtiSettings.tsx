@@ -64,6 +64,11 @@ export function CtiSettings({ inputClass, labelClass, renderManagedLock, showToa
     const locked = saved.managed.apiKey;
     const cacheMinutes = Number(cacheInput ?? saved.settings.cacheMinutes);
     const [minCache, maxCache] = CTI_CACHE_MINUTES_RANGE;
+    // Only what was changed here, so that a page opened earlier does not undo what someone else changed since.
+    const changes: UpdateCtiSettingsRequest = {
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(cacheMinutes !== saved.settings.cacheMinutes ? { cacheMinutes } : {}),
+    };
     return (
         <IntegrationCard
             id="cti"
@@ -94,12 +99,6 @@ export function CtiSettings({ inputClass, labelClass, renderManagedLock, showToa
                             onChange={(event) => setApiKey(event.target.value)}
                         />
                     </div>
-                    {!locked && (
-                        <button type="button" disabled={saving || !apiKey.trim()} onClick={() => void save({ apiKey: apiKey.trim() })}
-                            className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60">
-                            <Save className="size-4" aria-hidden />{t('common.save')}
-                        </button>
-                    )}
                     {saved.keyConfigured && !locked && (
                         <button type="button" disabled={saving} onClick={() => void save({ apiKey: '' })}
                             className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:hover:bg-gray-800">
@@ -112,29 +111,26 @@ export function CtiSettings({ inputClass, labelClass, renderManagedLock, showToa
             </div>
             <div className="max-w-2xl space-y-2">
                 <label htmlFor="cti-cache" className={labelClass}>{t('pages.settings.cti.cache')}</label>
-                <div className="flex flex-wrap gap-2">
-                    <div className="w-40">
-                        <input
-                            id="cti-cache"
-                            className={inputClass}
-                            value={cacheInput ?? saved.settings.cacheMinutes}
-                            type="number"
-                            min={minCache}
-                            max={maxCache}
-                            disabled={saving}
-                            aria-describedby="cti-cache-help"
-                            onChange={(event) => setCacheInput(event.target.value)}
-                        />
-                    </div>
-                    <button type="button" disabled={saving || !isCtiCacheMinutes(cacheMinutes) || cacheMinutes === saved.settings.cacheMinutes}
-                        aria-label={`${t('common.save')}: ${t('pages.settings.cti.cache')}`}
-                        onClick={() => void save({ cacheMinutes })}
-                        className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60">
-                        <Save className="size-4" aria-hidden />{t('common.save')}
-                    </button>
+                <div className="w-40">
+                    <input
+                        id="cti-cache"
+                        className={inputClass}
+                        value={cacheInput ?? saved.settings.cacheMinutes}
+                        type="number"
+                        min={minCache}
+                        max={maxCache}
+                        disabled={saving}
+                        aria-describedby="cti-cache-help"
+                        onChange={(event) => setCacheInput(event.target.value)}
+                    />
                 </div>
                 <p id="cti-cache-help" className="text-xs text-gray-500 dark:text-gray-400">{t('pages.settings.cti.cacheHelp', { min: minCache, max: maxCache })}</p>
             </div>
+            <button type="button" disabled={saving || !isCtiCacheMinutes(cacheMinutes) || Object.keys(changes).length === 0}
+                onClick={() => void save(changes)}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-60">
+                <Save className="size-4" aria-hidden />{t(saving ? 'common.saving' : 'common.save')}
+            </button>
         </IntegrationCard>
     );
 }

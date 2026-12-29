@@ -69,7 +69,7 @@ test('allows pausing a managed key but locks it', async () => {
 test('changes how long results are reused, within the allowed range', async () => {
   const { user, calls } = setup(true);
   const cache = await screen.findByLabelText('Reuse results for (minutes)');
-  const save = screen.getByRole('button', { name: 'Save: Reuse results for (minutes)' });
+  const save = screen.getByRole('button', { name: 'Save' });
   expect(cache).toHaveValue(60);
   expect(save).toBeDisabled();
   for (const value of ['0', '10081', '1.5']) {
@@ -84,4 +84,24 @@ test('changes how long results are reused, within the allowed range', async () =
   await waitFor(() => expect(save).toBeDisabled());
   expect(cache).toHaveValue(240);
   expect(calls).toEqual([{ cacheMinutes: 240 }]);
+});
+
+test('saves the key and the time together, and keeps both when the key is refused', async () => {
+  const { user, calls, showToast } = setup();
+  const key = await screen.findByLabelText('CTI API key');
+  const cache = screen.getByLabelText('Reuse results for (minutes)');
+  const save = screen.getByRole('button', { name: 'Save' });
+  await user.type(key, 'invalid');
+  await user.clear(cache);
+  expect(save).toBeDisabled();
+  await user.type(cache, '240');
+  await user.click(save);
+  await waitFor(() => expect(showToast).toHaveBeenCalledWith('Invalid CTI API key', 'danger'));
+  expect(key).toHaveValue('invalid');
+  expect(cache).toHaveValue(240);
+  await user.clear(key);
+  await user.type(key, 'test-key');
+  await user.click(save);
+  expect(await screen.findByText('Plan: COMMUNITY')).toBeInTheDocument();
+  expect(calls).toEqual([{ apiKey: 'invalid', cacheMinutes: 240 }, { apiKey: 'test-key', cacheMinutes: 240 }]);
 });
