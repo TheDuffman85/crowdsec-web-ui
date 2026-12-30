@@ -83,23 +83,47 @@ describe('alert deletion pause after a 403 from LAPI', () => {
   test.each([
     ['alert', [] as string[]],
     ['decision', ['7']],
-  ])('retries a refused %s deletion once with a new token, then waits between attempts', async (kind, decisionIds) => {
+  ])('stops asking for %s deletions for 30 seconds after a 401, however long the queue is', async (kind, decisionIds) => {
     const refused = kind === 'alert' ? home.deleteAlert : home.deleteDecision;
     refused.mockImplementation(async () => {
-      // Without a delay the queue would never let the clock advance, so end the loop here.
-      if (refused.mock.calls.length > 10) return { message: 'Deleted' };
+      // Without a pause the queue would never let the clock advance, so end the loop here.
+      if (refused.mock.calls.length > 1_000) return { message: 'Deleted' };
       throw lapiError(401, 'Unauthorized', { message: 'token is expired' });
     });
-    queue('home', [1], decisionIds);
+    queue('home', range(1, 200), decisionIds);
+    queue('edge', [1]);
 
     await service.processPendingAlertDeletions('test');
-    await vi.advanceTimersByTimeAsync(29_000);
-    expect(refused).toHaveBeenCalledTimes(2);
+    const attempts = refused.mock.calls.length;
+    expect(attempts).toBeLessThanOrEqual(4);
+    // The client has already signed in again before it reports the 401.
+    expect(home.login).not.toHaveBeenCalled();
+    // The pause concerns one instance, and the notice about trusted IPs does not apply.
+    expect(edge.deleteAlert).toHaveBeenCalledTimes(1);
+    expect(service.getBlockedAlertDeletions('home')).toBeUndefined();
+
+    // New deletions run the queue, which must not contact the instance again.
+    for (let id = 201; id <= 205; id += 1) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      queue('home', [id], decisionIds);
+      await service.processPendingAlertDeletions('new request');
+    }
+    expect(refused).toHaveBeenCalledTimes(attempts);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(refused.mock.calls.length).toBeGreaterThan(attempts);
+    expect(refused.mock.calls.length).toBeLessThanOrEqual(attempts + 4);
 
     refused.mockImplementation(async () => ({ message: 'Deleted' }));
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(refused).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(31_000);
     expect(database.getPendingAlertDeletions()).toHaveLength(0);
+  });
+
+  test('pauses too when signing in again fails', async () => {
+    // The LAPI client reports this without a response.
+    home.deleteAlert.mockRejectedValue(Object.assign(new Error('HTTP 401: Re-authentication failed'), { status: 401 }));
+    queue('home', range(1, 50));
+    await service.processPendingAlertDeletions('test');
+    expect(home.deleteAlert.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
   test('asks LAPI a few times with growing delays instead of once per queued alert', async () => {
