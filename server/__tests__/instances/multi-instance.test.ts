@@ -47,6 +47,7 @@ function createMultiController(options: {
   manualDecisionScenarios?: string[];
   secondaryManualDecisionScenarios?: string[];
   startBackgroundTasks?: boolean;
+  secondaryRefreshIntervalMs?: number;
   createSyncWorker?: (database: CrowdsecDatabase) => DatabaseSyncWorker;
 } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-test-'));
@@ -69,6 +70,7 @@ function createMultiController(options: {
       name: options.secondaryName || 'Secondary',
       lapiUrl: 'http://secondary:8080',
       manualDecisionScenarios: options.secondaryManualDecisionScenarios,
+      ...(options.secondaryRefreshIntervalMs ? { sync: { ...base.sync, refreshIntervalMs: options.secondaryRefreshIntervalMs } } : {}),
     },
   ];
   const database = new CrowdsecDatabase({ dataDir: dir });
@@ -1095,6 +1097,28 @@ describe('multi-instance API', () => {
       unsubscribe();
       controller.stopBackgroundTasks();
       database.close();
+    }
+  });
+
+  test('a scheduled sync of a secondary instance evaluates the notification rules', async () => {
+    const next = createMultiController({ startBackgroundTasks: true, secondaryRefreshIntervalMs: 50 });
+    try {
+      const created = await next.controller.fetch(new Request('http://localhost/api/notification-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'New alerts', type: 'new-alert-decision', enabled: true, severity: 'info', channel_ids: [],
+          config: { window_minutes: 60, event_type: 'alert' },
+        }),
+      }));
+      expect(created.status).toBeLessThan(300);
+      const alert = { id: 1, uuid: 'secondary-alert', created_at: new Date().toISOString(), message: 'New on secondary', decisions: [] };
+      next.secondary.fetchAlerts.mockImplementation(async () => [alert] as never);
+      // The primary refreshes once an hour in this setup.
+      await vi.waitFor(() => expect(next.database.countNotifications()).toBe(1), { timeout: 10_000 });
+    } finally {
+      next.controller.stopBackgroundTasks();
+      next.database.close();
     }
   });
 

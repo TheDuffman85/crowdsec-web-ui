@@ -2140,7 +2140,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     if (interval <= 0) return;
     const delayMs = interval;
     const timer = setTimeout(() => {
-      void syncInstanceDelta(instanceId).finally(() => scheduleInstanceRefresh(instanceId));
+      void syncInstanceDelta(instanceId)
+        // The primary's refresh evaluates the rules too, but it can be much later or turned off.
+        .then((error) => error === null && !stopped ? runNotificationEvaluation('instance update') : undefined)
+        .finally(() => scheduleInstanceRefresh(instanceId));
     }, delayMs);
     timer.unref();
     instanceRefreshTimers.set(instanceId, timer);
