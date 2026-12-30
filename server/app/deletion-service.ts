@@ -14,8 +14,9 @@ import type { DatabaseQueryWorker } from '../query-worker-client';
 const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 // Per instance, so a slow LAPI cannot hold up another one. Kept low because bouncers use the same LAPI.
 const PENDING_DELETION_CONCURRENCY = 4;
-/** How long an instance's alert deletions pause after LAPI refused one. Doubles up to the maximum while it keeps refusing. */
+/** How long a failed deletion waits for its next attempt, and an instance's queue after a 401. */
 const PENDING_DELETION_RETRY_MS = 30_000;
+/** How long an instance's alert deletions pause after LAPI refused one. Doubles up to the maximum while it keeps refusing. */
 const FORBIDDEN_PAUSE_MIN_MS = 30_000;
 const FORBIDDEN_PAUSE_MAX_MS = 60 * 60_000;
 /** How many of one alert's decisions are expired at once when a request does not leave them to the queue. */
