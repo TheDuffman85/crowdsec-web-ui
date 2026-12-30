@@ -719,7 +719,10 @@ export function Notifications() {
               fetchNotificationsPaginated(index + 2, PAGE_SIZE),
             ),
           );
-          nextNotifications = [notificationPage, ...remainingPages].flatMap((result) => result.data);
+          // The pages are read one after the other, so a new notification can shift a row onto two of them.
+          nextNotifications = [...new Map([notificationPage, ...remainingPages]
+            .flatMap((result) => result.data)
+            .map((item) => [item.id, item])).values()];
           nextPage = maxPageToRefresh;
         }
       }

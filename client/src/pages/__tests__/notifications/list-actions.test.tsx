@@ -200,6 +200,16 @@ describe('Notifications page list actions', () => {
     triggerIntersection();
     await waitFor(() => expect(screen.getByText('Older item')).toBeInTheDocument());
     expect(screen.getAllByText('Shifted item')).toHaveLength(1);
+
+    // Marking one as read loads both pages again, and another new notification shifts the second one.
+    vi.mocked(fetchNotificationsPaginated)
+      .mockResolvedValueOnce(buildNotificationPage({ data: [notification('notif-1', 'Shifted item')], total: 3, total_pages: 2 }))
+      .mockResolvedValueOnce(buildNotificationPage({
+        data: [notification('notif-1', 'Shifted item'), notification('notif-2', 'Refreshed item')], total: 4, total_pages: 2, page: 2,
+      }));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Mark read' })[0]);
+    await waitFor(() => expect(screen.getByText('Refreshed item')).toBeInTheDocument());
+    expect(screen.getAllByText('Shifted item')).toHaveLength(1);
   });
 
   test('loads more notifications with infinite scroll', async () => {

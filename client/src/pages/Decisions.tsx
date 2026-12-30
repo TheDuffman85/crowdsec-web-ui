@@ -981,7 +981,10 @@ export function Decisions() {
                             fetchPage(index + 2),
                         ),
                     );
-                    decisionsData = [decisionsResult, ...remainingPages].flatMap((result) => result.data);
+                    // The pages are read one after the other, so a new decision can shift a row onto two of them.
+                    decisionsData = [...new Map([decisionsResult, ...remainingPages]
+                        .flatMap((result) => result.data)
+                        .map((decision) => [decisionKey(decision), decision])).values()];
                 }
                 nextPage = maxPageToRefresh;
             }

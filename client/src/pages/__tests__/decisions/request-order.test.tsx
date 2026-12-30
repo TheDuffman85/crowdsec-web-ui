@@ -1,4 +1,4 @@
-import { installControlledIntersectionObserver, createDeferred, toPaginatedDecisions } from './harness';
+import { installControlledIntersectionObserver, createDeferred, toPaginatedDecisions, setRefreshSignalMock } from './harness';
 import { test, expect, vi } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
@@ -18,6 +18,27 @@ test('does not show a decision twice when new decisions shift the next page', as
   await waitFor(() => expect(within(screen.getByRole('table')).getByText('10.0.0.50')).toBeInTheDocument());
   act(() => triggerIntersection());
   await waitFor(() => expect(within(screen.getByRole('table')).getByText('10.0.0.60')).toBeInTheDocument());
+  expect(within(screen.getByRole('table')).getAllByText('10.0.0.50')).toHaveLength(1);
+});
+
+test('does not show a decision twice when a new one arrives while several pages are refreshed', async () => {
+  const triggerIntersection = installControlledIntersectionObserver();
+  const rows = Array.from({ length: 70 }, (_, index) => item(index + 1, `10.0.0.${index + 1}`));
+  let shifted = false;
+  vi.mocked(api.fetchDecisionsPaginated).mockImplementation(async (page) => (
+    toPaginatedDecisions(shifted && page === 2 ? [item(100, '10.0.1.1'), ...rows] : rows, page)
+  ));
+  const { rerender } = render(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+  await waitFor(() => expect(within(screen.getByRole('table')).getByText('10.0.0.50')).toBeInTheDocument());
+  act(() => triggerIntersection());
+  await waitFor(() => expect(within(screen.getByRole('table')).getByText('10.0.0.70')).toBeInTheDocument());
+
+  shifted = true;
+  vi.mocked(api.fetchDecisionsPaginated).mockClear();
+  setRefreshSignalMock(1);
+  rerender(<MemoryRouter initialEntries={['/decisions']}><Decisions /></MemoryRouter>);
+  await waitFor(() => expect(api.fetchDecisionsPaginated).toHaveBeenCalledTimes(2));
+  await act(async () => {});
   expect(within(screen.getByRole('table')).getAllByText('10.0.0.50')).toHaveLength(1);
 });
 
