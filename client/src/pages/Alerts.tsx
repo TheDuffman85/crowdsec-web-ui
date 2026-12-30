@@ -35,6 +35,7 @@ import { ContextSummary } from "../components/ContextSummary";
 import { Collapsible } from "../components/ui/Collapsible";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
 import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/ResizableColumnHeader";
+import { TableErrorRow } from "../components/ui/TableErrorRow";
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
 import { getDisplayMetadata, isAppSecEvent, orderDisplayMetadata } from "../lib/alertMetadata";
 import { useMetadataFieldRanks } from "../lib/metadataFieldOrder";
@@ -1123,6 +1124,7 @@ export function Alerts() {
         alertSessionsRef.current = [];
         currentPageRef.current = 1;
         hasLoadedAlertsRef.current = false;
+        setHasLoadedAlerts(false);
         setAlerts([]);
         setAlertSessions([]);
         setSelectableAlertIds([]);
@@ -2002,7 +2004,8 @@ export function Alerts() {
     const pendingIp = pendingDeleteAction?.kind === "ip" ? pendingDeleteAction.ip : null;
     const pendingSession = pendingDeleteAction?.kind === "session" ? pendingDeleteAction.session : null;
     const alertSessionCountLabel = hasMoreAlerts ? `${alertSessions.length}+` : String(alertSessions.length);
-    const summaryText = initialLoading && !hasLoadedAlerts
+    const loadFailed = !initialLoading && !hasLoadedAlerts;
+    const summaryText = loadFailed ? '' : initialLoading && !hasLoadedAlerts
         ? t('pages.alerts.loading')
         : groupedView
             ? totalAlerts !== totalUnfilteredAlerts
@@ -2830,6 +2833,8 @@ export function Alerts() {
                         <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                             {initialLoading && alertTableRowCount === 0 ? (
                                 <tr><td colSpan={alertTableColSpan} className="px-6 py-4 text-center text-sm text-gray-500">{t('pages.alerts.loading')}</td></tr>
+                            ) : loadFailed ? (
+                                <TableErrorRow colSpan={alertTableColSpan} message={t('pages.alerts.loadFailed')} onRetry={() => void loadAlerts({ refreshConfig: true })} />
                             ) : alertTableRowCount === 0 ? (
                                 <tr><td colSpan={alertTableColSpan} className="px-6 py-4 text-center text-sm text-gray-500">{t('pages.alerts.noAlerts')}</td></tr>
                             ) : groupedView ? (
