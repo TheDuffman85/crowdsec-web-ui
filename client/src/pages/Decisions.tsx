@@ -946,12 +946,15 @@ export function Decisions() {
                 : fetchDecisionsPaginated(requestedPage, PAGE_SIZE, filters);
             let decisionsResult = await fetchPage(page);
             if (!isCurrentRequest()) return;
-            let decisionsData = decisionsResult.data;
+            const loadedKeys = new Set(append ? loadedDecisionsRef.current.map(decisionKey) : []);
+            // Decisions that arrive between page loads shift the next page onto rows already loaded.
+            let decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
             // Loaded rows the new total no longer counts.
             let expiredKeys = new Set<string>();
             if (append && filters.expires_within) {
                 const loaded = loadedDecisionsRef.current;
-                const loadedKeys = new Set(loaded.map(decisionKey));
+                // How many rows of this order are loaded. More than the list holds when a new one arrived unseen.
+                let knownRows = loaded.length;
                 // Rows can expire while a page is requested, and the browser's clock can be off. Compare
                 // with the server's time, and read an earlier page when this one leaves a gap.
                 for (let attempt = 0; ; attempt += 1) {
@@ -959,7 +962,8 @@ export function Decisions() {
                     const asOfMs = asOf ? Date.parse(asOf) : Date.now();
                     expiredKeys = new Set(loaded.filter((decision) => isDecisionExpired(decision, asOfMs)).map(decisionKey));
                     decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
-                    const nextOffset = loaded.length - expiredKeys.size;
+                    if (decisionsData.length === 0) knownRows = Math.max(knownRows, loadedPage * PAGE_SIZE + expiredKeys.size);
+                    const nextOffset = knownRows - expiredKeys.size;
                     let missingPage: number | null = null;
                     if ((loadedPage - 1) * PAGE_SIZE > nextOffset) missingPage = Math.floor(nextOffset / PAGE_SIZE) + 1;
                     else if (decisionsData.length === 0 && loadedPage < pageCount) missingPage = loadedPage + 1;
@@ -980,7 +984,10 @@ export function Decisions() {
                             fetchPage(index + 2),
                         ),
                     );
-                    decisionsData = [decisionsResult, ...remainingPages].flatMap((result) => result.data);
+                    // The pages are read one after the other, so a new decision can shift a row onto two of them.
+                    decisionsData = [...new Map([decisionsResult, ...remainingPages]
+                        .flatMap((result) => result.data)
+                        .map((decision) => [decisionKey(decision), decision])).values()];
                 }
                 nextPage = maxPageToRefresh;
             }

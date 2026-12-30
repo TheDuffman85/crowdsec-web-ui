@@ -719,13 +719,21 @@ export function Notifications() {
               fetchNotificationsPaginated(index + 2, PAGE_SIZE),
             ),
           );
-          nextNotifications = [notificationPage, ...remainingPages].flatMap((result) => result.data);
+          // The pages are read one after the other, so a new notification can shift a row onto two of them.
+          nextNotifications = [...new Map([notificationPage, ...remainingPages]
+            .flatMap((result) => result.data)
+            .map((item) => [item.id, item])).values()];
           nextPage = maxPageToRefresh;
         }
       }
 
       const nextSelectableIds = notificationPage.selectable_ids.map(String);
-      setNotifications((current) => sortNotificationsNewestFirst(append ? [...current, ...notificationPage.data] : nextNotifications));
+      setNotifications((current) => {
+        if (!append) return sortNotificationsNewestFirst(nextNotifications);
+        // Notifications that arrive between page loads shift the next page onto rows already loaded.
+        const loadedIds = new Set(current.map((item) => item.id));
+        return sortNotificationsNewestFirst([...current, ...notificationPage.data.filter((item) => !loadedIds.has(item.id))]);
+      });
       currentPageRef.current = append ? notificationPage.pagination.page : nextPage;
       setCurrentPage(currentPageRef.current);
       setTotalPages(notificationPage.pagination.total_pages);
