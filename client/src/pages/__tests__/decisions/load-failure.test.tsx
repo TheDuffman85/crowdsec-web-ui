@@ -54,3 +54,16 @@ test('keeps the loaded rows when a refresh fails', async () => {
   expect(table().getByText('1.2.3.4')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+
+test('loads on retry while an overtaken first request is still pending', async () => {
+  const first = createDeferred<PaginatedResponse<DecisionListItem>>();
+  vi.mocked(api.fetchDecisionsPaginated).mockReturnValueOnce(first.promise);
+  const { rerender } = render(page());
+  await waitFor(() => expect(api.fetchDecisionsPaginated).toHaveBeenCalled());
+
+  vi.mocked(api.fetchDecisionsPaginated).mockRejectedValueOnce(new Error('offline'));
+  setRefreshSignalMock(1);
+  rerender(page());
+  await userEvent.click(await table().findByRole('button', { name: 'Retry' }));
+  expect(await table().findByText('1.2.3.4')).toBeInTheDocument();
+});

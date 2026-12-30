@@ -67,3 +67,16 @@ test('shows the error when the first load after switching to the grouped view fa
   await userEvent.click(table().getByRole('button', { name: 'Retry' }));
   expect(await screen.findByText('No alerts found')).toBeInTheDocument();
 });
+
+test('loads on retry while an overtaken first request is still pending', async () => {
+  const first = createDeferred<PaginatedResponse<SlimAlert>>();
+  vi.mocked(api.fetchAlertsPaginated).mockReturnValueOnce(first.promise);
+  const { rerender } = render(page());
+  await waitFor(() => expect(api.fetchAlertsPaginated).toHaveBeenCalled());
+
+  vi.mocked(api.fetchAlertsPaginated).mockRejectedValueOnce(new Error('offline'));
+  setRefreshSignalMock(1);
+  rerender(page());
+  await userEvent.click(await table().findByRole('button', { name: 'Retry' }));
+  expect(await table().findByText('1.2.3.4')).toBeInTheDocument();
+});

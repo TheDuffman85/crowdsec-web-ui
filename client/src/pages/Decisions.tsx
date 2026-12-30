@@ -916,7 +916,8 @@ export function Decisions() {
         });
         const lastCompletedLoad = lastCompletedLoadRef.current;
         if (
-            inFlightLoadKeysRef.current.has(loadKey) ||
+            // The answer of a request that was overtaken is dropped, so it must not keep Retry from loading.
+            inFlightLoadKeysRef.current.get(loadKey) === loadRequestSequenceRef.current ||
             (!forceRefresh && lastCompletedLoad?.key === loadKey && Date.now() - lastCompletedLoad.completedAt < 250)
         ) {
             return;

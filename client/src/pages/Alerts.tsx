@@ -978,7 +978,8 @@ export function Alerts() {
             refreshConfig,
         });
         const inFlightLoad = inFlightLoadKeysRef.current.get(loadKey);
-        if (inFlightLoad) return inFlightLoad.promise;
+        // The answer of a request that was overtaken is dropped, so it must not keep Retry from loading.
+        if (inFlightLoad?.requestId === loadRequestSequenceRef.current) return inFlightLoad.promise;
         const lastCompletedLoad = lastCompletedLoadRef.current;
         if (!forceRefresh && lastCompletedLoad?.key === loadKey && Date.now() - lastCompletedLoad.completedAt < 250) {
             return;
