@@ -523,9 +523,17 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
       const candidateSeverity = candidate.severity || rule.severity;
       // Sent at the same time, so a destination that times out does not hold back the others.
+      // MQTT destinations share a broker and its client ID, which only one connection can use, so they take turns.
+      let mqttTurn: Promise<unknown> = Promise.resolve();
       const results = await Promise.all(activeChannels
         .filter((channel) => rule.channel_ids.includes(channel.id))
-        .map((channel) => sendToChannel(channel, candidate, candidateSeverity, rule)));
+        .map((channel) => {
+          const send = () => sendToChannel(channel, candidate, candidateSeverity, rule);
+          if (channel.type !== 'mqtt') return send();
+          const delivery = mqttTurn.then(send);
+          mqttTurn = delivery;
+          return delivery;
+        }));
       // Like a destination that is disabled itself, one whose integration is turned off does not count.
       const deliveries: NotificationDeliveryResult[] = results.filter((delivery) => delivery.status !== 'skipped');
 

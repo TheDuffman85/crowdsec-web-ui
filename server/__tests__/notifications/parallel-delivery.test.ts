@@ -36,3 +36,33 @@ test('a slow destination does not delay the other destinations of a notification
   expect(service.listNotifications().data[0].deliveries.map((delivery) => delivery.status)).toEqual(['delivered', 'delivered']);
   database.close();
 });
+
+test('MQTT destinations are sent one after another, so that each can use the configured client ID', async () => {
+  let open = 0;
+  let mostOpen = 0;
+  let sent = 0;
+  const { database, service } = createService({
+    publishMqtt: async () => {
+      open += 1;
+      mostOpen = Math.max(mostOpen, open);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      sent += 1;
+      open -= 1;
+    },
+  });
+  const channels = [];
+  for (const topic of ['first', 'second']) {
+    channels.push(await service.createChannel({ name: topic, type: 'mqtt', enabled: true, config: { topic } }));
+  }
+  await service.createRule({
+    name: 'Threshold', type: 'alert-threshold', enabled: true, severity: 'warning', channel_ids: channels.map((channel) => channel.id),
+    config: { window_minutes: 60, alert_threshold: 1, filters: {} },
+  });
+  insertAlert(database, createAlert(1, '2026-03-28T11:55:00.000Z'));
+  await service.evaluateRules(new Date('2026-03-28T12:00:00.000Z'));
+
+  expect(sent).toBe(2);
+  expect(mostOpen).toBe(1);
+  expect(service.listNotifications().data[0].deliveries.map((delivery) => delivery.status)).toEqual(['delivered', 'delivered']);
+  database.close();
+});
