@@ -360,6 +360,38 @@ describe('Metrics page', () => {
     expect(window.location.pathname).toBe('/alerts');
   });
 
+  test('keeps updating when requests take longer than the time between refreshes', async () => {
+    fetchConfigMock.mockResolvedValue({
+      metrics_enabled: true,
+      instances: [{ id: 'primary', name: 'Primary', prometheus: [{ id: 'lapi', name: 'LAPI' }] }],
+    });
+    const withRoute = (route: string): CrowdsecMetricsResponse => ({
+      ...buildMetricsResponse(),
+      lapiRoutes: [{ method: 'GET', route, requests: 4, averageSeconds: 0.2 }],
+    });
+    fetchCrowdsecMetricsMock.mockResolvedValue(withRoute('/v1/initial'));
+    window.history.replaceState({}, '', '/metrics?instance=primary&endpoint=lapi');
+    const { rerender } = renderMetrics();
+    expect(await screen.findByText('/v1/initial')).toBeInTheDocument();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+    const answers: Array<(value: CrowdsecMetricsResponse) => void> = [];
+    fetchCrowdsecMetricsMock.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    for (let count = 1; count <= 3; count += 1) {
+      refreshState.signal += 1;
+      rerender(<BrowserRouter><Metrics /></BrowserRouter>);
+      await waitFor(() => expect(answers).toHaveLength(count));
+    }
+
+    await act(async () => answers[1](withRoute('/v1/second')));
+    expect(screen.getByText('/v1/second')).toBeInTheDocument();
+    // An older answer does not replace a newer one.
+    await act(async () => answers[0](withRoute('/v1/first')));
+    expect(screen.getByText('/v1/second')).toBeInTheDocument();
+    await act(async () => answers[2](withRoute('/v1/third')));
+    expect(screen.getByText('/v1/third')).toBeInTheDocument();
+  });
+
   test('translates the endpoint selector label', async () => {
     fetchConfigMock.mockResolvedValue({
       metrics_enabled: true,
