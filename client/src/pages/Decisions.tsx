@@ -1017,11 +1017,9 @@ export function Decisions() {
                     lastCompletedLoadRef.current = { key: loadKey, completedAt: Date.now() };
                 }
                 if (append) setLoadingMore(false);
-                if (shouldBlockWithInitialLoading) {
-                    setInitialLoading(false);
-                } else {
-                    setBackgroundLoading(false);
-                }
+                // A superseded request may have raised either flag and will not clear it itself.
+                setInitialLoading(false);
+                setBackgroundLoading(false);
             }
         }
     }, [appliedQuery, buildServerFilters, loadConfig, searchParams]);
