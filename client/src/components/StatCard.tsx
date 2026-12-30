@@ -94,7 +94,7 @@ export function StatCard<TItem extends StatListItem>({
                                     }}
                                     aria-disabled={selectionDisabledReason ? 'true' : undefined}
                                     title={selectionDisabledReason}
-                                    className={`flex min-h-10 items-center gap-2 px-3 py-1.5 lg:min-h-[clamp(24px,6vh-23px,44px)] lg:py-0 @max-[250px]:gap-1 @max-[250px]:px-1.5 @min-[360px]:px-4 transition-colors focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-primary-500 ${
+                                    className={`flex min-h-10 items-center gap-2 px-3 py-1.5 lg:min-h-[clamp(24px,6vh-27px,44px)] lg:py-0 @max-[250px]:gap-1 @max-[250px]:px-1.5 @min-[360px]:px-4 transition-colors focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-primary-500 ${
                                         !onSelect ? '' : selectionDisabledReason ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
                                     } ${isSelected
                                         ? 'bg-primary-50 dark:bg-primary-900/40'
