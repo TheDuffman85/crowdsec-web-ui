@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { BrowserRouter, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { Metrics } from '../Metrics';
 import type { CrowdsecMetricsResponse } from '../../types';
 import { I18nContext } from '../../lib/i18n';
@@ -337,6 +337,27 @@ describe('Metrics page', () => {
     await act(async () => resolvePrimary(withRoute('/v1/primary')));
     expect(screen.queryByText('/v1/primary')).not.toBeInTheDocument();
     expect(screen.getByText('/v1/secondary')).toBeInTheDocument();
+  });
+
+  test('does not return to the page when its configuration arrives after leaving it', async () => {
+    let resolveConfig: (value: unknown) => void = () => {};
+    fetchConfigMock.mockReturnValue(new Promise((resolve) => { resolveConfig = resolve; }));
+    fetchCrowdsecMetricsMock.mockResolvedValue(buildMetricsResponse());
+    window.history.replaceState({}, '', '/metrics?instance=primary');
+    function Leave() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => void navigate('/alerts')}>Leave</button>;
+    }
+    renderMetrics(<><Leave /><Routes><Route path="/metrics" element={<Metrics />} /><Route path="/alerts" element={<p>Alerts page</p>} /></Routes></>);
+    await waitFor(() => expect(fetchConfigMock).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    expect(await screen.findByText('Alerts page')).toBeInTheDocument();
+
+    await act(async () => resolveConfig({
+      metrics_enabled: true,
+      instances: [{ id: 'primary', name: 'Primary', prometheus: [{ id: 'lapi', name: 'LAPI' }] }],
+    }));
+    expect(window.location.pathname).toBe('/alerts');
   });
 
   test('translates the endpoint selector label', async () => {

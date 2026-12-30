@@ -1326,7 +1326,11 @@ export function Metrics() {
       void load();
     }, 0);
 
-    return () => window.clearTimeout(timeoutId);
+    return () => {
+      window.clearTimeout(timeoutId);
+      // Also when the page is left: a late answer would otherwise change the URL and return to it.
+      loadSequenceRef.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {
