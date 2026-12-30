@@ -63,6 +63,10 @@ const NOTIFICATION_WRITE_BATCH_SIZE = 100;
 const CVE_LOOKUP_TIMEOUT_MS = 10_000;
 /** How long no CVE is looked up after NVD failed or refused a request. */
 const CVE_LOOKUP_PAUSE_MS = 5 * 60_000;
+/** NVD counts requests in a rolling window of 30 seconds. */
+const CVE_RATE_LIMIT_PAUSE_MS = 30_000;
+/** No further lookup starts once an evaluation of a rule has spent this long; the next one continues. */
+const CVE_LOOKUP_BUDGET_MS = 10_000;
 const UNLISTED_CVE_RETRY_MS = 60 * 60_000;
 /** Destinations that send through an integration, which can be turned off in Settings. */
 const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram', 'discord'];
@@ -1058,8 +1062,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
     }
 
     const candidates: NotificationCandidate[] = [];
+    const lookupsEndAt = Date.now() + CVE_LOOKUP_BUDGET_MS;
     for (const [cveId, matchedAlerts] of matches.entries()) {
-      const publishedAt = await getCvePublishedAt(cveId);
+      const publishedAt = await getCvePublishedAt(cveId, lookupsEndAt);
       if (!publishedAt) {
         continue;
       }
@@ -1367,15 +1372,17 @@ export function createNotificationService(options: NotificationServiceOptions): 
     return value.replace(/[\\%_]/g, (character) => `\\${character}`);
   }
 
-  async function getCvePublishedAt(cveId: string): Promise<Date | null> {
+  async function getCvePublishedAt(cveId: string, lookupsEndAt: number): Promise<Date | null> {
     const cached = database.getCveCacheEntry(cveId);
     if (cached?.published_at) {
       return new Date(String(cached.published_at));
     }
-    if (Date.now() < cveLookupsPausedUntil || Date.now() < (unlistedCves.get(cveId) ?? 0)) {
+    const now = Date.now();
+    if (now >= lookupsEndAt || now < cveLookupsPausedUntil || now < (unlistedCves.get(cveId) ?? 0)) {
       return null;
     }
 
+    let pauseMs = CVE_LOOKUP_PAUSE_MS;
     try {
       const response = await fetchImpl(`https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${encodeURIComponent(cveId)}`, {
         headers: {
@@ -1384,6 +1391,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
         },
         signal: AbortSignal.timeout(CVE_LOOKUP_TIMEOUT_MS),
       });
+      if (response.status === 403 || response.status === 429) pauseMs = CVE_RATE_LIMIT_PAUSE_MS;
       if (!response.ok && response.status !== 404) {
         throw new Error(`NVD responded with status ${response.status}`);
       }
@@ -1401,7 +1409,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
       await writeCache(() => database.upsertCveCacheEntry(cveId, published, new Date().toISOString()));
       return new Date(published);
     } catch (error) {
-      cveLookupsPausedUntil = Date.now() + CVE_LOOKUP_PAUSE_MS;
+      cveLookupsPausedUntil = Date.now() + pauseMs;
       console.error(`Failed to resolve ${cveId} from NVD:`, error);
       return null;
     }
