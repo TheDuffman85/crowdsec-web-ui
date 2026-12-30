@@ -1144,6 +1144,42 @@ describe('multi-instance API', () => {
     }
   }, 20_000);
 
+  test('a sync of a secondary instance does not evaluate the rules while the cache is loaded anew', async () => {
+    const { controller, database, primary, secondary } = createMultiController({ startBackgroundTasks: true, secondaryRefreshIntervalMs: 50 });
+    try {
+      const alert = { id: 1, uuid: 'primary-alert', created_at: new Date().toISOString(), message: 'On primary', decisions: [] };
+      primary.fetchAlerts.mockImplementation(async () => [alert] as never);
+      const created = await controller.fetch(new Request('http://localhost/api/notification-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Threshold', type: 'alert-threshold', enabled: true, severity: 'info', channel_ids: [],
+          config: { window_minutes: 60, alert_threshold: 1 },
+        }),
+      }));
+      expect(created.status).toBeLessThan(300);
+      const clearCache = () => controller.fetch(new Request('http://localhost/api/cache/clear', { method: 'POST' }));
+      expect((await clearCache()).status).toBe(200);
+      await vi.waitFor(() => expect(database.countNotifications()).toBe(1), { timeout: 10_000 });
+
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      primary.fetchAlerts.mockImplementation(async () => { await held; return [alert] as never; });
+      const cleared = clearCache();
+      const syncs = secondary.fetchAlerts.mock.calls.length;
+      await vi.waitFor(() => expect(secondary.fetchAlerts.mock.calls.length).toBeGreaterThan(syncs), { timeout: 10_000 });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      release();
+      expect((await cleared).status).toBe(200);
+      // The alert was only gone for the time of the load, so its incident goes on.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(database.countNotifications()).toBe(1);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+    }
+  }, 20_000);
+
   test('Combined reads do not wait for an unfinished secondary bootstrap', async () => {
     const { controller, database } = createMultiController({
       secondarySyncNeverCompletes: true,
