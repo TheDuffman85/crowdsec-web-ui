@@ -1120,7 +1120,29 @@ describe('multi-instance API', () => {
       next.controller.stopBackgroundTasks();
       next.database.close();
     }
-  });
+  }, 20_000);
+
+  test('a failed scheduled sync of a secondary instance can notify that it is unavailable', async () => {
+    const { controller, database, secondary } = createMultiController({ startBackgroundTasks: true, secondaryRefreshIntervalMs: 50 });
+    try {
+      const created = await controller.fetch(new Request('http://localhost/api/notification-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Unavailable', type: 'lapi-availability', enabled: true, severity: 'critical', channel_ids: [],
+          config: { outage_threshold_seconds: 1, notify_on_recovery: false },
+        }),
+      }));
+      expect(created.status).toBeLessThan(300);
+      const offlineSince = new Date(Date.now() - 60_000).toISOString();
+      secondary.getStatus = (() => ({ isConnected: false, lastCheck: null, lastError: 'offline', offline_since: offlineSince })) as never;
+      secondary.fetchAlerts.mockRejectedValue(new Error('offline'));
+      await vi.waitFor(() => expect(database.countNotifications()).toBe(1), { timeout: 10_000 });
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+    }
+  }, 20_000);
 
   test('Combined reads do not wait for an unfinished secondary bootstrap', async () => {
     const { controller, database } = createMultiController({

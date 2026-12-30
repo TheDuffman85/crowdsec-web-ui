@@ -2142,7 +2142,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     const timer = setTimeout(() => {
       void syncInstanceDelta(instanceId)
         // The primary's refresh evaluates the rules too, but it can be much later or turned off.
-        .then((error) => error === null && !stopped ? runNotificationEvaluation('instance update') : undefined)
+        // As there, a failed sync counts too: rules can report that the instance is unavailable.
+        .then(() => stopped ? undefined : runNotificationEvaluation('instance update'))
         .finally(() => scheduleInstanceRefresh(instanceId));
     }, delayMs);
     timer.unref();
