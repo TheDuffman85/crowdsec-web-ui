@@ -636,7 +636,7 @@ function scopeStaleStatItemsToSelected<TItem extends DashboardStatListItem>(
 
 interface StatCardToggleProps<TValue extends string> {
     label: string;
-    prefix?: string;
+    showLabel?: boolean;
     options: TValue[];
     value: TValue;
     onChange: (value: TValue) => void;
@@ -645,7 +645,7 @@ interface StatCardToggleProps<TValue extends string> {
 
 function StatCardToggle<TValue extends string>({
     label,
-    prefix,
+    showLabel = false,
     options,
     value,
     onChange,
@@ -653,17 +653,17 @@ function StatCardToggle<TValue extends string>({
 }: StatCardToggleProps<TValue>) {
     return (
         <div
-            className="flex divide-x divide-gray-200 rounded-md border border-gray-200 dark:border-gray-600 dark:divide-gray-600"
+            className="flex divide-x divide-gray-200 rounded-md border border-gray-200 bg-white dark:border-gray-600 dark:divide-gray-600 dark:bg-gray-800"
             role="group"
             aria-label={label}
-            title={label}
+            title={showLabel ? undefined : label}
         >
-            {prefix && (
+            {showLabel && (
                 <span
                     className="flex items-center px-2 text-xs font-medium text-gray-500 dark:text-gray-400"
                     aria-hidden="true"
                 >
-                    {prefix}
+                    {label}
                 </span>
             )}
             {options.map((option) => (
@@ -1679,121 +1679,124 @@ export function Dashboard() {
                     </div>
                 </div>
 
-                {/* Top Statistics Grid */}
+                {/* Top Statistics */}
                 <div
-                    className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:gap-4"
+                    className="space-y-2"
                     aria-busy={dashboardRefreshing}
                     aria-disabled={filterApplying}
                     inert={filterApplying ? true : undefined}
                 >
-                    <StatCard
-                        title={t('pages.dashboard.topCountries')}
-                        icon={Globe}
-                        alignHeaderWithRow
-                        items={statistics.topCountries}
-                        onSelect={(item) => toggleFilter('country', item.countryCode)}
-                        selectedValue={filters.country}
-                        selectedValues={selectedCountryValues}
-                        renderLabel={(item) => (
-                            <span className="block text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}>
-                                {item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}
-                            </span>
-                        )}
-                        total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
-                        selectionDisabledReason={quickFilterDisabledReason}
-                        headerAction={(
-                            <StatCardToggle
-                                label={t('pages.dashboard.percentageBasis')}
-                                prefix="%"
-                                options={PERCENTAGE_BASES}
-                                value={percentageBasis}
-                                onChange={setPercentageBasis}
-                                getOptionLabel={(basis) => t(`pages.dashboard.${basis}`)}
-                            />
-                        )}
-                    />
-                    <StatCard
-                        title={t('pages.dashboard.topScenarios')}
-                        icon={ShieldAlert}
-                        alignHeaderWithRow
-                        items={statistics.topScenarios}
-                        onSelect={(item) => toggleFilter('scenario', item.label)}
-                        selectedValue={filters.scenario}
-                        selectedValues={selectedScenarioValues}
-                        renderLabel={(item) => (
-                            <ScenarioName name={item.label} showLink linkRecord={scenarioLinkRecord} className="lg:[&>span]:sr-only" />
-                        )}
-                        total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
-                        selectionDisabledReason={quickFilterDisabledReason}
-                    />
-                    <StatCard<DashboardStatListItem>
-                        title={t(topSourceMode === 'ip' ? 'pages.dashboard.topIps' : 'pages.dashboard.topAs')}
-                        icon={topSourceMode === 'ip' ? Crosshair : Network}
-                        alignHeaderWithRow
-                        items={topSourceMode === 'ip' ? statistics.topIPs : statistics.topAS}
-                        onSelect={(item) => toggleFilter(topSourceMode, item.label)}
-                        selectedValue={topSourceMode === 'ip' ? filters.ip : filters.as}
-                        selectedValues={topSourceMode === 'ip' ? selectedIpValues : selectedAsValues}
-                        renderLabel={topSourceMode === 'ip' ? (item) => {
-                            const countryName = item.sourceCountryCode
-                                ? getCountryName(item.sourceCountryCode, language) ?? item.sourceCountryCode
-                                : null;
-                            return (
-                                <div className="flex flex-col min-w-0 leading-tight lg:flex-row lg:gap-1.5">
-                                    <span className="text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.label}>
-                                        {item.label}
-                                    </span>
-                                    {countryName && (
-                                        <span className="text-xs truncate text-gray-500 dark:text-gray-400" title={countryName}>
-                                            {countryName}
+                    {/* Applies to every list below, so it sits above the grid instead of in one card */}
+                    <div className="flex justify-end">
+                        <StatCardToggle
+                            label={t('pages.dashboard.percentageBasis')}
+                            showLabel
+                            options={PERCENTAGE_BASES}
+                            value={percentageBasis}
+                            onChange={setPercentageBasis}
+                            getOptionLabel={(basis) => t(`pages.dashboard.${basis}`)}
+                        />
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:gap-4">
+                        <StatCard
+                            title={t('pages.dashboard.topCountries')}
+                            icon={Globe}
+                            alignHeaderWithRow
+                            items={statistics.topCountries}
+                            onSelect={(item) => toggleFilter('country', item.countryCode)}
+                            selectedValue={filters.country}
+                            selectedValues={selectedCountryValues}
+                            renderLabel={(item) => (
+                                <span className="block text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}>
+                                    {item.count === 0 && item.label === item.countryCode ? item.label : getCountryName(item.countryCode, language) ?? item.label}
+                                </span>
+                            )}
+                            total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
+                            selectionDisabledReason={quickFilterDisabledReason}
+                        />
+                        <StatCard
+                            title={t('pages.dashboard.topScenarios')}
+                            icon={ShieldAlert}
+                            alignHeaderWithRow
+                            items={statistics.topScenarios}
+                            onSelect={(item) => toggleFilter('scenario', item.label)}
+                            selectedValue={filters.scenario}
+                            selectedValues={selectedScenarioValues}
+                            renderLabel={(item) => (
+                                <ScenarioName name={item.label} showLink linkRecord={scenarioLinkRecord} className="lg:[&>span]:sr-only" />
+                            )}
+                            total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
+                            selectionDisabledReason={quickFilterDisabledReason}
+                        />
+                        <StatCard<DashboardStatListItem>
+                            title={t(topSourceMode === 'ip' ? 'pages.dashboard.topIps' : 'pages.dashboard.topAs')}
+                            icon={topSourceMode === 'ip' ? Crosshair : Network}
+                            alignHeaderWithRow
+                            items={topSourceMode === 'ip' ? statistics.topIPs : statistics.topAS}
+                            onSelect={(item) => toggleFilter(topSourceMode, item.label)}
+                            selectedValue={topSourceMode === 'ip' ? filters.ip : filters.as}
+                            selectedValues={topSourceMode === 'ip' ? selectedIpValues : selectedAsValues}
+                            renderLabel={topSourceMode === 'ip' ? (item) => {
+                                const countryName = item.sourceCountryCode
+                                    ? getCountryName(item.sourceCountryCode, language) ?? item.sourceCountryCode
+                                    : null;
+                                return (
+                                    <div className="flex flex-col min-w-0 leading-tight lg:flex-row lg:gap-1.5">
+                                        <span className="text-sm truncate font-medium text-gray-900 dark:text-gray-100" title={item.label}>
+                                            {item.label}
                                         </span>
-                                    )}
-                                </div>
-                            );
-                        } : undefined}
-                        total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
-                        selectionDisabledReason={quickFilterDisabledReason}
-                        headerAction={(
-                            <StatCardToggle
-                                label={t('pages.dashboard.groupBy')}
-                                options={TOP_SOURCE_MODES}
-                                value={topSourceMode}
-                                onChange={setTopSourceMode}
-                                getOptionLabel={(mode) => t(`pages.dashboard.${mode}`)}
-                            />
-                        )}
-                    />
-                    <StatCard<DashboardStatListItem>
-                        title={t(topTargetMode === 'machine' ? 'pages.dashboard.topMachines' : 'pages.dashboard.topTargets')}
-                        icon={topTargetMode === 'machine' ? Server : Target}
-                        alignHeaderWithRow
-                        items={topTargetMode === 'machine' ? statistics.topMachines : statistics.topTargets}
-                        onSelect={(item) => {
-                            if (topTargetMode === 'target') {
-                                toggleFilter('target', item.label);
-                                return;
-                            }
-                            // Rows carry the machine ID as `value`; an existing selection may
-                            // still name the alias (typed query or URL). Toggle whichever form
-                            // is selected so a click clears it instead of adding a duplicate.
-                            const machineId = item.value ?? item.label;
-                            const selected = selectedMachineValues.find((value) => value === machineId || value === item.label);
-                            toggleFilter('machine', selected ?? machineId);
-                        }}
-                        selectedValue={topTargetMode === 'machine' ? selectedMachine : filters.target}
-                        selectedValues={topTargetMode === 'machine' ? selectedMachineRowValues : selectedTargetValues}
-                        total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
-                        selectionDisabledReason={quickFilterDisabledReason}
-                        headerAction={(
-                            <StatCardToggle
-                                label={t('pages.dashboard.groupBy')}
-                                options={TOP_TARGET_MODES}
-                                value={topTargetMode}
-                                onChange={setTopTargetMode}
-                                getOptionLabel={(mode) => t(mode === 'machine' ? 'pages.dashboard.machines' : 'pages.dashboard.targets')}
-                            />
-                        )}
-                    />
+                                        {countryName && (
+                                            <span className="text-xs truncate text-gray-500 dark:text-gray-400" title={countryName}>
+                                                {countryName}
+                                            </span>
+                                        )}
+                                    </div>
+                                );
+                            } : undefined}
+                            total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
+                            selectionDisabledReason={quickFilterDisabledReason}
+                            headerAction={(
+                                <StatCardToggle
+                                    label={t('pages.dashboard.groupBy')}
+                                    options={TOP_SOURCE_MODES}
+                                    value={topSourceMode}
+                                    onChange={setTopSourceMode}
+                                    getOptionLabel={(mode) => t(`pages.dashboard.${mode}`)}
+                                />
+                            )}
+                        />
+                        <StatCard<DashboardStatListItem>
+                            title={t(topTargetMode === 'machine' ? 'pages.dashboard.topMachines' : 'pages.dashboard.topTargets')}
+                            icon={topTargetMode === 'machine' ? Server : Target}
+                            alignHeaderWithRow
+                            items={topTargetMode === 'machine' ? statistics.topMachines : statistics.topTargets}
+                            onSelect={(item) => {
+                                if (topTargetMode === 'target') {
+                                    toggleFilter('target', item.label);
+                                    return;
+                                }
+                                // Rows carry the machine ID as `value`; an existing selection may
+                                // still name the alias (typed query or URL). Toggle whichever form
+                                // is selected so a click clears it instead of adding a duplicate.
+                                const machineId = item.value ?? item.label;
+                                const selected = selectedMachineValues.find((value) => value === machineId || value === item.label);
+                                toggleFilter('machine', selected ?? machineId);
+                            }}
+                            selectedValue={topTargetMode === 'machine' ? selectedMachine : filters.target}
+                            selectedValues={topTargetMode === 'machine' ? selectedMachineRowValues : selectedTargetValues}
+                            total={percentageBasis === 'global' ? dashboardData.globalTotal : filteredTotals.alerts}
+                            selectionDisabledReason={quickFilterDisabledReason}
+                            headerAction={(
+                                <StatCardToggle
+                                    label={t('pages.dashboard.groupBy')}
+                                    options={TOP_TARGET_MODES}
+                                    value={topTargetMode}
+                                    onChange={setTopTargetMode}
+                                    getOptionLabel={(mode) => t(mode === 'machine' ? 'pages.dashboard.machines' : 'pages.dashboard.targets')}
+                                />
+                            )}
+                        />
+                    </div>
                 </div>
             </div>
             <SearchSyntaxModal

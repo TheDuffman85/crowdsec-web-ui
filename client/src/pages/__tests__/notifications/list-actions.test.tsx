@@ -174,6 +174,44 @@ describe('Notifications page list actions', () => {
     await waitFor(() => expect(deleteNotification).toHaveBeenCalledWith('notif-1'));
   });
 
+  test('does not show a notification twice when a new one shifts the next page', async () => {
+    const triggerIntersection = installControlledIntersectionObserver();
+    const notification = (id: string, title: string) => ({
+      id,
+      rule_id: 'rule-1',
+      rule_name: 'Threshold',
+      rule_type: 'alert-threshold' as const,
+      severity: 'warning' as const,
+      title,
+      message: 'Message',
+      created_at: '2026-03-28T12:00:00.000Z',
+      read_at: null,
+      metadata: {},
+      deliveries: [],
+    });
+    vi.mocked(fetchNotificationsPaginated)
+      .mockResolvedValueOnce(buildNotificationPage({ data: [notification('notif-1', 'Shifted item')], total: 2, total_pages: 2 }))
+      .mockResolvedValueOnce(buildNotificationPage({
+        data: [notification('notif-1', 'Shifted item'), notification('notif-2', 'Older item')], total: 3, total_pages: 2, page: 2,
+      }));
+
+    render(<Notifications />);
+    await waitFor(() => expect(screen.getByText('Shifted item')).toBeInTheDocument());
+    triggerIntersection();
+    await waitFor(() => expect(screen.getByText('Older item')).toBeInTheDocument());
+    expect(screen.getAllByText('Shifted item')).toHaveLength(1);
+
+    // Marking one as read loads both pages again, and another new notification shifts the second one.
+    vi.mocked(fetchNotificationsPaginated)
+      .mockResolvedValueOnce(buildNotificationPage({ data: [notification('notif-1', 'Shifted item')], total: 3, total_pages: 2 }))
+      .mockResolvedValueOnce(buildNotificationPage({
+        data: [notification('notif-1', 'Shifted item'), notification('notif-2', 'Refreshed item')], total: 4, total_pages: 2, page: 2,
+      }));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Mark read' })[0]);
+    await waitFor(() => expect(screen.getByText('Refreshed item')).toBeInTheDocument());
+    expect(screen.getAllByText('Shifted item')).toHaveLength(1);
+  });
+
   test('loads more notifications with infinite scroll', async () => {
     const triggerIntersection = installControlledIntersectionObserver();
     vi.mocked(fetchNotificationsPaginated)

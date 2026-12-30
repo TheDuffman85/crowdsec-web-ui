@@ -886,7 +886,8 @@ export async function fetchCrowdsecMetricsSamples(options: FetchCrowdsecMetricsO
     throw error;
   } finally {
     clearTimeout(timeout);
-    await dispatcher?.close();
+    // Closing would wait for the body of an error response, which nobody reads.
+    await dispatcher?.destroy();
   }
 }
 

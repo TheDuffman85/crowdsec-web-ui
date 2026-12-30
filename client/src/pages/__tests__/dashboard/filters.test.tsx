@@ -83,8 +83,10 @@ describe('Dashboard filters and drilldowns', () => {
     await waitFor(() => expect(chartSpy).toHaveBeenCalled());
     const topCountriesHeading = screen.getByRole('heading', { name: 'Top Countries' });
     const basisGroup = screen.getByRole('group', { name: 'Percentage basis' });
-    expect(topCountriesHeading.parentElement).toContainElement(basisGroup);
-    expect(basisGroup).toHaveTextContent('%');
+    // The basis applies to every top list, so it precedes them instead of sitting in one card.
+    expect(topCountriesHeading.parentElement).not.toContainElement(basisGroup);
+    expect(basisGroup.compareDocumentPosition(topCountriesHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(basisGroup).toHaveTextContent('Percentage basis');
     expect(screen.getByRole('button', { name: 'Global' })).toHaveAttribute('aria-pressed', 'true');
     expect(chartSpy.mock.calls.at(-1)?.[0]).not.toHaveProperty('percentageBasis');
     await userEvent.click(screen.getByRole('button', { name: 'Filtered' }));

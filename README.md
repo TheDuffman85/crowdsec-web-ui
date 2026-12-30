@@ -35,23 +35,27 @@ These examples use synthetic data from three CrowdSec instances. Select an image
 
 <p>
   <a href="screenshots/dashboard.png"><img src="screenshots/dashboard.png" alt="Dashboard" width="48%"></a>
-  <a href="screenshots/metrics.png"><img src="screenshots/metrics.png" alt="Runtime Metrics" width="48%"></a>
-</p>
-
-<p>
-  <a href="screenshots/multi_instance.png"><img src="screenshots/multi_instance.png" alt="Alerts from all instances with the source instance shown for each row" width="48%"></a>
   <a href="screenshots/alerts.png"><img src="screenshots/alerts.png" alt="Alerts and linked decisions for one instance" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/alert_details.png"><img src="screenshots/alert_details.png" alt="Alert details with CrowdSec context" width="48%"></a>
-  <a href="screenshots/search_syntax.png"><img src="screenshots/search_syntax.png" alt="Search Syntax" width="48%"></a>
+  <a href="screenshots/decisions.png"><img src="screenshots/decisions.png" alt="Decisions" width="48%"></a>
+</p>
+
+<details>
+<summary><strong>Show more screenshots</strong></summary>
+<br>
+
+<p>
+  <a href="screenshots/metrics.png"><img src="screenshots/metrics.png" alt="Runtime Metrics" width="48%"></a>
+  <a href="screenshots/multi_instance.png"><img src="screenshots/multi_instance.png" alt="Alerts from all instances with the source instance shown for each row" width="48%"></a>
 </p>
 <p>
   <a href="screenshots/quick_filters.png"><img src="screenshots/quick_filters.png" alt="Quick filters applied to alerts" width="48%"></a>
   <a href="screenshots/saved_filters.png"><img src="screenshots/saved_filters.png" alt="Saved and recently used filters" width="48%"></a>
 </p>
 <p>
-  <a href="screenshots/decisions.png"><img src="screenshots/decisions.png" alt="Decisions" width="48%"></a>
+  <a href="screenshots/search_syntax.png"><img src="screenshots/search_syntax.png" alt="Search Syntax" width="48%"></a>
   <a href="screenshots/add_decision.png"><img src="screenshots/add_decision.png" alt="Add Decision" width="48%"></a>
 </p>
 <p>
@@ -71,6 +75,8 @@ These examples use synthetic data from three CrowdSec instances. Select an image
   <a href="screenshots/compact_alerts.png"><img src="screenshots/compact_alerts.png" alt="Compact alerts on a phone" width="20%"></a>
   <a href="screenshots/update_available.png"><img src="screenshots/update_available.png" alt="Mobile navigation with an available update and a link to the release" width="20%"></a>
 </p>
+
+</details>
 
 ## Quick Start
 

@@ -30,6 +30,7 @@ import { ExternalLinksMenu } from "../components/ExternalLinksMenu";
 import { decisionExternalLinkRecord, resolveExternalLinks, useExternalLinks } from "../lib/externalLinks";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
 import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/ResizableColumnHeader";
+import { TableErrorRow } from "../components/ui/TableErrorRow";
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import { getDecisionExpirationState } from "../lib/decisionExpiration";
@@ -915,7 +916,8 @@ export function Decisions() {
         });
         const lastCompletedLoad = lastCompletedLoadRef.current;
         if (
-            inFlightLoadKeysRef.current.has(loadKey) ||
+            // The answer of a request that was overtaken is dropped, so it must not keep Retry from loading.
+            inFlightLoadKeysRef.current.get(loadKey) === loadRequestSequenceRef.current ||
             (!forceRefresh && lastCompletedLoad?.key === loadKey && Date.now() - lastCompletedLoad.completedAt < 250)
         ) {
             return;
@@ -946,12 +948,15 @@ export function Decisions() {
                 : fetchDecisionsPaginated(requestedPage, PAGE_SIZE, filters);
             let decisionsResult = await fetchPage(page);
             if (!isCurrentRequest()) return;
-            let decisionsData = decisionsResult.data;
+            const loadedKeys = new Set(append ? loadedDecisionsRef.current.map(decisionKey) : []);
+            // Decisions that arrive between page loads shift the next page onto rows already loaded.
+            let decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
             // Loaded rows the new total no longer counts.
             let expiredKeys = new Set<string>();
             if (append && filters.expires_within) {
                 const loaded = loadedDecisionsRef.current;
-                const loadedKeys = new Set(loaded.map(decisionKey));
+                // How many rows of this order are loaded. More than the list holds when a new one arrived unseen.
+                let knownRows = loaded.length;
                 // Rows can expire while a page is requested, and the browser's clock can be off. Compare
                 // with the server's time, and read an earlier page when this one leaves a gap.
                 for (let attempt = 0; ; attempt += 1) {
@@ -959,7 +964,8 @@ export function Decisions() {
                     const asOfMs = asOf ? Date.parse(asOf) : Date.now();
                     expiredKeys = new Set(loaded.filter((decision) => isDecisionExpired(decision, asOfMs)).map(decisionKey));
                     decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
-                    const nextOffset = loaded.length - expiredKeys.size;
+                    if (decisionsData.length === 0) knownRows = Math.max(knownRows, loadedPage * PAGE_SIZE + expiredKeys.size);
+                    const nextOffset = knownRows - expiredKeys.size;
                     let missingPage: number | null = null;
                     if ((loadedPage - 1) * PAGE_SIZE > nextOffset) missingPage = Math.floor(nextOffset / PAGE_SIZE) + 1;
                     else if (decisionsData.length === 0 && loadedPage < pageCount) missingPage = loadedPage + 1;
@@ -980,7 +986,10 @@ export function Decisions() {
                             fetchPage(index + 2),
                         ),
                     );
-                    decisionsData = [decisionsResult, ...remainingPages].flatMap((result) => result.data);
+                    // The pages are read one after the other, so a new decision can shift a row onto two of them.
+                    decisionsData = [...new Map([decisionsResult, ...remainingPages]
+                        .flatMap((result) => result.data)
+                        .map((decision) => [decisionKey(decision), decision])).values()];
                 }
                 nextPage = maxPageToRefresh;
             }
@@ -1016,11 +1025,9 @@ export function Decisions() {
                     lastCompletedLoadRef.current = { key: loadKey, completedAt: Date.now() };
                 }
                 if (append) setLoadingMore(false);
-                if (shouldBlockWithInitialLoading) {
-                    setInitialLoading(false);
-                } else {
-                    setBackgroundLoading(false);
-                }
+                // A superseded request may have raised either flag and will not clear it itself.
+                setInitialLoading(false);
+                setBackgroundLoading(false);
             }
         }
     }, [appliedQuery, buildServerFilters, loadConfig, searchParams]);
@@ -1483,7 +1490,8 @@ export function Decisions() {
                 : t('common.delete');
     const pendingDecisionId = pendingDeleteAction?.kind === "single" ? pendingDeleteAction.ref.id : null;
     const pendingIp = pendingDeleteAction?.kind === "ip" ? pendingDeleteAction.ip : null;
-    const summaryText = initialLoading && !hasLoadedDecisions
+    const loadFailed = !initialLoading && !hasLoadedDecisions;
+    const summaryText = loadFailed ? '' : initialLoading && !hasLoadedDecisions
         ? t('pages.decisions.loading')
         : totalDecisions !== totalUnfilteredDecisions
             ? t('pages.decisions.summaryFiltered', { count: visibleDecisions.length, total: visibleTotal, unfiltered: totalUnfilteredDecisions })
@@ -1737,6 +1745,8 @@ export function Decisions() {
                         <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                             {initialLoading && visibleDecisions.length === 0 ? (
                                 <tr><td colSpan={decisionTableColSpan} className="px-6 py-4 text-center text-sm text-gray-500">{t('pages.decisions.loading')}</td></tr>
+                            ) : loadFailed ? (
+                                <TableErrorRow colSpan={decisionTableColSpan} message={t('pages.decisions.loadFailed')} onRetry={() => void loadDecisions({ refreshConfig: true })} />
                             ) : visibleDecisions.length === 0 ? (
                                 <tr><td colSpan={decisionTableColSpan} className="px-6 py-4 text-center text-sm text-gray-500">{alertIdFilter ? t('pages.decisions.noDecisionsForAlert') : t('pages.decisions.noDecisions')}</td></tr>
                             ) : (
