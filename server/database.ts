@@ -594,6 +594,7 @@ export class CrowdsecDatabase {
   private readonly listNotificationIdsStatement: any;
   private readonly insertNotificationStatement: any;
   private readonly listNotificationIncidentsByRuleStatement: any;
+  private readonly listActiveNotificationIncidentsStatement: any;
   private readonly upsertNotificationIncidentStatement: any;
   private readonly resolveNotificationIncidentStatement: any;
   private readonly deleteNotificationIncidentsByRuleStatement: any;
@@ -1080,6 +1081,14 @@ export class CrowdsecDatabase {
       SELECT rule_id, incident_key, first_seen_at, last_seen_at, resolved_at
       FROM notification_incidents
       WHERE rule_id = $rule_id
+      ORDER BY incident_key ASC
+    `);
+    // Resolved incidents are kept, so a rule collects far more of them than active ones. The partial
+    // index holds only the active ones, by rule.
+    this.listActiveNotificationIncidentsStatement = this.stateQuery(`
+      SELECT rule_id, incident_key, first_seen_at, last_seen_at, resolved_at
+      FROM notification_incidents
+      WHERE resolved_at IS NULL AND rule_id = $rule_id
       ORDER BY incident_key ASC
     `);
     this.upsertNotificationIncidentStatement = this.stateQuery(`
@@ -3293,6 +3302,10 @@ export class CrowdsecDatabase {
     return this.listNotificationIncidentsByRuleStatement.all({ $rule_id: ruleId }) as JsonRow[];
   }
 
+  listActiveNotificationIncidents(ruleId: string): JsonRow[] {
+    return this.listActiveNotificationIncidentsStatement.all({ $rule_id: ruleId }) as JsonRow[];
+  }
+
   upsertNotificationIncident(params: {
     $rule_id: string;
     $incident_key: string;
@@ -3991,6 +4004,7 @@ function createStateSchema(db: Database, schema: string, fresh: boolean): void {
     );
     CREATE INDEX IF NOT EXISTS ${schema}.idx_notification_incidents_rule_id ON notification_incidents(rule_id);
     CREATE INDEX IF NOT EXISTS ${schema}.idx_notification_incidents_resolved_at ON notification_incidents(resolved_at);
+    CREATE INDEX IF NOT EXISTS ${schema}.idx_notification_incidents_active ON notification_incidents(rule_id, incident_key) WHERE resolved_at IS NULL;
 
     CREATE TABLE IF NOT EXISTS ${schema}.saved_search_filters (
       id TEXT PRIMARY KEY,

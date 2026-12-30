@@ -1,5 +1,5 @@
 import { SummaryGrid, SummaryItem } from '../components/ui/SummaryGrid';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -1251,20 +1251,34 @@ export function Metrics() {
     saveShowChildParserNodes(next);
   }, []);
 
+  // Counts the selections. A slower request for the previous endpoint must not replace the metrics of the selected one.
+  const selectionRef = useRef(0);
+  const loadSequenceRef = useRef(0);
+  const shownSequenceRef = useRef(0);
   const load = useCallback(async (background = false) => {
+    const selection = selectionRef.current;
+    const sequence = ++loadSequenceRef.current;
+    // A refresh does not discard the requests before it: with a slow endpoint, none would ever be shown.
+    const isCurrent = () => selection === selectionRef.current && sequence > shownSequenceRef.current;
+    const show = (next: MetricsState) => {
+      if (!isCurrent()) return;
+      shownSequenceRef.current = sequence;
+      setState(next);
+    };
     if (!background) setState({ status: 'loading' });
 
     try {
       const config = await fetchConfig();
+      if (!isCurrent()) return;
       const configuredInstances = config.instances || [];
       setInstances(configuredInstances);
       if (configuredInstances.length === 0) {
         if (config.metrics_enabled === false) {
-          setState({ status: 'disabled' });
+          show({ status: 'disabled' });
           return;
         }
         const data = await fetchCrowdsecMetrics();
-        setState({ status: 'ready', data });
+        show({ status: 'ready', data });
         return;
       }
       const instanceScope = requestedInstanceId || (configuredInstances.length > 1 ? 'all' : configuredInstances[0].id);
@@ -1275,7 +1289,7 @@ export function Metrics() {
         instance.prometheus.map((endpoint) => ({ instance, endpoint })),
       );
       if (endpointChoices.length === 0) {
-        setState({ status: 'disabled' });
+        show({ status: 'disabled' });
         return;
       }
 
@@ -1307,9 +1321,9 @@ export function Metrics() {
           (selectedChoice || endpointChoices[0]).instance.id,
           (selectedChoice || endpointChoices[0]).endpoint.id,
         );
-      setState({ status: 'ready', data });
+      show({ status: 'ready', data });
     } catch (error: unknown) {
-      setState({ status: 'error', message: getErrorMessage(error, t('pages.metrics.fetchFailed')) });
+      show({ status: 'error', message: getErrorMessage(error, t('pages.metrics.fetchFailed')) });
     }
   }, [requestedEndpointId, requestedInstanceId, requestedMetricsInstanceId, searchParams, setSearchParams, t]);
 
@@ -1318,7 +1332,11 @@ export function Metrics() {
       void load();
     }, 0);
 
-    return () => window.clearTimeout(timeoutId);
+    return () => {
+      window.clearTimeout(timeoutId);
+      // Also when the page is left: a late answer would otherwise change the URL and return to it.
+      selectionRef.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {

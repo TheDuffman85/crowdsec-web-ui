@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { BrowserRouter, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { Metrics } from '../Metrics';
 import type { CrowdsecMetricsResponse } from '../../types';
 import { I18nContext } from '../../lib/i18n';
@@ -303,6 +303,93 @@ describe('Metrics page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Select secondary' }));
 
     await waitFor(() => expect(fetchCrowdsecMetricsMock).toHaveBeenLastCalledWith('secondary', 'engine'));
+  });
+
+  test('ignores metrics of the previous instance that arrive after the selected ones', async () => {
+    fetchConfigMock.mockResolvedValue({
+      metrics_enabled: true,
+      instances: [
+        { id: 'primary', name: 'Primary', prometheus: [{ id: 'lapi', name: 'LAPI' }] },
+        { id: 'secondary', name: 'Secondary', prometheus: [{ id: 'engine', name: 'Engine' }] },
+      ],
+    });
+    const withRoute = (route: string): CrowdsecMetricsResponse => ({
+      ...buildMetricsResponse(),
+      lapiRoutes: [{ method: 'GET', route, requests: 4, averageSeconds: 0.2 }],
+    });
+    let resolvePrimary: (value: CrowdsecMetricsResponse) => void = () => {};
+    const primary = new Promise<CrowdsecMetricsResponse>((resolve) => { resolvePrimary = resolve; });
+    fetchCrowdsecMetricsMock.mockImplementation(async (instanceId: string) => (
+      instanceId === 'primary' ? primary : withRoute('/v1/secondary')
+    ));
+    window.history.replaceState({}, '', '/metrics?instance=primary');
+
+    renderMetrics(
+      <>
+        <InstanceSwitcher />
+        <Metrics />
+      </>,
+    );
+    await waitFor(() => expect(fetchCrowdsecMetricsMock).toHaveBeenCalledWith('primary', 'lapi'));
+    await userEvent.click(screen.getByRole('button', { name: 'Select secondary' }));
+    expect(await screen.findByText('/v1/secondary')).toBeInTheDocument();
+
+    await act(async () => resolvePrimary(withRoute('/v1/primary')));
+    expect(screen.queryByText('/v1/primary')).not.toBeInTheDocument();
+    expect(screen.getByText('/v1/secondary')).toBeInTheDocument();
+  });
+
+  test('does not return to the page when its configuration arrives after leaving it', async () => {
+    let resolveConfig: (value: unknown) => void = () => {};
+    fetchConfigMock.mockReturnValue(new Promise((resolve) => { resolveConfig = resolve; }));
+    fetchCrowdsecMetricsMock.mockResolvedValue(buildMetricsResponse());
+    window.history.replaceState({}, '', '/metrics?instance=primary');
+    function Leave() {
+      const navigate = useNavigate();
+      return <button type="button" onClick={() => void navigate('/alerts')}>Leave</button>;
+    }
+    renderMetrics(<><Leave /><Routes><Route path="/metrics" element={<Metrics />} /><Route path="/alerts" element={<p>Alerts page</p>} /></Routes></>);
+    await waitFor(() => expect(fetchConfigMock).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    expect(await screen.findByText('Alerts page')).toBeInTheDocument();
+
+    await act(async () => resolveConfig({
+      metrics_enabled: true,
+      instances: [{ id: 'primary', name: 'Primary', prometheus: [{ id: 'lapi', name: 'LAPI' }] }],
+    }));
+    expect(window.location.pathname).toBe('/alerts');
+  });
+
+  test('keeps updating when requests take longer than the time between refreshes', async () => {
+    fetchConfigMock.mockResolvedValue({
+      metrics_enabled: true,
+      instances: [{ id: 'primary', name: 'Primary', prometheus: [{ id: 'lapi', name: 'LAPI' }] }],
+    });
+    const withRoute = (route: string): CrowdsecMetricsResponse => ({
+      ...buildMetricsResponse(),
+      lapiRoutes: [{ method: 'GET', route, requests: 4, averageSeconds: 0.2 }],
+    });
+    fetchCrowdsecMetricsMock.mockResolvedValue(withRoute('/v1/initial'));
+    window.history.replaceState({}, '', '/metrics?instance=primary&endpoint=lapi');
+    const { rerender } = renderMetrics();
+    expect(await screen.findByText('/v1/initial')).toBeInTheDocument();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+    const answers: Array<(value: CrowdsecMetricsResponse) => void> = [];
+    fetchCrowdsecMetricsMock.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    for (let count = 1; count <= 3; count += 1) {
+      refreshState.signal += 1;
+      rerender(<BrowserRouter><Metrics /></BrowserRouter>);
+      await waitFor(() => expect(answers).toHaveLength(count));
+    }
+
+    await act(async () => answers[1](withRoute('/v1/second')));
+    expect(screen.getByText('/v1/second')).toBeInTheDocument();
+    // An older answer does not replace a newer one.
+    await act(async () => answers[0](withRoute('/v1/first')));
+    expect(screen.getByText('/v1/second')).toBeInTheDocument();
+    await act(async () => answers[2](withRoute('/v1/third')));
+    expect(screen.getByText('/v1/third')).toBeInTheDocument();
   });
 
   test('translates the endpoint selector label', async () => {
