@@ -1445,6 +1445,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   const {
     runNotificationEvaluation,
+    withoutNotificationEvaluation,
     syncHistory,
     syncAlertWindow,
     planDueReconcileWindows,
@@ -1802,6 +1803,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     resolveOperationInstances,
     runConsistentDatabaseRefresh,
     runNotificationEvaluation,
+    withoutNotificationEvaluation,
     saveLanguagePreference,
     saveManualDecisionScenarios,
     saveManualDecisionDefaultDuration,

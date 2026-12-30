@@ -1145,7 +1145,20 @@ describe('multi-instance API', () => {
   }, 20_000);
 
   test('a sync of a secondary instance does not evaluate the rules while the cache is loaded anew', async () => {
-    const { controller, database, primary, secondary } = createMultiController({ startBackgroundTasks: true, secondaryRefreshIntervalMs: 50 });
+    const { controller, database, primary, secondary } = createMultiController({
+      startBackgroundTasks: true,
+      secondaryRefreshIntervalMs: 50,
+      createSyncWorker: (cache) => {
+        const worker = new DatabaseSyncWorker({ dbPath: cache.cachePath });
+        const clearSyncData = worker.clearSyncData.bind(worker);
+        // Syncs go on after the records are gone and before the cache counts as empty.
+        vi.spyOn(worker, 'clearSyncData').mockImplementation(async () => {
+          await clearSyncData();
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        });
+        return worker;
+      },
+    });
     try {
       const alert = { id: 1, uuid: 'primary-alert', created_at: new Date().toISOString(), message: 'On primary', decisions: [] };
       primary.fetchAlerts.mockImplementation(async () => [alert] as never);
