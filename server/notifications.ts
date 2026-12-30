@@ -106,6 +106,14 @@ export interface NotificationServiceOptions {
   dateFormat?: DateFormat;
   instanceAware?: boolean;
   instances?: ReadonlyArray<{ id: string; name: string }>;
+  /** When each instance was last read from its LAPI, or null if it was not. */
+  getInstancesSyncedAt?: () => ReadonlyMap<string, string | null>;
+}
+
+/** Where a rule that reports single records starts to look, for all instances and for those it can start later for. */
+interface RecordWindow {
+  start: Date;
+  instanceStarts: ReadonlyMap<string, Date>;
 }
 
 interface NotificationCandidate {
@@ -184,7 +192,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   const instanceAware = options.instanceAware === true;
   const instanceNames = new Map((options.instances || []).map((instance) => [instance.id, instance.name]));
   const instanceOrder = new Map((options.instances || []).map((instance, index) => [instance.id, index]));
-  const previousEvaluations = new Map<string, { at: number; lastRecordedAt: Map<string, number> }>();
+  const previousEvaluations = new Map<string, { at: number; readThrough: Map<string, number>; lastRecordedAt: Map<string, number> }>();
   // Evaluations hold up the cache refresh, so they must not wait for NVD again and again.
   let cveLookupsPausedUntil = 0;
   const unlistedCves = new Map<string, number>();
@@ -495,6 +503,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
   async function evaluateAndNotify(rule: NotificationRule, now: Date, activeChannels: NotificationChannel[], t: Translator): Promise<void> {
     const timestamp = now.toISOString();
     if (rule.type === 'crowdsec-update' && !crowdsecUpdateChecker) return;
+    // Taken before the records are read: a sync that ends in between may add some that are missed here.
+    const readThrough = getReadThrough(rule.id, now);
     const crowdsecObservations = rule.type === 'crowdsec-update'
       ? await crowdsecUpdateChecker?.() || []
       : null;
@@ -588,16 +598,30 @@ export function createNotificationService(options: NotificationServiceOptions): 
       if (writes.length >= NOTIFICATION_WRITE_BATCH_SIZE) await flushWrites(writes);
     }
     await flushWrites(writes);
-    previousEvaluations.set(rule.id, { at: now.getTime(), lastRecordedAt: recurrences.lastRecordedAt });
+    previousEvaluations.set(rule.id, { at: now.getTime(), readThrough, lastRecordedAt: recurrences.lastRecordedAt });
   }
 
   // Rules that report single records look back one window before their previous evaluation.
   // Evaluations follow refreshes, which can be further apart than the window, above all
   // while the application is idle. The overlap covers records that were created before the
   // previous evaluation but reached the cache after it; incidents keep them from repeating.
-  function getRecordWindowStart(ruleId: string, windowMinutes: number, now: Date): Date {
-    const reference = Math.min(now.getTime(), previousEvaluations.get(ruleId)?.at ?? now.getTime());
-    return new Date(reference - windowMinutes * 60_000);
+  // Every instance has its own start. An evaluation also follows the syncs of the other instances and
+  // failed ones, and must not move past the records that an instance has yet to deliver.
+  function getRecordWindow(ruleId: string, windowMinutes: number, now: Date): RecordWindow {
+    const previous = previousEvaluations.get(ruleId);
+    const startFrom = (reference = now.getTime()) => new Date(Math.min(now.getTime(), reference) - windowMinutes * 60_000);
+    const instanceStarts = new Map([...previous?.readThrough ?? []].map(([id, reference]) => [id, startFrom(reference)]));
+    if (instanceStarts.size === 0) return { start: startFrom(previous?.at), instanceStarts };
+    return { start: new Date(Math.min(...[...instanceStarts.values()].map(Number))), instanceStarts };
+  }
+
+  /** Up to when the records of each instance are known after this evaluation. Never goes back, or resolved incidents would be reported again. */
+  function getReadThrough(ruleId: string, now: Date): Map<string, number> {
+    const previous = previousEvaluations.get(ruleId)?.readThrough;
+    return new Map([...options.getInstancesSyncedAt?.() ?? []].map(([id, syncedAt]) => [
+      id,
+      Math.max(previous?.get(id) ?? now.getTime(), syncedAt ? Math.min(Date.parse(syncedAt), now.getTime()) : 0),
+    ]));
   }
 
   // state.db commits are fully synced, so incident and history updates share bounded
@@ -983,11 +1007,11 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
   async function evaluateNewAlertDecisionRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
     const config = normalizeRuleConfig('new-alert-decision', rule.config);
-    const windowStart = getRecordWindowStart(rule.id, config.window_minutes, now);
+    const window = getRecordWindow(rule.id, config.window_minutes, now);
     const candidates: NotificationCandidate[] = [];
 
     if (config.event_type === 'alert' || config.event_type === 'both') {
-      for (const alert of await getAlertsBetween(windowStart, now, config.filters)) {
+      for (const alert of await getAlertsBetween(window, now, config.filters)) {
         const alertId = String(alert.id);
         const instanceId = String((alert as AlertRecord & { instance_id?: string }).instance_id || 'default');
         const source = getAlertSourceValue(alert);
@@ -1033,7 +1057,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     }
 
     if (config.event_type === 'decision' || config.event_type === 'both') {
-      for (const decision of await getDecisionsBetween(windowStart, now, config.filters)) {
+      for (const decision of await getDecisionsBetween(window, now, config.filters)) {
         const createdAt = String(decision.created_at || '');
 
         const decisionId = String(decision.id);
@@ -1132,8 +1156,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
   async function evaluateIpBanRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
     const config = normalizeRuleConfig('ip-ban', rule.config);
-    const windowStart = getRecordWindowStart(rule.id, config.window_minutes, now);
-    return (await getDecisionsBetween(windowStart, now, config.filters, { activeAt: now }))
+    const window = getRecordWindow(rule.id, config.window_minutes, now);
+    return (await getDecisionsBetween(window, now, config.filters, { activeAt: now }))
       .filter((decision) => normalizeDecisionType(decision) === 'ban')
       .map((decision) => {
         const decisionId = String(decision.id);
@@ -1314,7 +1338,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     };
   }
 
-  async function getAlertsBetween(start: Date, end: Date, filters?: NotificationFilter): Promise<AlertRecord[]> {
+  async function getAlertsBetween(start: Date | RecordWindow, end: Date, filters?: NotificationFilter): Promise<AlertRecord[]> {
     const condition = buildNotificationDataCondition('alerts', start, end, filters);
     const alerts: AlertRecord[] = [];
     let lastId: number | null = null;
@@ -1338,7 +1362,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   }
 
   async function getDecisionsBetween(
-    start: Date,
+    start: Date | RecordWindow,
     end: Date,
     filters?: NotificationFilter,
     options: { activeAt?: Date } = {},
@@ -1366,13 +1390,19 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
   function buildNotificationDataCondition(
     table: 'alerts' | 'decisions',
-    start: Date,
+    from: Date | RecordWindow,
     end: Date,
     filters?: NotificationFilter,
     activeAt?: Date,
   ): { sql: string; params: unknown[] } {
     const clauses = ['created_at >= ?', 'created_at < ?'];
+    const { start, instanceStarts } = from instanceof Date ? { start: from, instanceStarts: new Map<string, Date>() } : from;
     const params: unknown[] = [start.toISOString(), end.toISOString()];
+    for (const [instanceId, instanceStart] of instanceStarts) {
+      if (instanceStart <= start) continue;
+      clauses.push('NOT (instance_id = ? AND created_at < ?)');
+      params.push(instanceId, instanceStart.toISOString());
+    }
     if (filters?.include_simulated !== true) clauses.push('simulated = 0');
     if (filters?.scenario) {
       clauses.push(filters.exclude_scenario === true

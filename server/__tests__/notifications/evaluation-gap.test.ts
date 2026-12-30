@@ -157,3 +157,58 @@ describe('notification rules evaluated less often than their window', () => {
     database.close();
   });
 });
+
+describe('notification rules evaluated between the syncs of an instance', () => {
+  const minute = (value: number) => new Date(Date.parse('2026-03-28T12:00:00.000Z') + value * 60_000);
+
+  async function setUp() {
+    const syncedAt = new Map<string, string | null>([['slow', null], ['fast', null]]);
+    const { database, service } = createService({
+      instanceAware: true, instances: [{ id: 'slow', name: 'Slow' }, { id: 'fast', name: 'Fast' }], getInstancesSyncedAt: () => syncedAt,
+    });
+    await service.createRule({
+      name: 'New alerts', type: 'new-alert-decision', enabled: true, severity: 'info', channel_ids: [],
+      config: { window_minutes: 5, event_type: 'alert' },
+    });
+    const evaluateAt = async (value: number, synced: string[]) => {
+      for (const id of synced) syncedAt.set(id, minute(value).toISOString());
+      await service.evaluateRules(minute(value));
+    };
+    return { database, service, syncedAt, evaluateAt };
+  }
+
+  test('report an alert that a slower instance delivers long after it was created', async () => {
+    const { database, service, evaluateAt } = await setUp();
+    for (let value = 0; value < 60; value += 1) await evaluateAt(value, value === 0 ? ['slow', 'fast'] : ['fast']);
+    insertAlert(database, createAlert(1, minute(10).toISOString(), { instance_id: 'slow' }));
+    await evaluateAt(60, ['slow', 'fast']);
+    expect(notifiedAlertIds(service)).toEqual(['1']);
+
+    for (let value = 61; value < 130; value += 1) await evaluateAt(value, value === 120 ? ['slow', 'fast'] : ['fast']);
+    expect(notifiedAlertIds(service)).toEqual(['1']);
+    database.close();
+  });
+
+  test('do not look further back for the instances that are up to date', async () => {
+    const { database, service, evaluateAt } = await setUp();
+    for (let value = 0; value < 30; value += 1) await evaluateAt(value, value === 0 ? ['slow', 'fast'] : ['fast']);
+    insertAlert(database, createAlert(1, minute(10).toISOString(), { instance_id: 'fast' }));
+    insertAlert(database, createAlert(2, minute(28).toISOString(), { instance_id: 'fast' }));
+    await evaluateAt(30, ['fast']);
+    expect(notifiedAlertIds(service)).toEqual(['2']);
+    database.close();
+  });
+
+  test('do not report an alert again after the last sync of its instance was forgotten', async () => {
+    const { database, service, syncedAt, evaluateAt } = await setUp();
+    await evaluateAt(0, ['slow', 'fast']);
+    insertAlert(database, createAlert(1, minute(1).toISOString(), { instance_id: 'slow' }));
+    for (const value of [2, 10, 20]) await evaluateAt(value, ['slow', 'fast']);
+    // Clearing the cache does this.
+    syncedAt.set('slow', null);
+    await evaluateAt(21, ['fast']);
+    await evaluateAt(22, ['slow', 'fast']);
+    expect(notifiedAlertIds(service)).toEqual(['1']);
+    database.close();
+  });
+});

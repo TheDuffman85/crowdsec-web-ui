@@ -592,6 +592,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     dateFormat: config.dateFormat,
     instanceAware: config.instances.length > 1,
     instances: config.instances.map((instance) => ({ id: instance.id, name: instance.name })),
+    getInstancesSyncedAt: () => instanceLastUpdates,
   });
   const dashboardAuth = createDashboardAuth({
     config: config.dashboardAuth,
@@ -2143,7 +2144,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       void syncInstanceDelta(instanceId)
         // The primary's refresh evaluates the rules too, but it can be much later or turned off.
         // As there, a failed sync counts too: rules can report that the instance is unavailable.
-        .then(() => stopped ? undefined : runNotificationEvaluation('instance update'))
+        // While the cache is loaded anew it is incomplete, and the load ends with an evaluation of its own.
+        .then(() => stopped || !cache.isInitialized ? undefined : runNotificationEvaluation('instance update'))
         .finally(() => scheduleInstanceRefresh(instanceId));
     }, delayMs);
     timer.unref();
