@@ -953,6 +953,8 @@ export function Decisions() {
             let expiredKeys = new Set<string>();
             if (append && filters.expires_within) {
                 const loaded = loadedDecisionsRef.current;
+                // How many rows of this order are loaded. More than the list holds when a new one arrived unseen.
+                let knownRows = loaded.length;
                 // Rows can expire while a page is requested, and the browser's clock can be off. Compare
                 // with the server's time, and read an earlier page when this one leaves a gap.
                 for (let attempt = 0; ; attempt += 1) {
@@ -960,7 +962,8 @@ export function Decisions() {
                     const asOfMs = asOf ? Date.parse(asOf) : Date.now();
                     expiredKeys = new Set(loaded.filter((decision) => isDecisionExpired(decision, asOfMs)).map(decisionKey));
                     decisionsData = decisionsResult.data.filter((decision) => !loadedKeys.has(decisionKey(decision)));
-                    const nextOffset = loaded.length - expiredKeys.size;
+                    if (decisionsData.length === 0) knownRows = Math.max(knownRows, loadedPage * PAGE_SIZE + expiredKeys.size);
+                    const nextOffset = knownRows - expiredKeys.size;
                     let missingPage: number | null = null;
                     if ((loadedPage - 1) * PAGE_SIZE > nextOffset) missingPage = Math.floor(nextOffset / PAGE_SIZE) + 1;
                     else if (decisionsData.length === 0 && loadedPage < pageCount) missingPage = loadedPage + 1;

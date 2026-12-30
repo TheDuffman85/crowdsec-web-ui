@@ -252,6 +252,21 @@ describe('Decisions page search and pagination', () => {
       await waitFor(() => expect(shownIds()).toEqual(range(4, 53)));
     });
 
+    test('reads on without going back when a new decision shifted the loaded rows', async () => {
+      const { scroll, serve, wait } = await open((id) => 600 + id);
+      // Decision 50 moved onto page 2, so the list holds one row less than two pages.
+      const pageTwo = [...serve(1).data.slice(49), ...serve(2).data.slice(0, 49)];
+      const pageThree = [...serve(2).data.slice(49), ...serve(3).data];
+      fetchPage().mockReset().mockImplementation(async (page) => ({ ...serve(page), data: page === 2 ? pageTwo : pageThree }));
+      await scroll();
+      await waitFor(() => expect(shownIds()).toEqual(range(1, 99)));
+      await wait(1_000);
+      fetchPage().mockClear();
+      await scroll();
+      await waitFor(() => expect(shownIds()).toEqual(range(1, 120)));
+      expect(fetchPage().mock.calls.map(([page]) => page)).toEqual([2, 3]);
+    });
+
     test('does not skip rows when the clock of the browser is behind the server', async () => {
       // The browser still shows rows that the server has dropped.
       const { scroll, wait } = await open((id) => id, 30_000);
