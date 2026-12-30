@@ -1342,8 +1342,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
       // The search function also finds partial addresses, which would let 1.1.1.1 match 11.1.1.1.
       // Counts have no second check, so this has to select the same rows as `matchesIpRangeFilters`.
       clauses.push(`(${filters.values.map((value) => value.includes('/')
-        ? `(${valueColumn} = ? COLLATE NOCASE OR (INSTR(${valueColumn}, '/') = 0 AND matches_ip_search_value(${valueColumn}, ?) = 1))`
-        : `${valueColumn} = ? COLLATE NOCASE`).join(' OR ')})`);
+        ? `(TRIM(${valueColumn}) = ? COLLATE NOCASE OR (INSTR(${valueColumn}, '/') = 0 AND matches_ip_search_value(${valueColumn}, ?) = 1))`
+        : `TRIM(${valueColumn}) = ? COLLATE NOCASE`).join(' OR ')})`);
       params.push(...filters.values.flatMap((value) => value.includes('/') ? [value, value] : [value]));
     }
     if (filters?.countries && filters.countries.length > 0) {

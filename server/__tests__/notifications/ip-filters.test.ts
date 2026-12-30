@@ -50,3 +50,8 @@ test('IP filters ignore the letter case of IPv6 addresses', async () => {
   expect(service.listNotifications().data).toHaveLength(1);
   database.close();
 });
+
+test('IP filters ignore spaces around a stored address', async () => {
+  expect(await matchedAlerts('1.1.1.1', [' 1.1.1.1 ', '1.1.1.10'])).toBe(1);
+  expect(await matchedAlerts('10.0.0.0/8', [' 10.1.2.3 ', ' 10.0.0.0/8 '])).toBe(2);
+});
