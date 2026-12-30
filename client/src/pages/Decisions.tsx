@@ -30,6 +30,7 @@ import { ExternalLinksMenu } from "../components/ExternalLinksMenu";
 import { decisionExternalLinkRecord, resolveExternalLinks, useExternalLinks } from "../lib/externalLinks";
 import { HorizontalScrollArea } from "../components/ui/HorizontalScrollArea";
 import { ResizableColumnHeader, TableColumnGroup } from "../components/ui/ResizableColumnHeader";
+import { TableErrorRow } from "../components/ui/TableErrorRow";
 import { useTableColumnWidths, type TableLayoutColumn } from "../lib/useTableColumnWidths";
 import { getCountryCodesMatchingName, getCountryName } from "../lib/utils";
 import { getDecisionExpirationState } from "../lib/decisionExpiration";
@@ -915,7 +916,8 @@ export function Decisions() {
         });
         const lastCompletedLoad = lastCompletedLoadRef.current;
         if (
-            inFlightLoadKeysRef.current.has(loadKey) ||
+            // The answer of a request that was overtaken is dropped, so it must not keep Retry from loading.
+            inFlightLoadKeysRef.current.get(loadKey) === loadRequestSequenceRef.current ||
             (!forceRefresh && lastCompletedLoad?.key === loadKey && Date.now() - lastCompletedLoad.completedAt < 250)
         ) {
             return;
@@ -1488,7 +1490,8 @@ export function Decisions() {
                 : t('common.delete');
     const pendingDecisionId = pendingDeleteAction?.kind === "single" ? pendingDeleteAction.ref.id : null;
     const pendingIp = pendingDeleteAction?.kind === "ip" ? pendingDeleteAction.ip : null;
-    const summaryText = initialLoading && !hasLoadedDecisions
+    const loadFailed = !initialLoading && !hasLoadedDecisions;
+    const summaryText = loadFailed ? '' : initialLoading && !hasLoadedDecisions
         ? t('pages.decisions.loading')
         : totalDecisions !== totalUnfilteredDecisions
             ? t('pages.decisions.summaryFiltered', { count: visibleDecisions.length, total: visibleTotal, unfiltered: totalUnfilteredDecisions })
@@ -1742,6 +1745,8 @@ export function Decisions() {
                         <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
                             {initialLoading && visibleDecisions.length === 0 ? (
                                 <tr><td colSpan={decisionTableColSpan} className="px-6 py-4 text-center text-sm text-gray-500">{t('pages.decisions.loading')}</td></tr>
+                            ) : loadFailed ? (
+                                <TableErrorRow colSpan={decisionTableColSpan} message={t('pages.decisions.loadFailed')} onRetry={() => void loadDecisions({ refreshConfig: true })} />
                             ) : visibleDecisions.length === 0 ? (
                                 <tr><td colSpan={decisionTableColSpan} className="px-6 py-4 text-center text-sm text-gray-500">{alertIdFilter ? t('pages.decisions.noDecisionsForAlert') : t('pages.decisions.noDecisions')}</td></tr>
                             ) : (
