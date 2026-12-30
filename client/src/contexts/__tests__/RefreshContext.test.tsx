@@ -43,6 +43,7 @@ class MockWebSocket {
 }
 
 vi.mock('../../lib/api', () => ({
+  clearGetCaches: vi.fn(),
   fetchConfig: vi.fn(async () => ({
     lookback_period: '1h',
     lookback_hours: 1,

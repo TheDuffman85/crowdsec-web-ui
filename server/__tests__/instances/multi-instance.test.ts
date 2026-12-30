@@ -383,7 +383,7 @@ describe('multi-instance API', () => {
 
       releaseSecondary();
       expect((await refresh).status).toBe(200);
-      expect(secondary.updateStatus).toHaveBeenLastCalledWith(true);
+      expect(secondary.updateStatus).toHaveBeenLastCalledWith(true, null);
       expect(controller.getCacheLastUpdate()).not.toBeNull();
     } finally {
       releaseSecondary();

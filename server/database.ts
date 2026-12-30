@@ -1623,26 +1623,34 @@ export class CrowdsecDatabase {
     return (this.countDecisionsStatement.get() as CountRow).count;
   }
 
-  deleteOldAlerts(cutoff: string, limit = Infinity, now = new Date().toISOString()): number {
+  /** `instanceCutoffs` replaces the cutoff for instances with another lookback. */
+  deleteOldAlerts(
+    cutoff: string,
+    limit = Infinity,
+    now = new Date().toISOString(),
+    instanceCutoffs: Record<string, string> = {},
+  ): number {
     let changes = 0;
     let remaining = limit;
-    // Alerts whose decisions are still active stay cached past the lookback,
-    // so those decisions keep their alert. They are removed once they expire.
-    const selectOldAlerts = this.db.prepare(`
-      SELECT id FROM alerts
-      WHERE created_at < ?
-        AND NOT EXISTS (
-          SELECT 1 FROM decisions
-          WHERE decisions.alert_id = alerts.id AND decisions.stop_at > ?
-        )
-      LIMIT ?
-    `);
-    while (remaining > 0) {
-      const ids = (selectOldAlerts.all(cutoff, now, Math.min(900, remaining)) as IdRow[]).map((row) => String(row.id));
-      if (ids.length === 0) break;
-      remaining -= ids.length;
-      changes += this.deleteAlertRows(ids);
-      this.deleteAlertSearchIndexes(ids);
+    for (const { sql, params } of createRetentionConditions('created_at', cutoff, instanceCutoffs)) {
+      // Alerts whose decisions are still active stay cached past the lookback,
+      // so those decisions keep their alert. They are removed once they expire.
+      const selectOldAlerts = this.db.prepare(`
+        SELECT id FROM alerts
+        WHERE ${sql}
+          AND NOT EXISTS (
+            SELECT 1 FROM decisions
+            WHERE decisions.alert_id = alerts.id AND decisions.stop_at > ?
+          )
+        LIMIT ?
+      `);
+      while (remaining > 0) {
+        const ids = (selectOldAlerts.all(...params, now, Math.min(900, remaining)) as IdRow[]).map((row) => String(row.id));
+        if (ids.length === 0) break;
+        remaining -= ids.length;
+        changes += this.deleteAlertRows(ids);
+        this.deleteAlertSearchIndexes(ids);
+      }
     }
     return changes;
   }
@@ -1854,19 +1862,25 @@ export class CrowdsecDatabase {
     return this.getDecisionsSinceStatement.all({ $since: since, $now: now }) as DecisionWithInternalAlertRow[];
   }
 
-  deleteOldDecisions(cutoff: string, limit?: number): number {
+  /** `instanceCutoffs` replaces the cutoff for instances with another lookback. */
+  deleteOldDecisions(cutoff: string, limit?: number, instanceCutoffs: Record<string, string> = {}): number {
+    const conditions = createRetentionConditions('stop_at', cutoff, instanceCutoffs);
     if (limit !== undefined) {
-      const deleteBatch = this.db.transaction((threshold: string) => {
-        const ids = (
-          this.db.prepare('SELECT id FROM decisions WHERE stop_at < ? LIMIT ?').all(threshold, limit) as IdRow[]
-        ).map((row) => String(row.id));
+      const deleteBatch = this.db.transaction(() => {
+        const ids: string[] = [];
+        for (const { sql, params } of conditions) {
+          if (ids.length >= limit) break;
+          ids.push(...(
+            this.db.prepare(`SELECT id FROM decisions WHERE ${sql} LIMIT ?`).all(...params, limit - ids.length) as IdRow[]
+          ).map((row) => String(row.id)));
+        }
         if (ids.length > 0 && !this.skipDeferredSearchIndexWrite()) this.deleteDecisionSearchIndexes(ids);
         return runChunkedIdMutation(this.db, 'DELETE FROM decisions WHERE id IN', ids);
       });
-      return deleteBatch(cutoff);
+      return deleteBatch();
     }
 
-    const cleanup = this.db.transaction((threshold: string) => {
+    const cleanup = this.db.transaction(() => conditions.reduce((changes, { sql, params }) => {
       if (this.searchIndexAvailable && !this.skipDeferredSearchIndexWrite()) {
         this.db.prepare(`
           DELETE FROM decisions_fts
@@ -1874,25 +1888,25 @@ export class CrowdsecDatabase {
             SELECT search_rows.fts_rowid
             FROM decision_fts_rows AS search_rows
             JOIN decisions ON decisions.id = search_rows.decision_id
-            WHERE decisions.stop_at < ?
+            WHERE ${sql}
           )
-        `).run(threshold);
+        `).run(...params);
         this.db.prepare(`
           DELETE FROM decision_fts_rows
           WHERE decision_id IN (
             SELECT id
             FROM decisions
-            WHERE stop_at < ?
+            WHERE ${sql}
           )
-        `).run(threshold);
+        `).run(...params);
       }
 
-      return this.db.prepare('DELETE FROM decisions WHERE stop_at < ?').run(threshold).changes;
-    });
+      return changes + this.db.prepare(`DELETE FROM decisions WHERE ${sql}`).run(...params).changes;
+    }, 0));
 
     // Rows older than the retention cutoff have already expired, so removing
     // them cannot change duplicate ranking among active decisions.
-    return cleanup(cutoff);
+    return cleanup();
   }
 
   deleteDecision(id: string | number): void {
@@ -3538,6 +3552,25 @@ export class CrowdsecDatabase {
       // Search indexing is an optimization; core table data remains authoritative.
     }
   }
+}
+
+/**
+ * Conditions that together select the rows past the retention period of their instance: one per
+ * instance with a cutoff of its own, and one for all others.
+ */
+function createRetentionConditions(
+  column: 'created_at' | 'stop_at',
+  cutoff: string,
+  instanceCutoffs: Record<string, string>,
+): Array<{ sql: string; params: string[] }> {
+  const own = Object.entries(instanceCutoffs);
+  return [
+    {
+      sql: `${column} < ?${own.length > 0 ? ` AND instance_id NOT IN (${own.map(() => '?').join(', ')})` : ''}`,
+      params: [cutoff, ...own.map(([id]) => id)],
+    },
+    ...own.map(([id, ownCutoff]) => ({ sql: `instance_id = ? AND ${column} < ?`, params: [id, ownCutoff] })),
+  ];
 }
 
 function runChunkedIdMutation(db: Database, statementPrefix: string, ids: string[], leadingParams: unknown[] = []): number {

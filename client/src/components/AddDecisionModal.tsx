@@ -96,6 +96,9 @@ export function AddDecisionModal({
     const [retryInstances, setRetryInstances] = useState<InstanceOperationResult[]>([]);
     const [allowlistCheck, setAllowlistCheck] = useState<AllowlistCheckState | null>(null);
     const [bypassAllowlist, setBypassAllowlist] = useState(false);
+    // Set when CrowdSec has the decision, but the lists could not be refreshed to show it.
+    const [syncWarning, setSyncWarning] = useState<string | null>(null);
+    const [isFinished, setIsFinished] = useState(false);
     const bulk = values !== undefined;
     const [bulkRetries, setBulkRetries] = useState<BulkBatch[]>([]);
     const [bulkSkipped, setBulkSkipped] = useState<SkippedBatch[]>([]);
@@ -184,6 +187,22 @@ export function AddDecisionModal({
         return `${succeededNames.length > 0 ? `Succeeded: ${succeededNames.join(', ')}. ` : ''}Failed: ${failedNames.join(', ')}.`;
     };
 
+    /** Closes the dialog, unless the user has to learn that the lists do not show the decision yet. */
+    const finish = (warning: string | null) => {
+        if (warning === null) onClose();
+        else setIsFinished(true);
+    };
+
+    const showSyncWarning = (results: InstanceOperationResult[]): string | null => {
+        const failures = results.filter((result) => result.success && result.sync_error);
+        if (failures.length === 0) return null;
+        const reason = failures
+            .map((result) => (multipleInstances ? `${result.instance_name}: ${result.sync_error}` : result.sync_error))
+            .join('; ');
+        setSyncWarning(reason);
+        return reason;
+    };
+
     const submitBulk = async (settings: Omit<AddDecisionRequest, 'ip'>) => {
         const target: BulkTarget = !multipleInstances ? {}
             : allInstances ? { scope: 'all' }
@@ -194,12 +213,14 @@ export function AddDecisionModal({
                 : [{ ...target, values: bulkValues }];
         setInProgress(true);
         setErrorInfo(null);
+        setSyncWarning(null);
         try {
             const outcomes = await Promise.allSettled(batches.map((batch) => addDecisions({ ...settings, ...batch })));
             const added: AddedDecisions[] = [];
             const failed: BulkBatch[] = [];
             const skipped = retrying ? [...bulkSkipped] : [];
             const errors: string[] = [];
+            const results: InstanceOperationResult[] = [];
             for (const [index, outcome] of outcomes.entries()) {
                 const batch = batches[index];
                 if (outcome.status === 'rejected') {
@@ -209,6 +230,7 @@ export function AddDecisionModal({
                     continue;
                 }
                 const response = outcome.value;
+                results.push(...response.results);
                 const succeeded = response.results.filter((result) => result.success);
                 const failures = response.results.filter((result) => !result.success);
                 if (response.added.length > 0 && succeeded.length > 0) {
@@ -222,6 +244,7 @@ export function AddDecisionModal({
                     skipped.push({ scope: batch.scope, instance_id: batch.instance_id, entries: response.allowlisted });
                 }
             }
+            const warning = showSyncWarning(results);
             setBulkRetries(failed);
             setBulkSkipped(skipped);
             if (failed.length > 0) setErrorInfo({ message: errors.join(' ') });
@@ -230,7 +253,7 @@ export function AddDecisionModal({
                 setBulkAdded((current) => new Set([...current, ...added.flatMap((entry) => entry.values)]));
                 await onDecisionAdded(added);
             }
-            if (failed.length === 0 && skipped.length === 0) onClose();
+            if (failed.length === 0 && skipped.length === 0) finish(warning);
         } catch (error) {
             reportError(error);
         } finally {
@@ -257,6 +280,7 @@ export function AddDecisionModal({
                 : { ...payload, scope: 'instance', instance_id: currentInstanceId };
         setInProgress(true);
         setErrorInfo(null);
+        setSyncWarning(null);
         try {
             const response = retryInstances.length > 0
                 ? {
@@ -279,7 +303,9 @@ export function AddDecisionModal({
                 }
                 : await addDecision(request) as MultiInstanceOperationResponse | undefined;
 
+            let warning: string | null;
             if (response && Array.isArray(response.results)) {
+                warning = showSyncWarning(response.results);
                 const instanceIds = response.results.filter((result) => result.success).map((result) => result.instance_id);
                 const failedInstances = response.results.filter((result) => !result.success);
                 if (failedInstances.length > 0) {
@@ -290,10 +316,12 @@ export function AddDecisionModal({
                 if (failedInstances.length > 0) return;
             } else {
                 // A successful legacy single-instance response has no results array.
+                const syncError = (response as { sync_error?: string } | undefined)?.sync_error;
+                warning = showSyncWarning([{ instance_id: '', instance_name: '', success: true, sync_error: syncError }]);
                 await onDecisionAdded([{ values: [decisionValue], instanceIds: targetInstances.map((instance) => instance.id) }]);
             }
 
-            onClose();
+            finish(warning);
         } catch (error) {
             if (isAllowlistedDecisionError(error)) {
                 setAllowlistCheck({ value: decisionValue, scope: allowlistScope, matches: error.allowlisted });
@@ -503,13 +531,19 @@ export function AddDecisionModal({
                         </span>
                     </div>
                 )}
+                {syncWarning && (
+                    <div role="alert" className="flex gap-2 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100">
+                        <AlertCircle size={16} className="mt-0.5 flex-shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 break-words">{t('pages.decisions.addedNotRefreshed', { reason: syncWarning })}</span>
+                    </div>
+                )}
                 <div className="flex justify-end gap-3 mt-6">
                     <button type="button" onClick={close} disabled={inProgress} className="px-4 py-2 text-sm font-medium text-gray-700 bg-white dark:bg-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-600 disabled:cursor-not-allowed disabled:opacity-50">
-                        {t('common.cancel')}
+                        {isFinished ? t('common.close') : t('common.cancel')}
                     </button>
-                    <button type="submit" disabled={inProgress || blockedByAllowlist} className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50">
+                    {!isFinished && <button type="submit" disabled={inProgress || blockedByAllowlist} className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50">
                         {inProgress ? t('pages.decisions.adding') : retrying ? 'Retry failed instances' : bulk ? t('pages.decisions.addDecisionsCount', { count: bulkValues.length }) : t('pages.decisions.addDecision')}
-                    </button>
+                    </button>}
                 </div>
             </form>
         </Modal>

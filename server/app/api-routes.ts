@@ -41,6 +41,7 @@ import type { AllowlistService } from './allowlists';
 import type { InstanceAccess } from './instance-access';
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import type { PrometheusSample } from '../metrics';
+import { createLookbackCondition, getInstanceLookback, getLongestLookback, getLookbackCutoffs } from './lookback';
 import type { DashboardStatsFilters } from './types';
 
 type HonoContext = any;
@@ -75,8 +76,6 @@ export interface ApiRouteState {
   lastDashboardStatsFilters: DashboardStatsFilters | null;
   lastDashboardStatsRequestedAt: number;
   historicalInstanceSyncPending: Set<string>;
-  nextRefreshAt: string | null;
-  cacheRefreshPromise: Promise<void> | null;
   initializationPromise: Promise<unknown> | null;
   bootstrapPromise: Promise<unknown> | null;
 }
@@ -137,7 +136,6 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     enrichAlertRecordLocations,
     enrichDecisionLocations,
     ensureAuth,
-    ensureBootstrapReady,
     ensureCanManageEnforcement,
     ensureCanDeleteDecision,
     ensureCanManageSettings,
@@ -190,7 +188,10 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     readUpdateCheckOverrides,
     resetReconcileWindowState,
     refreshFullHistory,
-    refreshLatestWindow,
+    withRefreshesPaused,
+    refreshInstance,
+    refreshScheduler,
+    applyRefreshInterval,
     removeDeletedDecisionsFromCache,
     resolveOperationInstances,
     runConsistentDatabaseRefresh,
@@ -204,7 +205,6 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     saveStatisticsSidebarVisible,
     saveIpInspectorEnabled,
     savePersistedConfig,
-    startRefreshScheduler,
     syncStatus,
     syncInstanceDelta,
     syncWorker,
@@ -215,8 +215,6 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     toPaginatedResponse,
     toSearchErrorResponse,
     toSlimAlert,
-    updateCache,
-    updateCacheDelta,
     validateInstanceEntityRefs,
     warmDashboardStatsCache,
     withAlertTargetSummary,
@@ -331,8 +329,11 @@ app.get(`${config.basePath}/api/alerts`, ensureAuth, ensurePublishedRevisionRead
 
     const inInstanceScope = legacyListInstanceFilter(context);
     if (!inInstanceScope) return context.json(UNKNOWN_INSTANCE, 404);
-    const since = new Date(Date.now() - config.lookbackMs).toISOString();
-    const alerts = hydrateAlertsBatch(database.getAlertRowsSince(since))
+    const cutoffs = getLookbackCutoffs(config, visibleInstanceIds(context), Date.now());
+    const alertRows = database.getAlertRowsSince(new Date(cutoffs.oldest).toISOString());
+    const alerts = hydrateAlertsBatch(cutoffs.isMixed
+      ? alertRows.filter((row) => Date.parse(String(row.created_at)) >= cutoffs.of(row.instance_id))
+      : alertRows)
       .map((alert: AlertRecord) => applySimulationModeToAlert(alert, config.simulationsEnabled))
       .filter((alert: AlertRecord | null): alert is AlertRecord => alert !== null)
       .filter((alert: AlertRecord) => inInstanceScope(alert.instance_id))
@@ -592,9 +593,11 @@ app.get(`${config.basePath}/api/decisions`, ensureAuth, ensurePublishedRevisionR
     const inInstanceScope = legacyListInstanceFilter(context);
     if (!inInstanceScope) return context.json(UNKNOWN_INSTANCE, 404);
     const now = new Date().toISOString();
-    const since = new Date(Date.now() - config.lookbackMs).toISOString();
+    const cutoffs = getLookbackCutoffs(config, visibleInstanceIds(context), Date.now());
     const rows = (includeExpired
-      ? database.getDecisionsSince(since, now)
+      ? database.getDecisionsSince(new Date(cutoffs.oldest).toISOString(), now).filter((row) => !cutoffs.isMixed
+        || Date.parse(String(row.created_at)) >= cutoffs.of(row.instance_id)
+        || String(row.stop_at) > now)
       : database.getActiveDecisions(now))
       .filter((row) => inInstanceScope(row.instance_id));
 
@@ -857,20 +860,22 @@ const instanceSummary = (instance: RuntimeConfig['instances'][number]) => ({
   icon: instance.icon,
   lapi_status: lapiClients.get(instance.id)!.getStatus(),
   sync_status: { ...(instanceSyncStatuses.get(instance.id) || syncStatus) },
+  lookback_hours: lookbackHours(getInstanceLookback(config, instance.id).period),
   prometheus: instance.prometheus.map((endpoint) => ({ id: endpoint.id, name: endpoint.name, icon: endpoint.icon })),
   sync_overrides: { ...instance.sync },
   manual_decision_scenarios: manualDecisionScenarios(instance),
 });
 
 app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
-  const hours = lookbackHours(config.lookbackPeriod);
   // Users limited to some instances learn nothing about the others, not even that they exist.
   const limited = instanceAccess.scope(context) !== null;
   const instances: RuntimeConfig['instances'] = instanceAccess.allowed(context);
+  const lookback = getLongestLookback(config, instances.map((instance) => instance.id));
+  const hours = lookbackHours(lookback.period);
   const permissions = dashboardAuth.getPermissions(context);
   const payload: ConfigResponse = {
     statistics: dependencies.statistics.configuration(),
-    lookback_period: config.lookbackPeriod,
+    lookback_period: lookback.period,
     lookback_hours: hours,
     lookback_days: Math.max(1, Math.round(hours / 24)),
     refresh_interval: state.refreshIntervalMs,
@@ -886,7 +891,7 @@ app.get(`${config.basePath}/api/config`, ensureAuth, (context) => {
     aggregate_lapi_status: limited ? aggregateLapiStatus(instances) : aggregateLapiStatus(),
     sync_status: limited ? aggregateHistoricalSyncStatus(instances) : aggregateHistoricalSyncStatus(),
     cache_last_update: state.cacheRefreshCompletedAt,
-    next_refresh_at: state.nextRefreshAt,
+    next_refresh_at: refreshScheduler.getNextRefreshAt(instances.map((instance) => instance.id)),
     simulations_enabled: config.simulationsEnabled,
     machine_features_enabled: true,
     origin_features_enabled: true,
@@ -1198,7 +1203,7 @@ app.put(`${config.basePath}/api/config/refresh-interval`, ensureAuth, async (con
     const previous = getIntervalName(state.refreshIntervalMs);
     state.refreshIntervalMs = nextInterval;
     await writeState(() => savePersistedConfig(database, { refresh_interval_ms: nextInterval }));
-    startRefreshScheduler();
+    applyRefreshInterval();
     console.log(`Refresh interval changed: ${previous} -> ${interval} (${nextInterval}ms)`);
 
     return context.json({
@@ -1206,7 +1211,7 @@ app.put(`${config.basePath}/api/config/refresh-interval`, ensureAuth, async (con
       old_interval: previous,
       new_interval: interval,
       new_interval_ms: nextInterval,
-      next_refresh_at: state.nextRefreshAt,
+      next_refresh_at: refreshScheduler.getNextRefreshAt(visibleInstanceIds(context)),
       message: `Refresh interval updated to ${interval}`,
     });
   } catch (error: any) {
@@ -1264,9 +1269,10 @@ app.put(`${config.basePath}/api/config/manual-refresh`, ensureAuth, async (conte
   }
 });
 
-// Set for the whole manual refresh, including the refreshes of secondary instances,
-// which the shared cache refresh promise does not track.
+// Set for a whole manual refresh of all its instances, and while the cache is cleared. A scheduled
+// refresh does not count: the manual one waits for it.
 let manualRefreshInProgress = false;
+const isRefreshInProgress = () => Boolean(manualRefreshInProgress || state.initializationPromise || state.bootstrapPromise);
 
 app.post(`${config.basePath}/api/cache/refresh`, ensureAuth, async (context) => {
   if (!state.manualRefreshEnabled) {
@@ -1286,7 +1292,7 @@ app.post(`${config.basePath}/api/cache/refresh`, ensureAuth, async (context) => 
   if (body.mode !== 'delta' && body.mode !== 'latest' && body.mode !== 'full') {
     return context.json({ error: 'mode must be one of: delta, latest, full' }, 400);
   }
-  if (manualRefreshInProgress || state.cacheRefreshPromise || state.initializationPromise || state.bootstrapPromise) {
+  if (isRefreshInProgress()) {
     return context.json({ error: 'A cache refresh is already in progress', code: 'REFRESH_IN_PROGRESS' }, 409);
   }
 
@@ -1322,29 +1328,14 @@ async function runManualRefresh(
   }
 
   // The instances the user can see, each with the requested mode. An explicit refresh notifies
-  // pages even without new data, and does not join a scheduled sync that is already running.
-  let secondaryRefreshed = false;
+  // pages even without new data, and does not join a scheduled one that is already running.
   const failures = await Promise.all(instanceIds.map(async (instanceId) => {
-    let message: string | null;
-    if (instanceId === primaryInstance.id) {
-      try {
-        if (mode === 'delta') await updateCache({ throwOnError: true, reconcile: false, publishUnchanged: true });
-        else await refreshLatestWindow();
-        message = null;
-      } catch (error: any) {
-        message = error?.message || 'Cache refresh failed';
-      }
-    } else {
-      message = await syncInstanceDelta(instanceId, { explicit: true, latestWindow: mode === 'latest' });
-      if (message === null) secondaryRefreshed = true;
-    }
+    const message: string | null = await refreshInstance(instanceId, { explicit: true, latestWindow: mode === 'latest' });
     if (message === null) return null;
     const name = config.instances.find((instance) => instance.id === instanceId)?.name ?? instanceId;
     console.error(`Manual ${mode} refresh of ${name} failed:`, message);
     return config.instances.length > 1 ? `${name}: ${message}` : message;
   }));
-  // The primary's refresh evaluates the rules itself; new alerts of another instance need this run.
-  if (secondaryRefreshed) await runNotificationEvaluation('manual refresh');
   const errors = failures.filter((failure): failure is string => failure !== null);
   if (errors.length > 0) return context.json({ error: errors.join('; ') }, 502);
   return context.json({ success: true, mode, completed_at: state.cacheRefreshCompletedAt });
@@ -1619,26 +1610,34 @@ app.post(`${config.basePath}/api/cache/clear`, ensureAuth, async (context) => {
   const readOnlyResponse = ensureCanManageEnforcement(context);
   if (readOnlyResponse) return readOnlyResponse;
 
+  // Clearing the cache under a running import would remove what it has stored so far.
+  if (isRefreshInProgress()) {
+    return context.json({ error: 'A cache refresh is already in progress', code: 'REFRESH_IN_PROGRESS' }, 409);
+  }
+
+  manualRefreshInProgress = true;
   try {
     console.log('Manual cache clear requested');
-    await withoutNotificationEvaluation(async () => {
-      // Stop deltas from persisting a watermark for data that is being removed.
-      state.syncWatermarkEligible.clear();
-      await syncWorker.clearSyncData();
-      await resetReconcileWindowState();
-      state.cache.isInitialized = false;
+    await withRefreshesPaused(async (loadHistory: (source: string) => Promise<boolean>) => {
+      await withoutNotificationEvaluation(async () => {
+        // Stop deltas from persisting a watermark for data that is being removed.
+        state.syncWatermarkEligible.clear();
+        await syncWorker.clearSyncData();
+        await resetReconcileWindowState();
+        state.cache.isInitialized = false;
+      });
+      state.cache.isComplete = false;
+      state.cache.lastUpdate = null;
+      for (const instance of config.instances) {
+        state.initialHistorySyncs.add(instance.id);
+        state.instanceLastUpdates.set(instance.id, null);
+        state.instanceCoverage.set(instance.id, null);
+      }
+      state.cacheRefreshCompletedAt = null;
+      state.staleDashboardStatsResponseCache.clear();
+      invalidateDashboardStatsCache();
+      await loadHistory('manual cache clear');
     });
-    state.cache.isComplete = false;
-    state.cache.lastUpdate = null;
-    for (const instance of config.instances) {
-      state.initialHistorySyncs.add(instance.id);
-      state.instanceLastUpdates.set(instance.id, null);
-      state.instanceCoverage.set(instance.id, null);
-    }
-    state.cacheRefreshCompletedAt = null;
-    state.staleDashboardStatsResponseCache.clear();
-    invalidateDashboardStatsCache();
-    await ensureBootstrapReady('manual cache clear');
 
     return context.json({
       success: true,
@@ -1648,6 +1647,8 @@ app.post(`${config.basePath}/api/cache/clear`, ensureAuth, async (context) => {
   } catch (error: any) {
     console.error('Error clearing cache:', error.message);
     return context.json({ error: 'Failed to clear cache' }, 500);
+  } finally {
+    manualRefreshInProgress = false;
   }
 });
 
@@ -1658,7 +1659,8 @@ app.get(`${config.basePath}/api/stats/alerts`, ensureAuth, ensurePublishedRevisi
     await prepareReadCache('stats alerts request');
 
     const where = createSqlWhere();
-    where.add('created_at >= ?', new Date(Date.now() - config.lookbackMs).toISOString());
+    const lookback = createLookbackCondition(config, visibleInstanceIds(context), Date.now());
+    where.add(lookback.sql, ...lookback.params);
     if (!config.simulationsEnabled) {
       where.add('simulated = 0');
     }
@@ -1713,7 +1715,8 @@ app.get(`${config.basePath}/api/stats/decisions`, ensureAuth, ensurePublishedRev
 
     const now = new Date().toISOString();
     const where = createSqlWhere();
-    where.add('(created_at >= ? OR stop_at > ?)', new Date(Date.now() - config.lookbackMs).toISOString(), now);
+    const lookback = createLookbackCondition(config, visibleInstanceIds(context), Date.now());
+    where.add(`(${lookback.sql}) OR stop_at > ?`, ...lookback.params, now);
     if (!config.simulationsEnabled) {
       where.add('simulated = 0');
     }
@@ -1946,10 +1949,12 @@ app.post(`${config.basePath}/api/decisions`, ensureAuth, async (context) => {
       try {
         const result = await client.addDecision(ip, type, duration, reason.slice(0, 256), scenario);
         upstreamAdded = true;
-        if (instance.id === primaryInstance.id) await updateCacheDelta({ publishUnchanged: true });
-        else await syncInstanceDelta(instance.id);
+        const syncError: string | null = await syncInstanceDelta(instance.id, { explicit: true });
         targetOutcomes.set(instance.id, 'success');
-        return { instance_id: instance.id, instance_name: instance.name, success: true, result };
+        return {
+          instance_id: instance.id, instance_name: instance.name, success: true, result,
+          ...(syncError ? { sync_error: syncError } : {}),
+        };
       } catch (error: any) {
         targetOutcomes.set(instance.id, upstreamAdded ? 'partial' : 'failure');
         return {
@@ -1985,7 +1990,11 @@ app.post(`${config.basePath}/api/decisions`, ensureAuth, async (context) => {
     });
     if (succeeded > 0) void runNotificationEvaluation('manual decision add');
     if (results.length === 1 && body.scope === undefined && results[0].success) {
-      return context.json({ message: 'Decision added (via Alert)', result: results[0].result });
+      return context.json({
+        message: 'Decision added (via Alert)',
+        result: results[0].result,
+        ...(results[0].sync_error ? { sync_error: results[0].sync_error } : {}),
+      });
     }
     return context.json(payload, succeeded === results.length ? 200 : succeeded > 0 ? 207 : 502);
   };
@@ -2053,10 +2062,12 @@ app.post(`${config.basePath}/api/decisions/bulk-add`, ensureAuth, async (context
       try {
         const result = await client.addDecisions(added, type, duration, reason.slice(0, 256), scenario);
         upstreamAdded = true;
-        if (instance.id === primaryInstance.id) await updateCacheDelta({ publishUnchanged: true });
-        else await syncInstanceDelta(instance.id);
+        const syncError: string | null = await syncInstanceDelta(instance.id, { explicit: true });
         targetOutcomes.set(instance.id, 'success');
-        return { instance_id: instance.id, instance_name: instance.name, success: true, result };
+        return {
+          instance_id: instance.id, instance_name: instance.name, success: true, result,
+          ...(syncError ? { sync_error: syncError } : {}),
+        };
       } catch (error: any) {
         targetOutcomes.set(instance.id, upstreamAdded ? 'partial' : 'failure');
         return { instance_id: instance.id, instance_name: instance.name, success: false, error: error?.message || String(error) };

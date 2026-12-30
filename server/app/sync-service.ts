@@ -1,4 +1,6 @@
 import { isBackgroundRead } from './request-parsing';
+import { getInstanceLookback } from './lookback';
+import { createRefreshScheduler } from './refresh-scheduler';
 import type {
   AlertDecision,
   AlertRecord,
@@ -132,12 +134,10 @@ const BOOTSTRAP_RETRY_JITTER_RATIO = 0.2;
 type CleanupResult = { alerts: number; decisions: number; succeeded: boolean };
 
 export interface SyncServiceState extends Record<string, any> {
-  getReconcileWindowState: (instanceId?: string) => ReconcileWindowState;
-  setReconcileWindowState: (nextState: ReconcileWindowState, instanceId?: string) => void;
+  getReconcileWindowState: (instanceId: string) => ReconcileWindowState;
+  setReconcileWindowState: (nextState: ReconcileWindowState, instanceId: string) => void;
   initializationPromise: Promise<SyncHistorySummary | null> | null;
   cacheRefreshCompletedAt: string | null;
-  cacheRefreshPromise: Promise<void> | null;
-  nextRefreshAt: string | null;
   refreshIntervalMs: number;
 }
 
@@ -152,12 +152,33 @@ export interface SyncServiceDependencies extends Record<string, any> {
 
 export function createSyncService(dependencies: SyncServiceDependencies) {
   const state = dependencies.state;
-  let schedulerGeneration = 0;
+  const refreshScheduler = createRefreshScheduler({
+    config: dependencies.config,
+    getGlobalIntervalMs: () => state.refreshIntervalMs,
+    getLastRequestTime: () => state.lastRequestTime,
+    refresh: runScheduledRefresh,
+  });
+  const instanceRefreshPromises = new Map<string, Promise<string | null>>();
+  // While set, no scheduled or on-demand refresh starts: an operation replaces cached history.
+  let refreshPauses = 0;
+  /** Settles when the running replacement of cached history ends. */
+  let historyReplacement: Promise<void> | null = null;
+  /** Instances to refresh once their history is loaded. */
+  const awaitingHistory = new Set<string>();
+  let isRetryingUnreachable = false;
+  /** When the last refresh of an instance failed. A login or a heartbeat does not show that LAPI delivers alerts. */
+  const failedRefreshes = new Map<string, number>();
+  // The retention cleanup covers every instance. One that finds that another instance's refresh ran
+  // it since its own last refresh leaves it out.
+  let cleanupRuns = 0;
+  const seenCleanupRuns = new Map<string, number>();
   let heartbeatGeneration = 0;
   const instanceHeartbeats = new Map<string, InstanceHeartbeatRuntime>();
   let retentionCleanupBatchSize = RETENTION_CLEANUP_MIN_BATCH_SIZE;
   // Retries scheduled since the last complete bootstrap; sets the backoff.
-  let bootstrapRetryAttempts = 0;
+  /** Failed attempts to load the history of an instance, and when it is tried again. */
+  const bootstrapRetryAttempts = new Map<string, number>();
+  const bootstrapRetryDueAt = new Map<string, number>();
   // Instances whose historical sync has started in this process. The others
   // run on a preloaded cache whose history was never checked here.
   const historyStartedInstances = new Set<string>();
@@ -222,7 +243,6 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
     parseGoDuration,
     prepareDashboardStatsAfterRefresh,
     prepareDashboardStatsAfterRefreshInBackground,
-    primaryInstance,
     processPendingAlertDeletions,
     publishCacheUpdate,
     queryWorker,
@@ -282,13 +302,13 @@ function settleRefreshStatus(instanceId: string, error: unknown, reconcileError:
 }
 
 /**
- * Settles the primary instance's status after one of its refreshes. A
- * historical sync owns the status while it runs, and isSyncing is left alone
- * because it opens the sync overlay.
+ * Settles an instance's status after one of its refreshes. A historical sync owns the status while
+ * it runs, and isSyncing is left alone because it opens the sync overlay.
  */
-function recordPrimaryRefreshResult(error: unknown, reconcileError: unknown = null): void {
-  if (syncStatus.isSyncing || syncStatus.state === 'syncing') return;
-  settleRefreshStatus(primaryInstance.id, error, reconcileError);
+function recordRefreshResult(instanceId: string, error: unknown, reconcileError: unknown = null): void {
+  const status = instanceSyncStatuses.get(instanceId);
+  if (!status || status.isSyncing || status.state === 'syncing') return;
+  settleRefreshStatus(instanceId, error, reconcileError);
 }
 
 /** Coverage after a historical sync: the newest window it synced completely, never earlier than before it. */
@@ -567,7 +587,7 @@ function getAlertFilterFingerprint(): string {
 // The startup cleanup scans every cached alert and decision, which can exceed
 // the query timeout on large databases. Window reconciliation already keeps the
 // cache aligned with LAPI, so the scan only runs when the alert filters changed.
-async function pruneCachedEntriesIfAlertFiltersChanged(instanceId = primaryInstance.id): Promise<{ alerts: number; decisions: number }> {
+async function pruneCachedEntriesIfAlertFiltersChanged(instanceId: string): Promise<{ alerts: number; decisions: number }> {
   const metaKey = alertFilterFingerprintMetaKey(instanceId);
   const fingerprint = getAlertFilterFingerprint();
   const storedFingerprint = database.getMeta(metaKey)?.value;
@@ -587,7 +607,7 @@ async function pruneCachedEntriesIfAlertFiltersChanged(instanceId = primaryInsta
   return pruned;
 }
 
-async function pruneCachedEntriesForCurrentAlertFilters(instanceId = primaryInstance.id): Promise<{ alerts: number; decisions: number }> {
+async function pruneCachedEntriesForCurrentAlertFilters(instanceId: string): Promise<{ alerts: number; decisions: number }> {
   const cachedAlerts = await queryWorker.all<NormalizedAlertRow & { origins?: string | null }>(
     `SELECT ${ALERT_RECORD_COLUMNS}, origins FROM alerts WHERE instance_id = ?`,
     [instanceId],
@@ -678,7 +698,7 @@ async function fetchAlertsForSync(
   startMs: number,
   endMs: number,
   options: { requireComplete?: boolean; hasActiveDecision?: boolean } = {},
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
 ): Promise<FetchedAlerts> {
   const configuredQueries = getAlertSyncQueries();
   if (configuredQueries.length === 0 && config.alertFilterMode === 'new' && hasExplicitNewAlertIncludes()) {
@@ -726,7 +746,7 @@ function buildAlertMutation(
   decisionIdsToPersist: Set<string> | null = null,
   updateAlertRawDataOnly = false,
   observedAt: string,
-  instanceId = primaryInstance.id,
+  instanceId: string,
 ): SyncAlertMutation | null {
   if (!alert || !alert.id) return null;
   const decisions = alert.decisions || [];
@@ -865,7 +885,7 @@ function* createSyncWriteBatches(
   rawDataOnlyAlertIds: Set<string> | null = null,
   skipDecisionReconciliationAlertIds: Set<string> | null = null,
   observedAt: string,
-  instanceId = primaryInstance.id,
+  instanceId: string,
   freshBulkImport = false,
 ): Generator<SyncAlertMutation[]> {
   // LAPI serializes duration-only decisions as time remaining at response
@@ -927,7 +947,7 @@ async function reconcileSyncedAlertWindow(
   { alerts, observedAt }: FetchedAlerts,
   start: string,
   end: string,
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
   freshBulkImport = false,
 ): Promise<{ alerts: number; decisions: number; changed: boolean }> {
   const keepIds = alerts.map((alert) => alert.id);
@@ -944,7 +964,7 @@ async function reconcileSyncedAlertWindow(
 
 async function persistChangedAlerts(
   fetched: FetchedAlerts,
-  instanceId = primaryInstance.id,
+  instanceId: string,
   freshBulkImport = false,
 ): Promise<boolean> {
   const { observedAt } = fetched;
@@ -1123,7 +1143,7 @@ function getAlertSyncDelta(
   alert: AlertRecord,
   decisions: AlertDecision[],
   observedAt: string,
-  instanceId = primaryInstance.id,
+  instanceId: string,
 ): AlertSyncDelta | null {
   // Most CrowdSec decision changes are membership changes. Expiration is the
   // exception: LAPI retains the ID on its historical alert and changes the
@@ -1281,12 +1301,29 @@ async function resolveAlertWindow(
   return fetchAlertsForSync(startMs, endMs, { requireComplete: true }, runtime);
 }
 
+type LoadedAlertWindow = PrefetchedAlertWindow & { endMs: number };
+
+/** Requests a window before anything is written. One that times out is split, like in `syncAlertWindow`. */
+async function loadAlertWindows(startMs: number, endMs: number, runtime: InstanceSyncRuntime): Promise<LoadedAlertWindow[]> {
+  const prefetched = prefetchAlertWindow(startMs, endMs, runtime);
+  try {
+    await prefetched.result;
+    return [{ ...prefetched, endMs }];
+  } catch (error) {
+    if (!isTimeoutError(error) || !canSplitWindow(startMs, endMs, runtime)) throw error;
+    const [, midpoint] = splitWindow(startMs, endMs);
+    console.warn(`Alert sync window timed out (${formatSyncWindow(startMs, endMs, Date.now())}); splitting into smaller windows.`);
+    const first = await loadAlertWindows(startMs, midpoint, runtime);
+    return [...first, ...await loadAlertWindows(midpoint, endMs, runtime)];
+  }
+}
+
 async function syncAlertWindow(
   startMs: number,
   endMs: number,
   nowMs: number,
-  onFetched?: (windowLabel: string, alerts: number, decisions: number) => void,
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  onFetched: ((windowLabel: string, alerts: number, decisions: number) => void) | undefined,
+  runtime: InstanceSyncRuntime,
   freshBulkImport = false,
   fetchOptions: AlertWindowFetchOptions = {},
 ): Promise<WindowSyncSummary> {
@@ -1352,7 +1389,7 @@ async function syncAlertWindow(
 async function syncActiveDecisionsBeforeLookback(
   lookbackStartMs: number,
   nowMs: number,
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
   freshBulkImport = false,
 ): Promise<WindowSyncSummary> {
   const label = 'Active decisions older than the lookback';
@@ -1504,7 +1541,7 @@ async function getActiveReconcileWindowKeys(now: number, runtime: InstanceSyncRu
 
 async function seedReconcileWindowState(
   now: number,
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
 ): Promise<void> {
   const windows = Object.fromEntries(
     createClosedReconcileWindows(now, runtime).map((window) => [window.key, now]),
@@ -1522,7 +1559,7 @@ async function seedReconcileWindowState(
 
 async function planDueReconcileWindows(
   now: number,
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
 ): Promise<ReconcilePlan> {
   const reconcileWindowState = state.getReconcileWindowState(runtime.instanceId);
   const closedWindows = createClosedReconcileWindows(now, runtime);
@@ -1626,17 +1663,17 @@ async function isRetainedDecisionCheckDue(now: number, runtime: InstanceSyncRunt
   return rows.length > 0;
 }
 
-function recordRetainedDecisionCheckSuccess(now: number, instanceId = primaryInstance.id): void {
+function recordRetainedDecisionCheckSuccess(now: number, instanceId: string): void {
   state.getReconcileWindowState(instanceId).retainedLastSuccess = now;
 }
 
-function recordReconcileWindowSuccess(window: ReconcileWindow, now: number, instanceId = primaryInstance.id): void {
+function recordReconcileWindowSuccess(window: ReconcileWindow, now: number, instanceId: string): void {
   const reconcileWindowState = state.getReconcileWindowState(instanceId);
   if (window.head) reconcileWindowState.headLastSuccess = now;
   else reconcileWindowState.windows[window.key] = now;
 }
 
-async function finishReconcilePlan(plan: ReconcilePlan, instanceId = primaryInstance.id): Promise<void> {
+async function finishReconcilePlan(plan: ReconcilePlan, instanceId: string): Promise<void> {
   const reconcileWindowState = state.getReconcileWindowState(instanceId);
   reconcileWindowState.windows = Object.fromEntries(
     Object.entries(reconcileWindowState.windows).filter(([key]) => plan.currentKeys.has(key)),
@@ -1648,7 +1685,7 @@ async function runPlannedReconcileWindows(
   plan: ReconcilePlan,
   now: number,
   excludedKeys: Set<string> = new Set(),
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
 ): Promise<WindowSyncSummary> {
 
   let summary: WindowSyncSummary = {
@@ -1660,7 +1697,7 @@ async function runPlannedReconcileWindows(
   };
   for (const window of plan.windows) {
     if (excludedKeys.has(window.key)) continue;
-    const instanceLabel = runtime.instanceId === primaryInstance.id ? '' : `[${runtime.instanceName}] `;
+    const instanceLabel = getInstanceLabel(runtime);
     console.log(`${instanceLabel}Reconciling ${window.active ? 'active ' : ''}alert window ${formatSyncWindow(window.start, window.end, now)}...`);
     const result = await syncAlertWindow(window.start, window.end, now, undefined, runtime);
     summary = combineWindowSummaries(summary, result);
@@ -1670,7 +1707,7 @@ async function runPlannedReconcileWindows(
     await delay(0);
   }
   if (plan.retained) {
-    const instanceLabel = runtime.instanceId === primaryInstance.id ? '' : `[${runtime.instanceName}] `;
+    const instanceLabel = getInstanceLabel(runtime);
     console.log(`${instanceLabel}Reconciling active decisions older than the lookback...`);
     const result = await syncActiveDecisionsBeforeLookback(now - runtime.lookbackMs, now, runtime);
     summary = combineWindowSummaries(summary, result);
@@ -1683,7 +1720,7 @@ async function runPlannedReconcileWindows(
 
 async function syncHistory(
   forceOverlay = false,
-  runtime = getInstanceSyncRuntime(primaryInstance.id),
+  runtime: InstanceSyncRuntime,
   freshBulkImport = false,
   resumeFromMs: number | null = null,
 ): Promise<SyncHistorySummary> {
@@ -1904,7 +1941,7 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
 
   state.initializationPromise = (async () => {
     const t = getServerTranslator(database);
-    const runtime = getInstanceSyncRuntime(primaryInstance.id);
+    const runtime = getInstanceSyncRuntime(config.instances[0].id);
     const resolvedAt = Date.now();
     const resumeFromMs = resolveSyncResumePoint(runtime, options, resolvedAt);
     const deferIndexUpdates = !cache.isInitialized && shouldDeferIndexesForImport(runtime, resumeFromMs, resolvedAt);
@@ -1967,14 +2004,14 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
       }
       cache.lastUpdate = syncSummary.syncedThrough;
       // A failed import committed nothing new, so neither the cursor nor the coverage moves.
-      if (syncSummary.state !== 'failed') instanceLastUpdates.set(primaryInstance.id, syncSummary.syncedThrough);
-      instanceCoverage.set(primaryInstance.id, historyCoverage(instanceCoverage.get(primaryInstance.id), syncSummary));
+      if (syncSummary.state !== 'failed') instanceLastUpdates.set(runtime.instanceId, syncSummary.syncedThrough);
+      instanceCoverage.set(runtime.instanceId, historyCoverage(instanceCoverage.get(runtime.instanceId), syncSummary));
       cache.isInitialized = syncSummary.state !== 'failed';
       cache.isComplete = syncSummary.state === 'complete';
       if (syncSummary.state === 'complete') {
         // A resumed sync keeps the persisted reconcile state: windows that
         // went overdue while the UI was down are reconciled by the scheduler.
-        if (resumeFromMs === null) await seedReconcileWindowState(Date.parse(syncSummary.syncedThrough));
+        if (resumeFromMs === null) await seedReconcileWindowState(Date.parse(syncSummary.syncedThrough), runtime);
         await saveSyncWatermark(runtime.instanceId, Date.parse(syncSummary.syncedThrough));
         syncWatermarkEligible.add(runtime.instanceId);
       } else {
@@ -2020,7 +2057,7 @@ async function initializeSingleInstanceCache(options: InitializeCacheOptions = {
       });
       await runNotificationEvaluation('cache initialization');
       state.cacheRefreshCompletedAt = new Date().toISOString();
-      publishCacheUpdate(state.cacheRefreshCompletedAt);
+      publishCacheUpdate(state.cacheRefreshCompletedAt, [runtime.instanceId]);
       const errorSummary = syncSummary.errors.length > 0
         ? `  Errors: ${syncSummary.errors.length} window${syncSummary.errors.length === 1 ? '' : 's'} failed
 `
@@ -2040,7 +2077,7 @@ ${errorSummary}  Status: ${syncSummary.state}
     } catch (error: any) {
       cache.isInitialized = false;
       cache.isComplete = false;
-      syncWatermarkEligible.delete(primaryInstance.id);
+      syncWatermarkEligible.delete(runtime.instanceId);
       lapiClient.updateStatus(false, error);
       console.error('Failed to initialize cache:', error.message);
       updateSyncStatus({
@@ -2060,9 +2097,8 @@ ${errorSummary}  Status: ${syncSummary.state}
           console.error('Failed to rebuild deferred indexes:', error.message);
         }
       }
-      state.initializationPromise = null;
     }
-  })();
+  })().finally(() => { state.initializationPromise = null; });
 
   return state.initializationPromise;
 }
@@ -2160,7 +2196,9 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
 
       const anyUsable = summaries.some((summary) => summary.state !== 'failed');
       cache.isInitialized = anyUsable || (retryingSubset && initializedBefore);
-      cache.isComplete = summaries.every((summary) => summary.state === 'complete');
+      // An instance that was left out can still wait for a retry of its own.
+      cache.isComplete = summaries.every((summary) => summary.state === 'complete')
+        && config.instances.every(({ id }) => !requestedInstanceIds || requestedInstanceIds.has(id) || syncWatermarkEligible.has(id));
       const successfulThrough = summaries
         .filter((summary) => summary.state !== 'failed')
         .map((summary) => summary.syncedThrough);
@@ -2242,7 +2280,7 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
         }
       }
       await runNotificationEvaluation('multi-instance cache initialization');
-    dependencies.state.cacheRefreshCompletedAt = completedAt;
+      dependencies.state.cacheRefreshCompletedAt = completedAt;
       publishCacheUpdate(completedAt, runtimes.map((runtime) => runtime.instanceId));
 
       // Equivalent to "every instance failed" for a full sync; a retried subset
@@ -2297,9 +2335,8 @@ async function initializeMultiInstanceCache(options: InitializeCacheOptions = {}
           console.error('Failed to restore search indexes after multi-instance initialization:', error.message);
         }
       }
-      state.initializationPromise = null;
     }
-  })();
+  })().finally(() => { state.initializationPromise = null; });
 
   return state.initializationPromise;
 }
@@ -2310,189 +2347,310 @@ function initializeCache(options: InitializeCacheOptions = {}): Promise<SyncHist
     : initializeSingleInstanceCache(options);
 }
 
-async function updateCacheDelta(
-  options: { throwOnError?: boolean; reconcile?: boolean; publishUnchanged?: boolean } = {},
-): Promise<void> {
-  if (!cache.isInitialized || !cache.lastUpdate) {
-    console.log('Cache not initialized, performing full load...');
-    const ready = await ensureBootstrapReady('delta update full load');
-    if (!ready && options.throwOnError) throw new Error('The cache could not be initialized');
-    return;
-  }
+interface RefreshOptions {
+  /**
+   * The caller expects data that a refresh already running may have missed: wait for that one and
+   * run another. Pages are notified even without new data.
+   */
+  explicit?: boolean;
+  /** Also refetch the whole current reconcile window, which finds alerts created after the cursor passed their start. */
+  latestWindow?: boolean;
+}
 
-  let removed: CleanupResult = { alerts: 0, decisions: 0, succeeded: true };
+/**
+ * Syncs the recent alerts and decisions of an instance. Every refresh of every instance goes through
+ * here. Resolves to the error that stopped it, or null.
+ */
+async function syncInstanceDelta(instanceId: string, options: RefreshOptions = {}): Promise<string | null> {
+  if (!options.explicit && instanceRefreshPromises.has(instanceId)) return instanceRefreshPromises.get(instanceId)!;
+  // Checked again after every wait, because history can start to load meanwhile.
+  while (true) {
+    // Without any cached data yet, the caller waits for the first load below.
+    if (cache.isInitialized && isHistoryLoading(instanceId)) {
+      // Loading can take long, and may be past the data the caller expects.
+      if (options.explicit) refreshAfterHistoryLoad(instanceId);
+      return 'The history is being loaded';
+    }
+    if (instanceRefreshPromises.has(instanceId)) {
+      await instanceRefreshPromises.get(instanceId);
+      continue;
+    }
+    if (cache.isInitialized && cache.lastUpdate) break;
+    console.log('Cache not initialized, performing full load...');
+    let isReady: boolean;
+    try {
+      isReady = await ensureBootstrapReady('delta update full load');
+    } catch (error: any) {
+      // The caller may have added a decision already, and has to be able to tell that apart.
+      handleBootstrapFailure('delta update full load', error);
+      return error?.message || String(error);
+    }
+    if (!isReady || !cache.isInitialized || !cache.lastUpdate) return 'The cache could not be initialized';
+    if (!options.explicit) return null;
+  }
+  const runtime = getInstanceSyncRuntime(instanceId);
+  const promise = withInstanceNetworkSlot(() => runInstanceDelta(runtime, options))
+    .finally(() => instanceRefreshPromises.delete(instanceId));
+  instanceRefreshPromises.set(instanceId, promise);
+  return promise;
+}
+
+/** Whether an instance's history is being loaded or replaced. Nothing else may write to it meanwhile. */
+function isHistoryLoading(instanceId: string): boolean {
+  const isLoading = refreshPauses > 0 || state.bootstrapPromise || state.initializationPromise;
+  return Boolean(isLoading) && getRefreshBlocker(instanceId) !== null;
+}
+
+/** Refreshes an instance once its history is loaded, for a change the load may have missed. */
+function refreshAfterHistoryLoad(instanceId: string): void {
+  if (awaitingHistory.has(instanceId)) return;
+  awaitingHistory.add(instanceId);
+  (async () => {
+    while (!state.stopped && isHistoryLoading(instanceId)) {
+      await Promise.allSettled([historyReplacement, state.bootstrapPromise, state.initializationPromise]);
+      await delay(0);
+    }
+    awaitingHistory.delete(instanceId);
+    if (!state.stopped && !getRefreshBlocker(instanceId)) await refreshInstance(instanceId, { explicit: true });
+  })().catch((error: unknown) => {
+    awaitingHistory.delete(instanceId);
+    console.error('Refresh after loading the history failed:', error);
+  });
+}
+
+async function runInstanceDelta(runtime: InstanceSyncRuntime, options: RefreshOptions): Promise<string | null> {
+  // A refresh that waited for its network slot can start after the shutdown.
+  if (state.stopped) return 'The application is shutting down';
+  const { instanceId, client } = runtime;
+  const label = getInstanceLabel(runtime);
+  let removed: CleanupResult = { alerts: 0, decisions: 0, succeeded: false };
   let removalPublished = false;
   try {
     // Retention cleanup commits its own batches before the delta transaction.
     // A slow cleanup can then neither roll back nor block the LAPI delta.
-    removed = await cleanupOldData();
-    const deltaStartedAt = Date.now();
-    const diffSeconds = Math.ceil((deltaStartedAt - new Date(cache.lastUpdate).getTime()) / 1_000) + 10;
-    const normalDeltaStart = deltaStartedAt - diffSeconds * 1_000;
-    console.log('Planning delta refresh reconciliation...');
-    const reconcilePlan = options.reconcile === false ? null : await planDueReconcileWindows(deltaStartedAt);
-    const headWindow = reconcilePlan?.windows.find((window) => window.head);
-    const deltaStart = Math.min(normalDeltaStart, headWindow?.start ?? normalDeltaStart);
-    console.log(`Fetching delta updates (${formatSyncWindow(deltaStart, deltaStartedAt, deltaStartedAt)})...`);
-    const reconcileStateBeforeRefresh = structuredClone(state.getReconcileWindowState());
-    let refreshResult: {
-      deltaSummary: WindowSyncSummary;
-      reconcileSummary: WindowSyncSummary;
-      dataChanged: boolean;
-    };
-    let releasePublishedRevision: (() => void) | null = null;
-    try {
-      const committedRefresh = await runConsistentDatabaseRefresh(async () => {
-        const deltaSummary = await syncAlertWindow(deltaStart, deltaStartedAt, deltaStartedAt);
-        if (deltaSummary.errors.length > 0) {
-          throw deltaSummary.lastError || new Error(`Delta update incomplete: ${deltaSummary.errors.join('; ')}`);
-        }
-        if (headWindow) {
-          // The expanded delta already authoritatively reconciled the moving
-          // head, avoiding a second set of LAPI scope requests for that window.
-          recordReconcileWindowSuccess(headWindow, deltaStartedAt);
-        }
-
-        const excludedKeys = headWindow ? new Set([headWindow.key]) : new Set<string>();
-        const reconcileSummary: WindowSyncSummary = reconcilePlan
-          ? await runPlannedReconcileWindows(reconcilePlan, deltaStartedAt, excludedKeys)
-          : { alerts: 0, decisions: 0, errors: [], successfulWindows: 0, changed: false };
-        const dataChanged = deltaSummary.changed
-          || reconcileSummary.changed
-          || removed.alerts > 0
-          || removed.decisions > 0;
-        const duplicateRefreshStartedAt = Date.now();
-        await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
-        console.log(`Decision duplicate index refreshed in ${formatElapsedTime(Date.now() - duplicateRefreshStartedAt)}.`);
-        // Persist through the worker before commit. A queued post-commit save
-        // could wait on another refresh that needs our publication lock.
-        if (reconcilePlan) await finishReconcilePlan(reconcilePlan);
-        await advanceSyncWatermark(primaryInstance.id, deltaStartedAt);
-        return { deltaSummary, reconcileSummary, dataChanged };
-      });
-      refreshResult = committedRefresh.result;
-      releasePublishedRevision = committedRefresh.releasePublishedRevision;
-    } catch (error) {
-      state.setReconcileWindowState(reconcileStateBeforeRefresh);
-      throw error;
+    if (seenCleanupRuns.get(instanceId) === undefined || seenCleanupRuns.get(instanceId) === cleanupRuns) {
+      removed = await cleanupOldData();
+    }
+    seenCleanupRuns.set(instanceId, cleanupRuns);
+    // Read before the login, which counts as a connection. LAPI can accept it and still not deliver alerts.
+    const wasUnreachable = isUnreachable(instanceId) || !client.getStatus().isConnected;
+    if (!client.hasToken() && !await client.login(`instance ${runtime.instanceName}`)) {
+      throw new Error(client.getStatus().lastError || 'Authentication failed');
     }
 
+    const startedAt = Date.now();
+    const oldestStart = startedAt - runtime.lookbackMs;
+    const previousUpdateMs = Date.parse(instanceLastUpdates.get(instanceId) ?? '');
+    // Without a cursor, such as after a failed import, the retry of the history covers what is older.
+    const cursorMs = Number.isFinite(previousUpdateMs)
+      ? previousUpdateMs - 10_000
+      : startedAt - Math.max(refreshScheduler.getSchedule(instanceId).activeMs, 60_000) - 60_000;
+    const reconcilePlan = await planDueReconcileWindows(startedAt, runtime);
+    const headWindow = reconcilePlan.windows.find((window) => window.head);
+    const currentWindowStart = Math.floor(startedAt / runtime.reconcileWindowMs) * runtime.reconcileWindowMs;
+    const start = Math.max(oldestStart, Math.min(
+      cursorMs,
+      headWindow?.start ?? cursorMs,
+      options.latestWindow ? currentWindowStart : cursorMs,
+    ));
+    console.log(`${label}Fetching delta updates (${formatSyncWindow(start, startedAt, startedAt)})...`);
+    // Nothing else can write to the database during the transaction below, so a LAPI that did not
+    // answer last time has to answer before it starts.
+    const windows: Array<{ startMs: number; endMs: number; prefetched?: PrefetchedAlertWindow }> = wasUnreachable
+      ? (await loadAlertWindows(start, startedAt, runtime)).map((window) => ({ ...window, prefetched: window }))
+      : [{ startMs: start, endMs: startedAt }];
+    const reconcileStateBeforeRefresh = structuredClone(state.getReconcileWindowState(instanceId));
+    const committedRefresh = await runConsistentDatabaseRefresh(async () => {
+      const summaries: WindowSyncSummary[] = [];
+      for (const { startMs, endMs, prefetched } of windows) {
+        summaries.push(await syncAlertWindow(startMs, endMs, startedAt, undefined, runtime, false, { prefetched }));
+      }
+      const deltaSummary = summaries.reduce(combineWindowSummaries);
+      if (deltaSummary.errors.length > 0) {
+        throw deltaSummary.lastError || new Error(`Delta update incomplete: ${deltaSummary.errors.join('; ')}`);
+      }
+      // The expanded delta already authoritatively reconciled the moving
+      // head, avoiding a second set of LAPI scope requests for that window.
+      if (headWindow) recordReconcileWindowSuccess(headWindow, startedAt, instanceId);
+      const excludedKeys = headWindow ? new Set([headWindow.key]) : new Set<string>();
+      const reconcileSummary = await runPlannedReconcileWindows(reconcilePlan, startedAt, excludedKeys, runtime);
+      await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
+      // Persist through the worker before commit. A queued post-commit save
+      // could wait on another refresh that needs our publication lock.
+      await finishReconcilePlan(reconcilePlan, instanceId);
+      if (options.latestWindow && !headWindow) {
+        // The widened delta covered the whole current window, as the head reconcile would.
+        state.getReconcileWindowState(instanceId).headLastSuccess = startedAt;
+        await saveReconcileWindowState(state.getReconcileWindowState(instanceId), instanceId);
+      }
+      await advanceSyncWatermark(instanceId, startedAt);
+      return { deltaSummary, reconcileSummary };
+    }).catch((error: unknown) => {
+      state.setReconcileWindowState(reconcileStateBeforeRefresh, instanceId);
+      throw error;
+    });
+
     let publishedRevision: string | null = null;
+    const hasRemoved = removed.alerts > 0 || removed.decisions > 0;
     try {
-      const { deltaSummary, reconcileSummary, dataChanged } = refreshResult;
+      const { deltaSummary, reconcileSummary } = committedRefresh.result;
+      const dataChanged = deltaSummary.changed || reconcileSummary.changed || hasRemoved;
       // Pushing an unchanged revision makes every open page refetch. With an
       // on-demand refresh interval each of those reads starts another delta,
       // so unchanged deltas only notify clients once time-dependent dashboard
       // statistics were actually rebuilt.
-      const publishRevision = dataChanged || options.publishUnchanged === true;
+      const publishRevision = dataChanged || options.explicit === true;
       removalPublished = true;
       prepareDashboardStatsAfterRefreshInBackground(
         dataChanged,
-        undefined,
-        'delta update',
+        // The cleanup removes rows of every instance.
+        hasRemoved ? undefined : instanceId,
+        `${label}delta update`,
         publishRevision
           ? undefined
           : () => {
-              if (state.cacheRefreshCompletedAt) publishCacheUpdate(state.cacheRefreshCompletedAt);
+              if (state.cacheRefreshCompletedAt) publishCacheUpdate(state.cacheRefreshCompletedAt, [instanceId]);
             },
       );
       // Advance only through the exact authoritative delta end. Work performed
       // after this timestamp is intentionally picked up by the next overlap.
-      cache.lastUpdate = new Date(deltaStartedAt).toISOString();
-      instanceLastUpdates.set(primaryInstance.id, cache.lastUpdate);
-      instanceCoverage.set(primaryInstance.id, cache.lastUpdate);
+      const syncedThrough = new Date(startedAt).toISOString();
+      cache.lastUpdate = syncedThrough;
+      instanceLastUpdates.set(instanceId, syncedThrough);
+      instanceCoverage.set(instanceId, syncedThrough);
       const reconcileError = reconcileSummary.lastError || (reconcileSummary.errors[0] ? new Error(reconcileSummary.errors[0]) : null);
-      lapiClient.updateStatus(reconcileSummary.errors.length === 0, reconcileError);
-      recordPrimaryRefreshResult(null, reconcileError);
+      client.updateStatus(!reconcileError, reconcileError);
+      failedRefreshes.delete(instanceId);
+      recordRefreshResult(instanceId, null, reconcileError);
       const completedReconcileWindows = reconcileSummary.successfulWindows + (headWindow ? 1 : 0);
       console.log(
-        `Delta update complete: ${deltaSummary.alerts} alerts and ${deltaSummary.decisions} decisions synced; ${completedReconcileWindows} reconciliation window${completedReconcileWindows === 1 ? '' : 's'} completed`,
+        `${label}Delta update complete: ${deltaSummary.alerts} alerts and ${deltaSummary.decisions} decisions synced; ${completedReconcileWindows} reconciliation window${completedReconcileWindows === 1 ? '' : 's'} completed`,
       );
       state.cacheRefreshCompletedAt = new Date().toISOString();
       if (publishRevision) publishedRevision = state.cacheRefreshCompletedAt;
     } finally {
-      releasePublishedRevision?.();
+      committedRefresh.releasePublishedRevision();
     }
-    if (publishedRevision) publishCacheUpdate(publishedRevision);
+    if (publishedRevision) {
+      publishCacheUpdate(publishedRevision, hasRemoved ? config.instances.map((instance) => instance.id) : [instanceId]);
+    }
     if (removed.succeeded) await maybeRunIncrementalVacuum();
+    return null;
   } catch (error: any) {
     if (!removalPublished) publishCleanupChanges(removed);
-    console.error('Failed to update cache delta:', error.message);
-    lapiClient.updateStatus(false, error);
-    recordPrimaryRefreshResult(error);
-    if (options.throwOnError) throw error;
+    const message = error?.message || String(error);
+    console.error(`${label}Failed to update cache delta:`, message);
+    client.updateStatus(false, error);
+    failedRefreshes.set(instanceId, Date.now());
+    recordRefreshResult(instanceId, error || new Error(message));
+    return message;
   }
 }
 
-async function refreshLatestWindow(): Promise<void> {
-  return runCacheRefresh(async () => {
-    if (!cache.isInitialized) {
-      throw new Error('The cache must be initialized before refreshing the latest window');
-    }
+/** Names the instance in log lines, when there are several. */
+function getInstanceLabel(runtime: Pick<InstanceSyncRuntime, 'instanceName'>): string {
+  return config.instances.length > 1 ? `[${runtime.instanceName}] ` : '';
+}
 
-    const removed = await cleanupOldData();
-    const now = Date.now();
-    const runtime = getInstanceSyncRuntime(primaryInstance.id);
-    const currentWindowStart = Math.floor(now / runtime.reconcileWindowMs) * runtime.reconcileWindowMs;
-    const start = Math.max(now - runtime.lookbackMs, currentWindowStart);
-    console.log(`Manual latest-window refresh (${formatSyncWindow(start, now, now)})...`);
-    const reconcileStateBeforeRefresh = structuredClone(state.getReconcileWindowState());
-    const committedRefresh = await runConsistentDatabaseRefresh(async () => {
-      const summary = await syncAlertWindow(start, now, now);
-      if (summary.errors.length > 0) {
-        const error = summary.lastError || new Error(`Latest-window refresh incomplete: ${summary.errors.join('; ')}`);
-        lapiClient.updateStatus(false, error);
-        throw error;
-      }
-      const dataChanged = summary.changed || removed.alerts > 0 || removed.decisions > 0;
-      await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
-      state.getReconcileWindowState().headLastSuccess = now;
-      await saveReconcileWindowState();
-      return { summary, dataChanged };
-    }).catch((error) => {
-      state.setReconcileWindowState(reconcileStateBeforeRefresh);
-      publishCleanupChanges(removed);
-      recordPrimaryRefreshResult(error);
-      throw error;
-    });
-    let publishedRevision: string | null = null;
-    try {
-      const { summary, dataChanged } = committedRefresh.result;
-      prepareDashboardStatsAfterRefreshInBackground(dataChanged, undefined, 'latest-window refresh');
-      cache.lastUpdate = new Date(now).toISOString();
-      instanceLastUpdates.set(primaryInstance.id, cache.lastUpdate);
-      instanceCoverage.set(primaryInstance.id, cache.lastUpdate);
-      lapiClient.updateStatus(true, null);
-      recordPrimaryRefreshResult(null);
-      state.cacheRefreshCompletedAt = new Date().toISOString();
-      publishedRevision = state.cacheRefreshCompletedAt;
-      console.log(`Latest-window refresh complete: ${summary.alerts} alerts and ${summary.decisions} decisions synced.`);
-    } finally {
-      committedRefresh.releasePublishedRevision();
+/** Refreshes an instance completely: its alerts and decisions, its allowlists, and the notification rules. */
+async function refreshInstance(instanceId: string, options: RefreshOptions = {}): Promise<string | null> {
+  const error = await syncInstanceDelta(instanceId, options);
+  if (error !== null && options.explicit) return error;
+  if (state.stopped) return error;
+  await syncAllowlists([instanceId]);
+  // A failed refresh counts too: rules can report that the instance is unavailable. While the cache
+  // is loaded anew it is incomplete, and the load ends with an evaluation of its own.
+  if (!state.stopped && cache.isInitialized) await runNotificationEvaluation('cache update');
+  return error;
+}
+
+/** Why a scheduled refresh of an instance has to wait, or null. */
+function getRefreshBlocker(instanceId: string): string | null {
+  if (historicalInstanceSyncPending.has(instanceId)) return 'until the instance history is synchronized';
+  // The retry of another instance's history does not hold up the ones that have theirs.
+  const isRecovering = Boolean(state.bootstrapPromise || state.initializationPromise);
+  if (refreshPauses > 0 || (isRecovering && (config.instances.length === 1 || !cache.isInitialized))) {
+    return 'until bootstrap recovery completes';
+  }
+  return cache.isInitialized ? null : 'because the cache is not initialized';
+}
+
+async function runScheduledRefresh(instanceId: string, isIdle: boolean): Promise<void> {
+  const label = getInstanceLabel(getInstanceSyncRuntime(instanceId));
+  const blocker = getRefreshBlocker(instanceId);
+  if (blocker) {
+    if (!state.bootstrapWaitLogged) {
+      state.bootstrapWaitLogged = true;
+      console.log(`Background refresh paused ${blocker}.`);
     }
-    if (publishedRevision) publishCacheUpdate(publishedRevision);
-    if (removed.succeeded) await maybeRunIncrementalVacuum();
-    await syncAllowlists([primaryInstance.id]);
-    await runNotificationEvaluation('manual latest-window refresh');
-  });
+    if (!cache.isInitialized && !state.bootstrapPromise && !state.initializationPromise) {
+      scheduleBootstrapRetry('cache is not initialized');
+    }
+    return;
+  }
+  if (instanceRefreshPromises.has(instanceId)) {
+    console.log(`${label}Background refresh skipped because another refresh is already in progress.`);
+    return;
+  }
+  console.log(`${label}Background refresh triggered (${isIdle ? 'IDLE' : 'ACTIVE'})...`);
+  try {
+    await refreshInstance(instanceId);
+  } catch (error) {
+    console.error(`${label}Scheduler update failed:`, error);
+  }
+  const { isExtended, delayMs } = refreshScheduler.getSchedule(instanceId);
+  if (isExtended && !state.stopped) console.log(`${label}Idle mode active. Next refresh in ${getIntervalName(delayMs)}.`);
+}
+
+/**
+ * Runs an operation that replaces cached history, without anything else writing to it at the same
+ * time: it waits for what is running, and holds back refreshes, imports and other replacements. The
+ * operation loads the history with the function it receives.
+ */
+async function withRefreshesPaused<T>(
+  operation: (loadHistory: (source: string) => Promise<boolean>) => Promise<T>,
+): Promise<T> {
+  refreshPauses += 1;
+  const previous = historyReplacement;
+  const run = (async () => {
+    await previous;
+    await Promise.allSettled([...instanceRefreshPromises.values(), state.bootstrapPromise, state.initializationPromise]);
+    return operation(recoverBootstrap);
+  })();
+  const settled = run.then(() => undefined, () => undefined);
+  historyReplacement = settled;
+  try {
+    return await run;
+  } finally {
+    refreshPauses -= 1;
+    if (historyReplacement === settled) historyReplacement = null;
+  }
 }
 
 async function refreshFullHistory(): Promise<void> {
-  return runCacheRefresh(async () => {
+  await withRefreshesPaused(async () => {
     const summary = await initializeCache({ showOverlay: true, forceFull: true });
+    // What could not be loaded is retried like after a start.
+    if (!cache.isComplete) scheduleBootstrapRetry('full refresh is incomplete', { allowInitialized: true });
     if (!summary || summary.state === 'failed') {
       throw new Error(summary?.errors[0] || 'Full historical refresh failed');
     }
-    const removed = await cleanupOldData();
-    publishCleanupChanges(removed);
-    if (removed.succeeded) await maybeRunIncrementalVacuum();
-    await syncAllowlists(config.instances.map((instance) => instance.id));
   });
+  // Not while refreshes are paused: these wait for readers, and a reader without a cache waits for the pause to end.
+  const removed = await cleanupOldData();
+  publishCleanupChanges(removed);
+  if (removed.succeeded) await maybeRunIncrementalVacuum();
+  await syncAllowlists(config.instances.map((instance) => instance.id));
 }
 
 async function cleanupOldData(): Promise<CleanupResult> {
   const startedAt = Date.now();
+  cleanupRuns += 1;
+  // Rows of instances that are no longer configured are kept for the global lookback.
   const cutoff = new Date(startedAt - config.lookbackMs).toISOString();
+  const ownCutoffs = Object.fromEntries(config.instances
+    .map(({ id }) => [id, new Date(startedAt - getInstanceLookback(config, id).ms).toISOString()] as const)
+    .filter(([, own]) => own !== cutoff));
   let alerts = 0;
   let decisions = 0;
   try {
@@ -2505,7 +2663,7 @@ async function cleanupOldData(): Promise<CleanupResult> {
         async () => {
           // Time only the deletion, not queueing or waiting for readers.
           const batchStartedAt = Date.now();
-          const removed = await syncWorker.cleanupOldData(cutoff, batchSize);
+          const removed = await syncWorker.cleanupOldData(cutoff, batchSize, ownCutoffs);
           batchMs = Date.now() - batchStartedAt;
           return removed;
         },
@@ -2581,15 +2739,6 @@ async function maybeRunIncrementalVacuum(): Promise<void> {
   }
 }
 
-function runCacheRefresh(operation: () => Promise<void>, skipIfBusy = false): Promise<void> {
-  if (state.cacheRefreshPromise) return skipIfBusy ? Promise.resolve() : state.cacheRefreshPromise;
-
-  state.cacheRefreshPromise = operation().finally(() => {
-    state.cacheRefreshPromise = null;
-  });
-  return state.cacheRefreshPromise;
-}
-
 async function runConsistentDatabaseRefresh<T>(
   operation: () => Promise<T>,
   options: { requiresPublication?: (result: T) => boolean } = {},
@@ -2624,16 +2773,6 @@ async function runConsistentDatabaseRefresh<T>(
   }
 }
 
-async function updateCache(
-  options: { throwOnError?: boolean; reconcile?: boolean; skipIfBusy?: boolean; publishUnchanged?: boolean } = {},
-): Promise<void> {
-  return runCacheRefresh(async () => {
-    await updateCacheDelta(options);
-    await syncAllowlists([primaryInstance.id]);
-    await runNotificationEvaluation('cache update');
-  }, options.skipIfBusy);
-}
-
 function clearBootstrapRetryTimeout(): void {
   if (state.bootstrapRetryTimeout) {
     clearTimeout(state.bootstrapRetryTimeout);
@@ -2645,59 +2784,89 @@ function finalizeBootstrapRecovery(): void {
   if (state.stopped) return;
   clearBootstrapRetryTimeout();
   state.bootstrapWaitLogged = false;
-  if (state.refreshIntervalMs > 0 && !state.isSchedulerRunning) {
-    console.log('Bootstrap recovery completed. Starting background refresh scheduler.');
-    startRefreshScheduler();
-  }
+  if (!refreshScheduler.isRunning()) startRefreshScheduler();
 }
 
-function getBootstrapRetryDelayMs(attempt: number): number {
-  const baseMs = config.bootstrapRetryDelayMs;
+function getBootstrapRetryDelayMs(baseMs: number, attempt: number, jitter: number): number {
   const maxMs = Math.max(baseMs, BOOTSTRAP_RETRY_MAX_DELAY_MS);
   const backoffMs = Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 30));
-  const delayMs = backoffMs * (1 - BOOTSTRAP_RETRY_JITTER_RATIO * Math.random());
+  const delayMs = backoffMs * (1 - BOOTSTRAP_RETRY_JITTER_RATIO * jitter);
   // Whole seconds keep the log readable; sub-second delays are left as set.
   return backoffMs >= 1_000 ? Math.max(1_000, Math.round(delayMs / 1_000) * 1_000) : Math.round(delayMs);
 }
 
+function hasAuthenticatedInstance(): boolean {
+  return config.instances.some((instance) => lapiClients.get(instance.id)!.hasAuthConfig());
+}
+
+/** The instances whose history is not loaded completely. While nothing is cached yet, that is all of them. */
+function getInstancesToRecover(): RuntimeConfig['instances'] {
+  const incomplete = config.instances.filter((instance) => !syncWatermarkEligible.has(instance.id));
+  return cache.isInitialized && incomplete.length > 0 ? incomplete : config.instances;
+}
+
+/**
+ * Plans the next attempt for every instance that still needs one, each with its own delay and
+ * backoff. An attempt that is planned already stays as it is.
+ */
 function scheduleBootstrapRetry(reason = 'retry requested', options: { allowInitialized?: boolean } = {}): void {
   if (
     state.stopped ||
-    !lapiClient.hasAuthConfig() ||
-    !config.bootstrapRetryEnabled ||
+    !hasAuthenticatedInstance() ||
     (!options.allowInitialized && cache.isInitialized) ||
     state.bootstrapRetryTimeout
   ) {
     return;
   }
 
-  const delayMs = getBootstrapRetryDelayMs(bootstrapRetryAttempts);
-  bootstrapRetryAttempts += 1;
+  // One jitter for all, so that instances with the same delay are retried together.
+  const jitter = Math.random();
+  const now = Date.now();
+  const dueTimes: number[] = [];
+  for (const { id, sync } of getInstancesToRecover()) {
+    if (!(sync.bootstrapRetryEnabled ?? config.bootstrapRetryEnabled)) continue;
+    if (!lapiClients.get(id)!.hasAuthConfig()) continue;
+    let dueAt = bootstrapRetryDueAt.get(id);
+    if (dueAt === undefined) {
+      const attempts = bootstrapRetryAttempts.get(id) ?? 0;
+      dueAt = now + getBootstrapRetryDelayMs(sync.bootstrapRetryDelayMs ?? config.bootstrapRetryDelayMs, attempts, jitter);
+      bootstrapRetryAttempts.set(id, attempts + 1);
+      bootstrapRetryDueAt.set(id, dueAt);
+    }
+    dueTimes.push(dueAt);
+  }
+  if (dueTimes.length === 0) return;
+
+  const nextDueAt = Math.min(...dueTimes);
+  const delayMs = Math.max(0, nextDueAt - now);
   console.log(`Next bootstrap attempt scheduled in ${getIntervalName(delayMs)}: ${reason}.`);
   state.bootstrapRetryTimeout = setTimeout(() => {
     state.bootstrapRetryTimeout = null;
-    recoverBootstrapInBackground('bootstrap retry');
+    const dueInstanceIds = [...bootstrapRetryDueAt].filter(([, dueAt]) => dueAt <= nextDueAt).map(([id]) => id);
+    recoverBootstrapInBackground('bootstrap retry', dueInstanceIds);
   }, delayMs);
 }
 
-/** Starts a recovery that nobody waits for: a failure must not end the process, nor the attempts. */
-function recoverBootstrapInBackground(source: string): void {
-  ensureBootstrapReady(source).catch((error: unknown) => {
-    if (state.stopped) return;
-    console.error(`Bootstrap recovery failed (${source}):`, error);
-    scheduleBootstrapRetry(`unexpected error during ${source}`, { allowInitialized: true });
-  });
+/** Forgets the failed attempts of the instances whose history is complete. */
+function resetBootstrapRetries(): void {
+  for (const { id } of config.instances) {
+    if (!cache.isComplete && !syncWatermarkEligible.has(id)) continue;
+    bootstrapRetryAttempts.delete(id);
+    bootstrapRetryDueAt.delete(id);
+  }
 }
 
-// Instances whose historical sync has not completed since the cache was
-// loaded. Only these need a bootstrap retry; the others are kept current by
-// the regular refresh.
-function getIncompleteHistoryInstanceIds(): string[] | undefined {
-  if (config.instances.length < 2) return undefined;
-  const incomplete = config.instances
-    .filter((instance) => !syncWatermarkEligible.has(instance.id))
-    .map((instance) => instance.id);
-  return incomplete.length > 0 && incomplete.length < config.instances.length ? incomplete : undefined;
+/** Starts a recovery that nobody waits for: a failure must not end the process, nor the attempts. */
+function recoverBootstrapInBackground(source: string, retryInstanceIds?: string[]): void {
+  ensureBootstrapReady(source, retryInstanceIds).catch((error: unknown) => handleBootstrapFailure(source, error));
+}
+
+function handleBootstrapFailure(source: string, error: unknown): void {
+  if (state.stopped) return;
+  console.error(`Bootstrap recovery failed (${source}):`, error);
+  // No history is being loaded any more. Instances left pending would pause every later refresh.
+  historicalInstanceSyncPending.clear();
+  scheduleBootstrapRetry(`unexpected error during ${source}`, { allowInitialized: true });
 }
 
 async function prepareReadCache(source: string): Promise<void> {
@@ -2712,14 +2881,49 @@ async function prepareReadCache(source: string): Promise<void> {
   await ensureBootstrapReady(source);
 }
 
+// How long on-demand refreshes leave an instance alone after its LAPI did not answer.
+const UNREACHABLE_ON_DEMAND_RETRY_MS = 60_000;
+
+/** Refreshes the instances that have no schedule, for a read that needs current data. */
 async function prepareOnDemandRefresh(context: HonoContext): Promise<void> {
-  if (
-    state.refreshIntervalMs === 0
-    && !context.get(onDemandRefreshPreparedContextKey)
-    && !isBackgroundRead(context)
-  ) {
-    await updateCache({ skipIfBusy: true });
+  if (context.get(onDemandRefreshPreparedContextKey) || isBackgroundRead(context)) return;
+  context.set(onDemandRefreshPreparedContextKey, true);
+  const unscheduled = config.instances.filter(({ id }) => refreshScheduler.getSchedule(id).activeMs === 0);
+  if (unscheduled.length === 0) return;
+  if (!cache.isInitialized) {
+    await ensureBootstrapReady('on-demand refresh');
+    return;
   }
+  // With several instances, a LAPI that does not answer must not hold up every read. It is tried
+  // again in the background, and only now and then.
+  const mayWait = (id: string) => config.instances.length === 1 || !isUnreachable(id);
+  await Promise.all(unscheduled
+    .filter(({ id }) => mayWait(id) && !instanceRefreshPromises.has(id) && !getRefreshBlocker(id))
+    .map(({ id }) => refreshInstance(id)));
+  retryUnreachableInBackground(unscheduled.map(({ id }) => id).filter((id) => !mayWait(id)));
+}
+
+/** Whether the last contact with an instance's LAPI failed. */
+function isUnreachable(instanceId: string): boolean {
+  const { isConnected, lastCheck } = lapiClients.get(instanceId)!.getStatus();
+  return failedRefreshes.has(instanceId) || (!isConnected && Boolean(lastCheck));
+}
+
+/** One after the other, because every running refresh takes one of the few network slots. */
+function retryUnreachableInBackground(instanceIds: string[]): void {
+  const dueIds = instanceIds.filter((id) => {
+    const lastAttempt = failedRefreshes.get(id) ?? Date.parse(lapiClients.get(id)!.getStatus().lastCheck ?? '');
+    return !(Date.now() - lastAttempt < UNREACHABLE_ON_DEMAND_RETRY_MS);
+  });
+  if (isRetryingUnreachable || dueIds.length === 0) return;
+  isRetryingUnreachable = true;
+  (async () => {
+    for (const id of dueIds) {
+      if (!state.stopped && !getRefreshBlocker(id)) await refreshInstance(id);
+    }
+  })()
+    .catch((error: unknown) => console.error('On-demand refresh failed:', error))
+    .finally(() => { isRetryingUnreachable = false; });
 }
 
 function isBackgroundBootstrapSource(source: string | null): boolean {
@@ -2742,19 +2946,28 @@ async function loginToAnyInstance(source: string): Promise<boolean> {
   return Promise.any(logins).catch(() => false);
 }
 
-async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
-  if (state.stopped || !lapiClient.hasAuthConfig()) {
+/**
+ * Loads the history if there is none yet. A background retry passes the instances that are due;
+ * once some history is cached, only those are loaded again and the others are kept current by the
+ * regular refresh.
+ */
+async function ensureBootstrapReady(source = 'bootstrap', retryInstanceIds?: string[]): Promise<boolean> {
+  while (historyReplacement) await historyReplacement;
+  return recoverBootstrap(source, retryInstanceIds);
+}
+
+async function recoverBootstrap(source: string, retryInstanceIds?: string[]): Promise<boolean> {
+  if (state.stopped || !hasAuthenticatedInstance()) {
     return false;
   }
 
-  const shouldRetryIncompleteCache = cache.isInitialized && !cache.isComplete && source.includes('retry');
-  if (cache.isInitialized && !shouldRetryIncompleteCache) {
+  if (cache.isInitialized && (cache.isComplete || !retryInstanceIds)) {
+    // Clears a planned retry, so it has to come before planning the next one.
+    finalizeBootstrapRecovery();
+    resetBootstrapRetries();
     if (!cache.isComplete) {
       scheduleBootstrapRetry(`cache is partially initialized during ${source}`, { allowInitialized: true });
-    } else {
-      bootstrapRetryAttempts = 0;
     }
-    finalizeBootstrapRecovery();
     return true;
   }
 
@@ -2766,6 +2979,10 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
   // A manually or request-triggered recovery supersedes any older retry that
   // was scheduled while the cache was unavailable.
   clearBootstrapRetryTimeout();
+  const incompleteIds = getInstancesToRecover().map((instance) => instance.id);
+  const dueIds = cache.isInitialized ? incompleteIds.filter((id) => retryInstanceIds?.includes(id)) : [];
+  const instanceIds = dueIds.length > 0 ? dueIds : incompleteIds;
+  for (const id of instanceIds) bootstrapRetryDueAt.delete(id);
   state.bootstrapSource = source;
   state.bootstrapPromise = (async () => {
     console.log(`Starting bootstrap recovery (${source})...`);
@@ -2773,7 +2990,8 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
       const loginSuccess = await loginToAnyInstance(source);
       if (state.stopped) return false;
       if (!loginSuccess) {
-        scheduleBootstrapRetry(`authentication failed during ${source}`);
+        // Some instances can be cached already while the others still wait for their retry.
+        scheduleBootstrapRetry(`authentication failed during ${source}`, { allowInitialized: true });
         return false;
       }
     }
@@ -2784,11 +3002,16 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
     await processPendingAlertDeletions(`before historical sync: ${source}`);
     if (state.stopped) return false;
 
-    const syncSummary = await initializeCache(shouldRetryIncompleteCache
-      ? { instanceIds: getIncompleteHistoryInstanceIds() }
-      : {});
-    if (syncSummary?.state === 'complete') {
-      bootstrapRetryAttempts = 0;
+    // A refresh that is still running could remove what the history sync stores. Once these ended,
+    // no other can start before the history sync has marked its instances as pending.
+    while (instanceIds.some((id) => instanceRefreshPromises.has(id))) {
+      await Promise.allSettled(instanceIds.map((id) => instanceRefreshPromises.get(id)));
+    }
+    if (state.stopped) return false;
+
+    const syncSummary = await initializeCache(instanceIds.length < config.instances.length ? { instanceIds } : {});
+    resetBootstrapRetries();
+    if (syncSummary?.state === 'complete' && cache.isComplete) {
       finalizeBootstrapRecovery();
       console.log(`Bootstrap recovery completed successfully (${source}).`);
       return true;
@@ -2816,96 +3039,29 @@ async function ensureBootstrapReady(source = 'bootstrap'): Promise<boolean> {
   }
 }
 
-async function runSchedulerLoop(generation = schedulerGeneration): Promise<void> {
-  if (!state.isSchedulerRunning || generation !== schedulerGeneration) return;
-  state.schedulerTimeout = null;
-  state.nextRefreshAt = null;
-
-  const now = Date.now();
-  const isIdle = now - state.lastRequestTime > config.idleThresholdMs;
-
-  try {
-    if (state.bootstrapPromise || state.initializationPromise) {
-      if (!state.bootstrapWaitLogged) {
-        state.bootstrapWaitLogged = true;
-        console.log('Background refresh paused until bootstrap recovery completes.');
-      }
-    } else if (historicalInstanceSyncPending.size > 0) {
-      if (!state.bootstrapWaitLogged) {
-        state.bootstrapWaitLogged = true;
-        console.log('Background refresh paused until all instance history is synchronized.');
-      }
-    } else if (!cache.isInitialized) {
-      if (!state.bootstrapWaitLogged) {
-        state.bootstrapWaitLogged = true;
-        console.log('Background refresh paused because the cache is not initialized.');
-      }
-      scheduleBootstrapRetry('cache is not initialized');
-    } else {
-      if (state.cacheRefreshPromise) {
-        console.log('Background refresh skipped because another refresh is already in progress.');
-      } else {
-        console.log(`Background refresh triggered (${isIdle ? 'IDLE' : 'ACTIVE'})...`);
-        await updateCache({ skipIfBusy: true });
-      }
-    }
-  } catch (error) {
-    console.error('Scheduler update failed:', error);
-  }
-
-  if (!state.isSchedulerRunning || generation !== schedulerGeneration) return;
-
-  const currentIdle = Date.now() - state.lastRequestTime > config.idleThresholdMs;
-  let nextInterval = state.refreshIntervalMs;
-
-  if (nextInterval > 0 && currentIdle && nextInterval < config.idleRefreshIntervalMs) {
-    nextInterval = config.idleRefreshIntervalMs;
-    console.log(`Idle mode active. Next refresh in ${getIntervalName(nextInterval)}.`);
-  }
-
-  if (nextInterval <= 0) {
-    console.log('Scheduler in manual mode. Stopping loop.');
-    state.isSchedulerRunning = false;
-    return;
-  }
-
-  state.schedulerTimeout = setTimeout(() => {
-    void runSchedulerLoop(generation);
-  }, nextInterval);
-  state.nextRefreshAt = new Date(Date.now() + nextInterval).toISOString();
-}
-
 function startRefreshScheduler(): void {
-  stopRefreshScheduler(false);
-  if (state.refreshIntervalMs <= 0) {
-    console.log('Manual refresh mode - cache will update on each request');
-    return;
+  for (const instance of config.instances) {
+    const { activeMs, idleMs } = refreshScheduler.getSchedule(instance.id);
+    const label = getInstanceLabel(getInstanceSyncRuntime(instance.id));
+    console.log(activeMs > 0
+      ? `${label}Starting smart scheduler (active: ${getIntervalName(activeMs)}, idle: ${getIntervalName(idleMs)})...`
+      : `${label}Manual refresh mode - cache will update on each request`);
   }
-
-  console.log(`Starting smart scheduler (active: ${getIntervalName(state.refreshIntervalMs)}, idle: ${getIntervalName(config.idleRefreshIntervalMs)})...`);
-  state.isSchedulerRunning = true;
-  const generation = schedulerGeneration;
-  state.schedulerTimeout = setTimeout(() => {
-    void runSchedulerLoop(generation);
-  }, state.refreshIntervalMs);
-  state.nextRefreshAt = new Date(Date.now() + state.refreshIntervalMs).toISOString();
+  refreshScheduler.start();
 }
 
-function stopRefreshScheduler(logStop = true): void {
-  schedulerGeneration += 1;
-  if (logStop && (state.isSchedulerRunning || state.schedulerTimeout || state.bootstrapRetryTimeout)) {
-    console.log('Stopping refresh scheduler...');
-  }
-  state.isSchedulerRunning = false;
-  state.nextRefreshAt = null;
-  if (state.schedulerTimeout) {
-    clearTimeout(state.schedulerTimeout);
-    state.schedulerTimeout = null;
-  }
-  if (state.bootstrapRetryTimeout) {
-    clearTimeout(state.bootstrapRetryTimeout);
-    state.bootstrapRetryTimeout = null;
-  }
+/** Applies an interval changed in the UI. */
+function applyRefreshInterval(): void {
+  if (state.stopped) return;
+  if (refreshScheduler.isRunning()) refreshScheduler.applyGlobalInterval();
+  else startRefreshScheduler();
+}
+
+/** Stops the refreshes for good, together with a pending retry of the history. */
+function stopRefreshScheduler(): void {
+  if (refreshScheduler.isRunning() || state.bootstrapRetryTimeout) console.log('Stopping refresh scheduler...');
+  refreshScheduler.stop();
+  clearBootstrapRetryTimeout();
 }
 
 async function sendMachineHeartbeat(runtime: InstanceHeartbeatRuntime): Promise<void> {
@@ -2996,22 +3152,8 @@ async function activityTrackerMiddleware(context: HonoContext, next: HonoNext): 
     return;
   }
 
-  const now = Date.now();
-  const wasIdle = now - state.lastRequestTime > config.idleThresholdMs;
-  state.lastRequestTime = now;
-
-  if (wasIdle && state.isSchedulerRunning) {
-    console.log('System waking up from idle mode. Triggering immediate refresh...');
-    if (state.schedulerTimeout) {
-      clearTimeout(state.schedulerTimeout);
-      state.schedulerTimeout = null;
-    }
-    state.nextRefreshAt = null;
-    // An older loop may still be awaiting a refresh. It no longer owns the
-    // next timer; only this wake-up may schedule another polling cycle.
-    schedulerGeneration += 1;
-    void runSchedulerLoop();
-  }
+  state.lastRequestTime = Date.now();
+  if (refreshScheduler.wake()) console.log('System waking up from idle mode. Triggering immediate refresh...');
 
   await next();
 }
@@ -3053,14 +3195,17 @@ async function ensureAuth(context: HonoContext, next: HonoNext): Promise<Respons
     settleRefreshStatus,
     finishReconcilePlan,
     syncHistory,
-    updateCacheDelta,
-    refreshLatestWindow,
+    syncInstanceDelta,
+    refreshInstance,
     refreshFullHistory,
+    withRefreshesPaused,
+    refreshScheduler,
+    applyRefreshInterval,
     runConsistentDatabaseRefresh,
-    updateCache,
     prepareReadCache,
     prepareOnDemandRefresh,
     ensureBootstrapReady,
+    handleBootstrapFailure,
     startRefreshScheduler,
     stopRefreshScheduler,
     startHeartbeatScheduler,

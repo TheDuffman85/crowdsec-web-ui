@@ -8,6 +8,7 @@ import { QueryWorkerTimeoutError } from '../query-worker-client';
 import { createExportResponse, createJsonArrayWriter, exportFileName } from './export-stream';
 import { ALERT_EXPORT_VALUES, DECISION_EXPORT_VALUES, toCsvLine, type ExportValue } from './export-values';
 import type { InstanceAccess } from './instance-access';
+import { getLongestLookback } from './lookback';
 import { getAlertListFilters, getDecisionListFilters, toSearchErrorResponse } from './request-parsing';
 import type { AlertExportKey, AlertListFilters, DecisionListFilters } from './types';
 
@@ -49,6 +50,8 @@ export interface FilteredExportRouteOptions {
  * The cache can change in between, so an ID must never come to name another instance's row.
  */
 interface ExportSource<Id> {
+  /** How far back the history of the exported instances goes. */
+  lookback: string;
   ids: () => Promise<Id[]>;
   values: (ids: Id[], fields: string[]) => Promise<ExportValue[][]>;
 }
@@ -87,6 +90,11 @@ function requestedFilters(context: HonoContext): Record<string, string> {
 export function registerFilteredExportRoutes(options: FilteredExportRouteOptions): void {
   const { app, config, auditLog, instanceAccess, ensureAuth, ensurePublishedRevisionRead, acquirePublishedRevisionRead } = options;
 
+  const lookbackOf = (filters: Pick<AlertListFilters, 'instanceId' | 'scopeInstanceIds'>) => getLongestLookback(
+    config,
+    filters.instanceId === 'all' ? filters.scopeInstanceIds ?? config.instances.map(({ id }) => id) : [filters.instanceId],
+  ).period;
+
   /** Checks the filters like the list route does, and returns what to read, or the error response. */
   const alertSource = (context: HonoContext): ExportSource<AlertExportKey> | Response => {
     const filters = instanceAccess.scopeFilters(context, getAlertListFilters(context, config.timeZone));
@@ -94,6 +102,7 @@ export function registerFilteredExportRoutes(options: FilteredExportRouteOptions
     const search = compileAlertSearch(filters.q, { machineEnabled: true, originEnabled: true }, filters);
     if (!search.ok) return context.json(toSearchErrorResponse(search.error), 400);
     return {
+      lookback: lookbackOf(filters),
       ids: () => options.queryAlertExportKeys(filters, search.ast),
       values: async (ids, fields) => {
         const getters = fields.map((field) => ALERT_EXPORT_VALUES[field as keyof typeof ALERT_EXPORT_VALUES]);
@@ -108,6 +117,7 @@ export function registerFilteredExportRoutes(options: FilteredExportRouteOptions
     const search = compileDecisionSearch(filters.q, { machineEnabled: true, originEnabled: true }, filters);
     if (!search.ok) return context.json(toSearchErrorResponse(search.error), 400);
     return {
+      lookback: lookbackOf(filters),
       ids: () => options.queryDecisionExportIds(filters, search.ast, context.req.query('include_expired') === 'true'),
       values: async (ids, fields) => {
         const getters = fields.map((field) => DECISION_EXPORT_VALUES[field as keyof typeof DECISION_EXPORT_VALUES]);
@@ -164,7 +174,7 @@ export function registerFilteredExportRoutes(options: FilteredExportRouteOptions
       }
 
       async function* json(): AsyncGenerator<string, void, void> {
-        const header = { exported_at: now.toISOString(), lookback: config.lookbackPeriod, filters, fields };
+        const header = { exported_at: now.toISOString(), lookback: source.lookback, filters, fields };
         const array = createJsonArrayWriter();
         yield `${JSON.stringify(header, null, 2).replace(/\n}$/, '')},\n  "${page}": [`;
         for await (const rows of batches()) {

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { MqttSettingsResponse, MqttTestResponse } from '../../shared/mqtt';
 import { getAppName } from '../branding';
+import { createLookbackCondition, getLongestLookback } from '../app/lookback';
 import type { RuntimeConfig } from '../config';
 import type { CrowdsecDatabase } from '../database';
 import type { NotificationOutboundGuard } from '../notifications/outbound-guard';
@@ -169,7 +170,7 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
       scope,
       data: dataOf(index),
       version: config.version,
-      period: config.lookbackPeriod,
+      period: getLongestLookback(config, scope.instanceIds).period,
     }));
     return {
       topics: [getStatusTopic(document), ...parts.flatMap((part) => part.topics)],
@@ -188,7 +189,7 @@ export function createMqttService(options: MqttServiceOptions): MqttService {
           queryWorker: options.queryWorker,
           publishing: document.publishing,
           instanceIds,
-          lookbackMs: config.lookbackMs,
+          createLookback: (now) => createLookbackCondition(config, instanceIds, now),
           simulationsEnabled: config.simulationsEnabled,
         }));
       }

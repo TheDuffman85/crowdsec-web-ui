@@ -80,6 +80,8 @@ export interface InstanceSummary {
   sync_status: SyncStatus;
   /** Only in `GET /api/config`, and only for users who can delete alerts. */
   blocked_alert_deletions?: BlockedAlertDeletions;
+  /** How far back the instance's history goes. */
+  lookback_hours?: number;
   prometheus: PrometheusEndpointSummary[];
   sync_overrides?: Record<string, string | number | boolean>;
   manual_decision_scenarios?: string[];
@@ -1178,6 +1180,8 @@ export interface InstanceOperationResult {
   success: boolean;
   error?: string;
   result?: unknown;
+  /** The operation succeeded, but the cache could not be refreshed afterwards: lists show it after the next refresh. */
+  sync_error?: string;
 }
 
 export interface MultiInstanceOperationResponse {

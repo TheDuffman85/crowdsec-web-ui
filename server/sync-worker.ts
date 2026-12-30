@@ -145,9 +145,10 @@ function execute(request: WorkerRequest['request'], reportPhase: MaintenancePhas
   if (request.type === 'cleanup-old-data') {
     const cutoff = String(request.cutoff);
     const limit = request.limit === undefined ? undefined : Number(request.limit);
+    const instanceCutoffs = request.instanceCutoffs as Record<string, string> | undefined;
     return {
-      alerts: database.deleteOldAlerts(cutoff, limit),
-      decisions: database.deleteOldDecisions(cutoff, limit),
+      alerts: database.deleteOldAlerts(cutoff, limit, undefined, instanceCutoffs),
+      decisions: database.deleteOldDecisions(cutoff, limit, instanceCutoffs),
     };
   }
   if (request.type === 'incremental-vacuum') {

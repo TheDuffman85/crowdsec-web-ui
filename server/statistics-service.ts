@@ -6,7 +6,8 @@ import {
   type StatisticsConfiguration, type StatisticsDetailRequest, type StatisticsDetails, type StatisticsFilters, type StatisticsResponse, type StatisticsSettings,
 } from '../shared/statistics';
 import { parseDurationMs } from '../shared/duration';
-import { parseLookbackToMs, resolveManagedSettingSource, type RuntimeConfig } from './config';
+import { getInstanceLookback } from './app/lookback';
+import { resolveManagedSettingSource, type RuntimeConfig } from './config';
 import type { CrowdsecDatabase } from './database';
 import type { DatabaseSyncWorker } from './sync-worker-client';
 import { acknowledgeStatisticsBatch, configureStatisticsCapture, readStatisticsBatch, resetStatisticsCapture, statisticsPendingFrom } from './statistics-capture';
@@ -336,7 +337,7 @@ export class StatisticsService {
             caughtUp: !batch.backfillPending && batch.backlog <= batch.rows.length,
             sourceComplete: this.options.complete?.() ?? true,
             coverageFrom: Object.fromEntries(config.instances.map((instance) => {
-              const floor = new Date(Date.now() - (instance.sync.lookbackPeriod ? parseLookbackToMs(instance.sync.lookbackPeriod) : config.lookbackMs)).toISOString();
+              const floor = new Date(Date.now() - getInstanceLookback(config, instance.id).ms).toISOString();
               const start = [this.coverageFrom[instance.id], this.resumeFrom[instance.id], this.epochStartedAt].filter(Boolean).sort()[0];
               return [instance.id, start > floor ? start : floor];
             })), instances: config.instances.map((i) => i.id), now: new Date().toISOString() } });

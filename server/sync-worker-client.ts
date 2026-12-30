@@ -64,7 +64,7 @@ type SyncWorkerRequest =
   | { type: 'begin-deferred-search-indexes'; dropSecondaryIndexes: boolean; clearSearchIndexes: boolean }
   | { type: 'rebuild-search-indexes'; scope?: SearchIndexRebuildScope }
   | { type: 'refresh-duplicate-flags'; now: string; initialSync?: boolean }
-  | { type: 'cleanup-old-data'; cutoff: string; limit?: number }
+  | { type: 'cleanup-old-data'; cutoff: string; limit?: number; instanceCutoffs?: Record<string, string> }
   | ({ type: 'incremental-vacuum' } & IncrementalVacuumOptions)
   | { type: 'begin-transaction' }
   | { type: 'commit-transaction' }
@@ -248,8 +248,13 @@ export class DatabaseSyncWorker {
     );
   }
 
-  cleanupOldData(cutoff: string, limit?: number): Promise<{ alerts: number; decisions: number }> {
-    return this.execute({ type: 'cleanup-old-data', cutoff, limit });
+  /** `instanceCutoffs` replaces the cutoff for instances with another lookback. */
+  cleanupOldData(
+    cutoff: string,
+    limit?: number,
+    instanceCutoffs?: Record<string, string>,
+  ): Promise<{ alerts: number; decisions: number }> {
+    return this.execute({ type: 'cleanup-old-data', cutoff, limit, instanceCutoffs });
   }
 
   runIncrementalVacuum(options: IncrementalVacuumOptions): Promise<IncrementalVacuumResult> {
