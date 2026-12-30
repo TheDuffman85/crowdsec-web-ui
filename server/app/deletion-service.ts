@@ -496,7 +496,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
           deleteAfter = dueAt;
         } catch (error) {
           const typedError = error as AnyError;
-          if (typedError.response?.status === 401 && await client.login('pending alert decision deletion')) {
+          if (typedError.response?.status === 401 && await client.login('pending alert decision deletion') && !row.last_error) {
             state.pendingAlertDeletionRerunRequested = true;
           }
           const attemptedAt = new Date().toISOString();
@@ -522,7 +522,8 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         console.log(`[deletion-queue] Deleted alert ${describePendingDeletionKey(row.alert_id)} and ${decisionCount} linked decision(s).`);
       } catch (error) {
         const typedError = error as AnyError;
-        if (typedError.response?.status === 401 && await client.login('pending alert deletion')) {
+        // A new token usually helps at once. If LAPI refuses that one too, the usual delay applies.
+        if (typedError.response?.status === 401 && await client.login('pending alert deletion') && !row.last_error) {
           state.pendingAlertDeletionRerunRequested = true;
         }
         const attemptedAt = new Date().toISOString();

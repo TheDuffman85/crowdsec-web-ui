@@ -80,6 +80,28 @@ describe('alert deletion pause after a 403 from LAPI', () => {
     destroyTempDir();
   });
 
+  test.each([
+    ['alert', [] as string[]],
+    ['decision', ['7']],
+  ])('retries a refused %s deletion once with a new token, then waits between attempts', async (kind, decisionIds) => {
+    const refused = kind === 'alert' ? home.deleteAlert : home.deleteDecision;
+    refused.mockImplementation(async () => {
+      // Without a delay the queue would never let the clock advance, so end the loop here.
+      if (refused.mock.calls.length > 10) return { message: 'Deleted' };
+      throw lapiError(401, 'Unauthorized', { message: 'token is expired' });
+    });
+    queue('home', [1], decisionIds);
+
+    await service.processPendingAlertDeletions('test');
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(refused).toHaveBeenCalledTimes(2);
+
+    refused.mockImplementation(async () => ({ message: 'Deleted' }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(refused).toHaveBeenCalledTimes(3);
+    expect(database.getPendingAlertDeletions()).toHaveLength(0);
+  });
+
   test('asks LAPI a few times with growing delays instead of once per queued alert', async () => {
     const attempts: number[] = [];
     home.deleteAlert.mockImplementation(async () => {
