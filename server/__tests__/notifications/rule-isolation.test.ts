@@ -23,3 +23,23 @@ test('a rule that fails does not keep the other rules from being evaluated', asy
   logged.mockRestore();
   database.close();
 });
+
+test('ends the evaluation when notifications cannot be recorded, so only one rule sends again', async () => {
+  let sent = 0;
+  const { database, service } = createService({ fetchImpl: async () => { sent += 1; return Response.json({ ok: true }); } });
+  const channel = await service.createChannel({
+    name: 'Webhook', type: 'webhook', enabled: true, config: { url: 'https://hook.example.com/', method: 'POST' },
+  });
+  for (const name of ['One', 'Two', 'Three']) {
+    await service.createRule({
+      name, type: 'alert-threshold', enabled: true, severity: 'warning', channel_ids: [channel.id],
+      config: { window_minutes: 60, alert_threshold: 1, filters: {} },
+    });
+  }
+  insertAlert(database, createAlert(1, '2026-03-28T11:55:00.000Z'));
+  vi.spyOn(database, 'insertNotification').mockImplementation(() => { throw new Error('database or disk is full'); });
+
+  await expect(service.evaluateRules(new Date('2026-03-28T12:00:00.000Z'))).rejects.toThrow('database or disk is full');
+  expect(sent).toBe(1);
+  database.close();
+});

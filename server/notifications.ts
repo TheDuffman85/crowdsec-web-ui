@@ -151,6 +151,9 @@ export interface NotificationService {
   evaluateRules: (now?: Date) => Promise<void>;
 }
 
+/** Incidents and history could not be saved, which affects every rule. */
+class NotificationWriteError extends Error {}
+
 export function createNotificationService(options: NotificationServiceOptions): NotificationService {
   const database = options.database;
   const writeDatabase: DatabaseWrite = options.writeDatabase ?? (async (operation) => operation());
@@ -467,6 +470,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
       try {
         await evaluateAndNotify(rule, now, activeChannels, t);
       } catch (error) {
+        // What cannot be recorded is sent again next time, so do not send for the other rules as well.
+        if (error instanceof NotificationWriteError) throw error;
         console.error(`Failed to evaluate notification rule "${rule.name}":`, error);
       }
     }
@@ -575,9 +580,13 @@ export function createNotificationService(options: NotificationServiceOptions): 
   async function flushWrites(writes: Array<() => void>): Promise<void> {
     while (writes.length > 0) {
       const batch = writes.splice(0, NOTIFICATION_WRITE_BATCH_SIZE);
-      await writeDatabase(() => database.transaction<void>(() => {
-        for (const write of batch) write();
-      })(undefined));
+      try {
+        await writeDatabase(() => database.transaction<void>(() => {
+          for (const write of batch) write();
+        })(undefined));
+      } catch (error) {
+        throw new NotificationWriteError(error instanceof Error ? error.message : String(error), { cause: error });
+      }
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
   }
