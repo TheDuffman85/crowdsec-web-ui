@@ -68,6 +68,8 @@ const CVE_RATE_LIMIT_PAUSE_MS = 30_000;
 /** No further lookup starts once an evaluation of a rule has spent this long; the next one continues. */
 const CVE_LOOKUP_BUDGET_MS = 10_000;
 const UNLISTED_CVE_RETRY_MS = 60 * 60_000;
+/** How long a failed lookup puts a CVE behind the others. */
+const FAILED_CVE_MEMORY_MS = 24 * 60 * 60_000;
 /** Destinations that send through an integration, which can be turned off in Settings. */
 const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram', 'discord'];
 
@@ -186,6 +188,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
   // Evaluations hold up the cache refresh, so they must not wait for NVD again and again.
   let cveLookupsPausedUntil = 0;
   const unlistedCves = new Map<string, number>();
+  /** When the last lookup of a CVE failed. */
+  const failedCves = new Map<string, number>();
 
   return {
     listSettings,
@@ -494,9 +498,11 @@ export function createNotificationService(options: NotificationServiceOptions): 
     const crowdsecObservations = rule.type === 'crowdsec-update'
       ? await crowdsecUpdateChecker?.() || []
       : null;
+    // Incidents this evaluation cannot decide on. They stay as they are, or they would be reported again.
+    const undecidedKeys = new Set<string>();
     const matches = crowdsecObservations
       ? evaluateCrowdsecUpdateRule(rule, crowdsecObservations, t)
-      : await evaluateRule(rule, now, t);
+      : await evaluateRule(rule, now, t, undecidedKeys);
     const activeIncidents = loadActiveIncidents(rule.id);
     const recurrences = findRecurrences(matches, activeIncidents, previousEvaluations.get(rule.id)?.lastRecordedAt);
     const candidates = dedupeCandidates(matches)
@@ -509,6 +515,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
     for (const incident of activeIncidents.values()) {
       if (!candidateKeys.has(incident.incidentKey)
+        && !undecidedKeys.has(incident.incidentKey)
         && !unknownPrefixes.some((prefix) => incident.incidentKey.startsWith(prefix))) {
         writes.push(() => {
           database.resolveNotificationIncident(rule.id, incident.incidentKey, timestamp);
@@ -852,7 +859,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     };
   }
 
-  async function evaluateRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
+  async function evaluateRule(rule: NotificationRule, now: Date, t: Translator, undecidedKeys?: Set<string>): Promise<NotificationCandidate[]> {
     if (rule.type === 'alert-spike') {
       return evaluateAlertSpikeRule(rule, now, t);
     }
@@ -871,7 +878,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     if (rule.type === 'ip-ban') {
       return evaluateIpBanRule(rule, now, t);
     }
-    return evaluateNewCveRule(rule, now, t);
+    return evaluateNewCveRule(rule, now, t, undecidedKeys);
   }
 
   function evaluateCrowdsecUpdateRule(rule: NotificationRule, observations: CrowdsecUpdateObservation[], t: Translator): NotificationCandidate[] {
@@ -1072,7 +1079,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
     return candidates;
   }
 
-  async function evaluateNewCveRule(rule: NotificationRule, now: Date, t: Translator): Promise<NotificationCandidate[]> {
+  async function evaluateNewCveRule(rule: NotificationRule, now: Date, t: Translator, undecidedKeys?: Set<string>): Promise<NotificationCandidate[]> {
     const config = normalizeRuleConfig('new-cve', rule.config);
     const alerts = await getAlertsBetween(new Date(now.getTime() - 7 * 86_400_000), now, config.filters);
     const matches = new Map<string, AlertRecord[]>();
@@ -1086,10 +1093,14 @@ export function createNotificationService(options: NotificationServiceOptions): 
     }
 
     const candidates: NotificationCandidate[] = [];
+    forgetOldCveLookups();
+    // A failed lookup pauses all of them, so the CVEs that failed go last, the most recent one at the end.
+    const orderedMatches = [...matches].sort(([left], [right]) => (failedCves.get(left) ?? 0) - (failedCves.get(right) ?? 0));
     const lookupsEndAt = Date.now() + CVE_LOOKUP_BUDGET_MS;
-    for (const [cveId, matchedAlerts] of matches.entries()) {
+    for (const [cveId, matchedAlerts] of orderedMatches) {
       const publishedAt = await getCvePublishedAt(cveId, lookupsEndAt);
       if (!publishedAt) {
+        undecidedKeys?.add(`cve:${cveId}`);
         continue;
       }
 
@@ -1400,6 +1411,12 @@ export function createNotificationService(options: NotificationServiceOptions): 
     return value.replace(/[\\%_]/g, (character) => `\\${character}`);
   }
 
+  function forgetOldCveLookups(): void {
+    const now = Date.now();
+    for (const [cveId, retryAt] of unlistedCves) if (retryAt <= now) unlistedCves.delete(cveId);
+    for (const [cveId, failedAt] of failedCves) if (failedAt + FAILED_CVE_MEMORY_MS <= now) failedCves.delete(cveId);
+  }
+
   async function getCvePublishedAt(cveId: string, lookupsEndAt: number): Promise<Date | null> {
     const cached = database.getCveCacheEntry(cveId);
     if (cached?.published_at) {
@@ -1433,11 +1450,13 @@ export function createNotificationService(options: NotificationServiceOptions): 
         return null;
       }
       unlistedCves.delete(cveId);
+      failedCves.delete(cveId);
 
       await writeCache(() => database.upsertCveCacheEntry(cveId, published, new Date().toISOString()));
       return new Date(published);
     } catch (error) {
       cveLookupsPausedUntil = Date.now() + pauseMs;
+      failedCves.set(cveId, Date.now());
       console.error(`Failed to resolve ${cveId} from NVD:`, error);
       return null;
     }
