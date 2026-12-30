@@ -497,7 +497,8 @@ describe.each(both)('refresh schedule of the %s instance', (_name, index) => {
     expect(response?.status).toBe(409);
     expect(await response?.json()).toMatchObject({ code: 'REFRESH_IN_PROGRESS' });
     expect(database.countAlerts(id)).toBe(4);
-    expect((await request('/api/cache/clear', 'POST')).status).toBe(200);
+    // The import reports that it is complete shortly before it ends.
+    await vi.waitFor(async () => expect((await request('/api/cache/clear', 'POST')).status).toBe(200), { timeout: 5_000 });
     expect(database.countAlerts(id)).toBe(4);
   });
 
