@@ -49,6 +49,7 @@ import {
     type StoredQuickFilters,
 } from "../lib/quickFilters";
 import { getQuickFilterCompatibility } from "../lib/quickFilterCompatibility";
+import { getLookbackHours } from "../lib/instanceScope";
 import {
     compileAlertSearch,
     compileDecisionSearch,
@@ -1537,7 +1538,7 @@ export function Dashboard() {
         return <div className="text-center p-8 text-gray-500">{t('common.loadingDashboard')}</div>;
     }
 
-    const hours = config?.lookback_hours ?? (config?.lookback_days ?? 7) * 24;
+    const hours = getLookbackHours(config?.instances, searchParams.get('instance'), config?.lookback_hours ?? (config?.lookback_days ?? 7) * 24);
     const period = filters.dateRange ? formatDashboardRange(filters.dateRange, dateTime, t)
         : hours === 1 ? t('components.quickFilters.lastHour')
         : hours <= 24 || hours % 24 ? t('components.quickFilters.lastHours', { count: hours })
@@ -1601,7 +1602,7 @@ export function Dashboard() {
                                 dateRange={persistedQuickFilters.dateRange}
                                 onDateRangeChange={applyQuickFilterDateRange}
                                 onClearAll={clearFilters}
-                                lookbackHours={config?.lookback_hours ?? 168}
+                                lookbackHours={hours}
                                 simulation={simulationsEnabled
                                     ? { value: simulationFilter, onChange: applyQuickFilterSimulation }
                                     : undefined}

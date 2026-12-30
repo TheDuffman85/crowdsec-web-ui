@@ -213,7 +213,7 @@ Synchronization durations accept `ms`, `s`, `m`, `h`, or `d`, for example `500ms
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
 | `crowdsec.sync.lookback` | `168h` | Imported history and retention window. Active decisions are imported and kept regardless of it. | `CONFIG_CROWDSEC_SYNC_LOOKBACK` |
-| `crowdsec.sync.refreshInterval` | `1m` | Active refresh cadence; `0` or `manual` disables scheduling. | `CONFIG_CROWDSEC_SYNC_REFRESH_INTERVAL` |
+| `crowdsec.sync.refreshInterval` | `1m` | Active refresh cadence; `0` or `manual` disables scheduling, and page reads refresh the data instead. | `CONFIG_CROWDSEC_SYNC_REFRESH_INTERVAL` |
 | `crowdsec.sync.manualRefreshEnabled` | `false` | Enables manual refresh controls. | `CONFIG_CROWDSEC_SYNC_MANUAL_REFRESH_ENABLED` |
 | `crowdsec.sync.idleRefreshInterval` | `10m` | Refresh cadence while the application is idle; `0` disables it. | `CONFIG_CROWDSEC_SYNC_IDLE_REFRESH_INTERVAL` |
 | `crowdsec.sync.idleThreshold` | `2m` | Inactivity before idle refresh behavior begins. | `CONFIG_CROWDSEC_SYNC_IDLE_THRESHOLD` |
@@ -303,10 +303,10 @@ Every field inherits its corresponding global value when omitted.
 
 | YAML field | Default | Purpose | Environment override |
 | --- | --- | --- | --- |
-| `instances[].sync.lookback` | Global `168h` | History and retention window for this instance. Active decisions are imported and kept regardless of it. | `CONFIG_INSTANCES_<INDEX>_SYNC_LOOKBACK` |
-| `instances[].sync.refreshInterval` | Global `1m` | Active refresh cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_REFRESH_INTERVAL` |
-| `instances[].sync.idleRefreshInterval` | Global `10m` | Idle refresh cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_IDLE_REFRESH_INTERVAL` |
-| `instances[].sync.idleThreshold` | Global `2m` | Time before this instance is considered idle. | `CONFIG_INSTANCES_<INDEX>_SYNC_IDLE_THRESHOLD` |
+| `instances[].sync.lookback` | Global `168h` | History and retention window for this instance: what is imported, shown, and kept. Views of several instances show each one within its own window. Active decisions are imported and kept regardless of it. | `CONFIG_INSTANCES_<INDEX>_SYNC_LOOKBACK` |
+| `instances[].sync.refreshInterval` | Global `1m` | Active refresh cadence. Also takes precedence over the interval chosen in the UI. | `CONFIG_INSTANCES_<INDEX>_SYNC_REFRESH_INTERVAL` |
+| `instances[].sync.idleRefreshInterval` | Global `10m` | Idle refresh cadence; `0` disables it. | `CONFIG_INSTANCES_<INDEX>_SYNC_IDLE_REFRESH_INTERVAL` |
+| `instances[].sync.idleThreshold` | Global `2m` | Time without requests to the application before this instance is refreshed at the idle cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_IDLE_THRESHOLD` |
 | `instances[].sync.requestTimeout` | Global `30s` | LAPI request timeout. | `CONFIG_INSTANCES_<INDEX>_SYNC_REQUEST_TIMEOUT` |
 | `instances[].sync.heartbeatInterval` | Global `30s` | Machine heartbeat cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_HEARTBEAT_INTERVAL` |
 | `instances[].sync.alertSyncChunk` | Global `12h` | Historical import window size. | `CONFIG_INSTANCES_<INDEX>_SYNC_ALERT_SYNC_CHUNK` |
@@ -317,7 +317,7 @@ Every field inherits its corresponding global value when omitted.
 | `instances[].sync.reconcileActiveInterval` | Global `5m` | Active-decision reconciliation cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_RECONCILE_ACTIVE_INTERVAL` |
 | `instances[].sync.reconcileOldInterval` | Global `3h` | Older-window reconciliation cadence. | `CONFIG_INSTANCES_<INDEX>_SYNC_RECONCILE_OLD_INTERVAL` |
 | `instances[].sync.reconcileWindowsPerRefresh` | Global `2` | Due-window budget per refresh. | `CONFIG_INSTANCES_<INDEX>_SYNC_RECONCILE_WINDOWS_PER_REFRESH` |
-| `instances[].sync.bootstrapRetryDelay` | Global `30s` | Initial-sync retry delay. | `CONFIG_INSTANCES_<INDEX>_SYNC_BOOTSTRAP_RETRY_DELAY` |
+| `instances[].sync.bootstrapRetryDelay` | Global `30s` | Initial-sync retry delay of this instance, with the same backoff as the global one. While no instance is loaded yet, the shortest delay retries all of them. | `CONFIG_INSTANCES_<INDEX>_SYNC_BOOTSTRAP_RETRY_DELAY` |
 | `instances[].sync.bootstrapRetryEnabled` | Global `true` | Enables background initial-sync retry. | `CONFIG_INSTANCES_<INDEX>_SYNC_BOOTSTRAP_RETRY_ENABLED` |
 | `instances[].sync.bouncerPropagationDelay` | Global `15s` | Alert-deletion grace period. | `CONFIG_INSTANCES_<INDEX>_SYNC_BOUNCER_PROPAGATION_DELAY` |
 
@@ -797,6 +797,8 @@ Rules run against locally cached CrowdSec data, create in-app notifications, rec
 
 Every rule has a name, severity (`info`, `warning`, `critical`), incident deduplication, and destination channels. Alert rules filter scenario, target, and simulation state; the scenario filter can include or exclude matching names. `IP Ban` and `New Alert/Decision` also accept exact IP/CIDR filters, and `IP Ban` can include or exclude country codes. `Window Minutes` sets the rolling lookback for each rule evaluation; `Alert Spike` also compares it with the preceding period of equal length. It does not set how often rules are evaluated.
 
+Rules are evaluated after each refresh. While nobody uses the application, instances are only refreshed at their [`idleRefreshInterval`](#global-synchronization) (`10m` by default), so notifications can arrive that much later. `Alert Spike` and `Alert Threshold` rules with a shorter window can miss a burst between two refreshes. For such rules, set `idleRefreshInterval` below the window, or to `0`.
+
 With **Mark as read when delivered**, a rule's notifications are saved as already read once every enabled destination of the rule accepted them, so they do not raise the unread badge. They stay in the notification list. A notification remains unread when any delivery fails or the rule has no enabled destination. Read state is shared, so this applies to all users. The option is off by default and does not change existing notifications.
 
 | Rule type | Behavior |
@@ -905,7 +907,7 @@ All topics start with the base topic, by default `crowdsec`. Every installation 
 | `crowdsec/instances/<id>/…` | The same topics for a single instance, with **Also publish each instance on its own** |
 
 - `count` includes simulated entries; `simulated` says how many. Decisions are counted without duplicates, once per instance.
-- `period` is [`crowdsec.sync.lookback`](#global-synchronization), the time the alerts are from.
+- `period` is the time the alerts are from: [`crowdsec.sync.lookback`](#global-synchronization), or the longest `instances[].sync.lookback` of the published instances.
 - Messages are retained and sent when a value changes. Expired decisions are noticed within a minute.
 - As long as the history of a counted instance is not completely synchronized, for example after the first start, the last published values stay. Data of other instances published on their own is not affected.
 - MQTT notification destinations cannot use these topics.

@@ -7,6 +7,7 @@ import type {
   InstanceEntityRef,
 } from '../../shared/contracts';
 import type { RuntimeConfig } from '../config';
+import { getLongestLookback } from './lookback';
 import type { CrowdsecDatabase } from '../database';
 import type { LapiClient } from '../lapi';
 import type { DatabaseQueryWorker } from '../query-worker-client';
@@ -80,7 +81,6 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
     queryWorker,
     runNotificationEvaluation,
     syncWorker,
-    updateCacheDelta,
   } = dependencies;
   // Queued alerts whose decisions a request is expiring itself, each with a promise
   // that settles when it is done. The queue leaves them alone and does not schedule
@@ -601,7 +601,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
       publishBlockedAlertDeletions(id);
     }
 
-    const tombstoneRetentionMs = Math.max(config.lookbackMs, config.lapiRequestTimeoutMs * 2, 60_000);
+    const tombstoneRetentionMs = Math.max(getLongestLookback(config, config.instances.map(({ id }) => id)).ms, config.lapiRequestTimeoutMs * 2, 60_000);
     const completedBefore = new Date(Date.now() - tombstoneRetentionMs).toISOString();
     const purged = await syncWorker.runExclusive(() => database.purgeCompletedAlertDeletions(completedBefore));
     if (purged > 0) {

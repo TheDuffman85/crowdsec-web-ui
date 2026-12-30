@@ -34,7 +34,7 @@ import {
   type SearchNode,
   type SearchParseError,
 } from '../shared/search';
-import { createRuntimeConfig, getIntervalName, parseLookbackToMs, parseRefreshInterval, type RuntimeConfig } from './config';
+import { createRuntimeConfig, getIntervalName, parseRefreshInterval, type RuntimeConfig } from './config';
 import { getDateTimeKey, getTimeZoneOffsetMs, getZonedHourlyBucketKeys } from './utils/date-time';
 import {
   CrowdsecDatabase,
@@ -97,6 +97,7 @@ import { createAllowlistService, registerAllowlistRoutes, type AllowlistService 
 import { applyBrandingToIndexHtml, getPublicBranding, serializeBrandingForScript } from './branding';
 import { createQueryService } from './app/query-service';
 import { createDeletionService } from './app/deletion-service';
+import { getInstanceLookback } from './app/lookback';
 import { createSyncService } from './app/sync-service';
 import {
   DatabaseSyncWorker,
@@ -151,7 +152,6 @@ import {
   parseRecordExtras,
   readExtraString,
   readExtraStringArray,
-  isBackgroundRead,
   isDecisionListItemExpired,
   toPaginatedResponse,
   toSearchErrorResponse,
@@ -701,6 +701,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
   const instanceLastUpdates = new Map(config.instances.map((instance) => [
     instance.id,
+    // Only tests start with a cache state. It stands for the history of the first instance.
     instance.id === primaryInstance.id ? cache.lastUpdate : null,
   ]));
   // End of the newest LAPI window each instance's cache holds, as health checks
@@ -717,7 +718,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   const facetResponseCache = new Map<string, FacetResponse>();
   let facetCacheVersion = 0;
 
-  function publishCacheUpdate(updatedAt: string, instanceIds = [primaryInstance.id]): void {
+  function publishCacheUpdate(updatedAt: string, instanceIds: string[]): void {
     for (const listener of cacheUpdateListeners) {
       try {
         listener(updatedAt, instanceIds);
@@ -811,21 +812,15 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   let initializationPromise: Promise<SyncHistorySummary | null> | null = null;
   const initialHistorySyncs = new Set(config.instances.map((instance) => instance.id));
   let lastRequestTime = Date.now();
-  let schedulerTimeout: ReturnType<typeof setTimeout> | null = null;
-  let nextRefreshAt: string | null = null;
-  let isSchedulerRunning = false;
   let stopped = false;
   let bootstrapRetryTimeout: ReturnType<typeof setTimeout> | null = null;
   let bootstrapPromise: Promise<boolean> | null = null;
   let bootstrapSource: string | null = null;
   let bootstrapWaitLogged = false;
-  let cacheRefreshPromise: Promise<void> | null = null;
   let pendingAlertDeletionTimeout: ReturnType<typeof setTimeout> | null = null;
   let pendingAlertDeletionPromise: Promise<void> | null = null;
   let pendingAlertDeletionRerunRequested = false;
   let pendingAlertDeletionStopped = false;
-  const instanceRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const instanceRefreshPromises = new Map<string, Promise<string | null>>();
   const historicalInstanceSyncPending = new Set<string>();
   const instanceNetworkWaiters: Array<() => void> = [];
   let activeInstanceNetworkSyncs = 0;
@@ -851,7 +846,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     const instances = scope.map((instance) => {
       const status = instanceSyncStatuses.get(instance.id) || syncStatus;
       const waiting = historicalInstanceSyncPending.has(instance.id) && !status.isSyncing;
-      const primaryCacheReady = instance.id === primaryInstance.id
+      // The cache already held this instance's history when the process started.
+      const isCacheReady = Boolean(instanceLastUpdates.get(instance.id))
         && !historicalInstanceSyncPending.has(instance.id)
         && !status.isSyncing
         && cache.isInitialized
@@ -861,11 +857,11 @@ export function createApp(options: CreateAppOptions = {}): AppController {
         instance_name: instance.name,
         icon: instance.icon,
         isSyncing: status.isSyncing,
-        progress: waiting ? 0 : primaryCacheReady ? 100 : status.progress,
+        progress: waiting ? 0 : isCacheReady ? 100 : status.progress,
         message: waiting ? '' : status.message,
         startedAt: waiting ? null : status.startedAt,
-        completedAt: waiting ? null : primaryCacheReady ? cache.lastUpdate : status.completedAt,
-        state: waiting ? 'idle' as const : primaryCacheReady ? 'complete' as const : status.state,
+        completedAt: waiting ? null : isCacheReady ? instanceLastUpdates.get(instance.id)! : status.completedAt,
+        state: waiting ? 'idle' as const : isCacheReady ? 'complete' as const : status.state,
         errors: [...(status.errors || [])],
         allowlists: allowlistService?.getSyncProgress(instance.id),
       };
@@ -929,9 +925,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       instanceName: instance.name,
       client,
       status,
-      lookbackMs: instance.sync.lookbackPeriod
-        ? parseLookbackToMs(instance.sync.lookbackPeriod)
-        : config.lookbackMs,
+      lookbackMs: getInstanceLookback(config, instanceId).ms,
       chunkSizeMs: instance.sync.alertSyncChunkMs ?? config.alertSyncChunkMs,
       minChunkSizeMs: instance.sync.alertSyncMinChunkMs ?? config.alertSyncMinChunkMs,
       requestTimeoutMs: instance.sync.requestTimeoutMs ?? config.lapiRequestTimeoutMs,
@@ -960,7 +954,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       : `${RECONCILE_WINDOW_STATE_META_KEY}:${instanceId}`;
   }
 
-  function getReconcileWindowState(instanceId = primaryInstance.id): ReconcileWindowState {
+  function getReconcileWindowState(instanceId: string): ReconcileWindowState {
     let current = reconcileWindowStates.get(instanceId);
     if (!current) {
       current = emptyReconcileWindowState();
@@ -969,7 +963,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     return current;
   }
 
-  function setReconcileWindowState(nextState: ReconcileWindowState, instanceId = primaryInstance.id): void {
+  function setReconcileWindowState(nextState: ReconcileWindowState, instanceId: string): void {
     reconcileWindowStates.set(instanceId, nextState);
   }
 
@@ -994,12 +988,12 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   }
 
   function saveReconcileWindowState(
-    nextState?: ReconcileWindowState,
-    instanceId = primaryInstance.id,
+    nextState: ReconcileWindowState,
+    instanceId: string,
   ): Promise<void> {
     return syncWorker.setMeta(
       reconcileWindowStateMetaKey(instanceId),
-      JSON.stringify(nextState ?? getReconcileWindowState(instanceId)),
+      JSON.stringify(nextState),
     );
   }
 
@@ -1040,6 +1034,9 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       lapiUrl: instance?.lapiUrl ?? null,
       lookbackMs: runtime.lookbackMs,
       reconcileWindowMs: runtime.reconcileWindowMs,
+      // Earlier versions removed rows after the global lookback, even of an instance with a longer
+      // one, so a watermark they saved can stand for history that is no longer cached.
+      ...(runtime.lookbackMs > config.lookbackMs ? { keepsOwnLookback: true } : {}),
     })).digest('hex');
     syncWatermarkFingerprints.set(instanceId, fingerprint);
     return fingerprint;
@@ -1120,9 +1117,11 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   Audit Log: ${config.auditEnabled ? `Enabled${config.auditLogFile ? ` (file: ${config.auditLogFile})` : ''}` : 'Disabled'}
 `);
 
-  if (!lapiClient.hasAuthConfig()) {
+  const unauthenticatedInstances = config.instances.filter((instance) => !lapiClients.get(instance.id)!.hasAuthConfig());
+  if (unauthenticatedInstances.length > 0) {
+    const names = config.instances.length > 1 ? ` for ${unauthenticatedInstances.map((instance) => instance.name).join(', ')}` : '';
     console.warn(
-      'WARNING: CrowdSec LAPI authentication is not configured. Configure instances[].lapi.auth in the application YAML (recommended), or use the legacy CrowdSec authentication environment variables.',
+      `WARNING: CrowdSec LAPI authentication is not configured${names}. Configure instances[].lapi.auth in the application YAML (recommended), or use the legacy CrowdSec authentication environment variables.`,
     );
   }
 
@@ -1327,7 +1326,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     queryWorker,
     runNotificationEvaluation: (...args: any[]) => syncService.runNotificationEvaluation(...args),
     syncWorker,
-    updateCacheDelta: (...args: any[]) => syncService.updateCacheDelta(...args),
   });
 
   const syncServiceState = {
@@ -1338,8 +1336,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     set initializationPromise(value: Promise<SyncHistorySummary | null> | null) { initializationPromise = value; },
     get cacheRefreshCompletedAt() { return cacheRefreshCompletedAt; },
     set cacheRefreshCompletedAt(value: string | null) { cacheRefreshCompletedAt = value; },
-    get cacheRefreshPromise() { return cacheRefreshPromise; },
-    set cacheRefreshPromise(value: Promise<void> | null) { cacheRefreshPromise = value; },
     get bootstrapRetryTimeout() { return bootstrapRetryTimeout; },
     set bootstrapRetryTimeout(value: ReturnType<typeof setTimeout> | null) { bootstrapRetryTimeout = value; },
     get bootstrapPromise() { return bootstrapPromise; },
@@ -1350,12 +1346,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     set bootstrapWaitLogged(value: boolean) { bootstrapWaitLogged = value; },
     get lastRequestTime() { return lastRequestTime; },
     set lastRequestTime(value: number) { lastRequestTime = value; },
-    get schedulerTimeout() { return schedulerTimeout; },
-    set schedulerTimeout(value: ReturnType<typeof setTimeout> | null) { schedulerTimeout = value; },
-    get nextRefreshAt() { return nextRefreshAt; },
-    set nextRefreshAt(value: string | null) { nextRefreshAt = value; },
-    get isSchedulerRunning() { return isSchedulerRunning; },
-    set isSchedulerRunning(value: boolean) { isSchedulerRunning = value; },
     get activeInstanceNetworkSyncs() { return activeInstanceNetworkSyncs; },
     set activeInstanceNetworkSyncs(value: number) { activeInstanceNetworkSyncs = value; },
     get refreshIntervalMs() { return refreshIntervalMs; },
@@ -1452,14 +1442,17 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     recordReconcileWindowSuccess,
     runPlannedReconcileWindows,
     finishReconcilePlan,
-    updateCacheDelta,
-    refreshLatestWindow,
+    syncInstanceDelta,
+    refreshInstance,
     refreshFullHistory,
+    withRefreshesPaused,
+    refreshScheduler,
+    applyRefreshInterval,
     runConsistentDatabaseRefresh,
-    updateCache,
     prepareReadCache,
     prepareOnDemandRefresh,
     ensureBootstrapReady,
+    handleBootstrapFailure,
     startRefreshScheduler,
     stopRefreshScheduler,
     startHeartbeatScheduler,
@@ -1595,10 +1588,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
   });
 
   const ensurePublishedRevisionRead = async (context: HonoContext, next: HonoNext) => {
-    if (refreshIntervalMs === 0 && !isBackgroundRead(context)) {
-      await updateCache({ skipIfBusy: true });
-      context.set(onDemandRefreshPreparedContextKey, true);
-    }
+    await prepareOnDemandRefresh(context);
     const releaseRevision = await acquirePublishedRevisionRead();
     try {
       await next();
@@ -1637,8 +1627,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     get lastDashboardStatsRequestedAt() { return lastDashboardStatsRequestedAt; },
     set lastDashboardStatsRequestedAt(value: number) { lastDashboardStatsRequestedAt = value; },
     historicalInstanceSyncPending,
-    get nextRefreshAt() { return nextRefreshAt; },
-    get cacheRefreshPromise() { return cacheRefreshPromise; },
     get initializationPromise() { return initializationPromise; },
     get bootstrapPromise() { return bootstrapPromise; },
   };
@@ -1798,7 +1786,10 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     readUpdateCheckOverrides,
     resetReconcileWindowState,
     refreshFullHistory,
-    refreshLatestWindow,
+    withRefreshesPaused,
+    refreshInstance,
+    refreshScheduler,
+    applyRefreshInterval,
     removeDeletedDecisionsFromCache,
     resolveOperationInstances,
     runConsistentDatabaseRefresh,
@@ -1812,7 +1803,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     saveStatisticsSidebarVisible,
     saveIpInspectorEnabled,
     savePersistedConfig,
-    startRefreshScheduler,
     syncStatus,
     syncInstanceDelta,
     syncWorker,
@@ -1823,8 +1813,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     toPaginatedResponse,
     toSearchErrorResponse,
     toSlimAlert,
-    updateCache,
-    updateCacheDelta,
     validateInstanceEntityRefs,
     noteDashboardStatsRequest,
     warmDashboardStatsCache,
@@ -1926,140 +1914,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     app.get('/', (context) => context.redirect(`${config.basePath}/`));
   }
 
-  /**
-   * Syncs an instance's recent alerts and decisions. Resolves to the error that stopped it, or null.
-   * An explicit (manual) refresh does not join a sync already running, which may have started before
-   * the data the user expects: it waits for it and runs its own, and it notifies pages even when
-   * nothing changed. With latestWindow it also refetches the whole current reconcile window, which
-   * finds alerts created after the delta cursor passed their start.
-   */
-  async function syncInstanceDelta(
-    instanceId: string,
-    options: { explicit?: boolean; latestWindow?: boolean } = {},
-  ): Promise<string | null> {
-    if (options.explicit) {
-      while (instanceRefreshPromises.has(instanceId)) await instanceRefreshPromises.get(instanceId);
-    } else if (instanceRefreshPromises.has(instanceId)) {
-      return instanceRefreshPromises.get(instanceId)!;
-    }
-    const instance = config.instances.find((candidate) => candidate.id === instanceId);
-    if (!instance) return `Unknown CrowdSec instance ${instanceId}`;
-    const runtime = getInstanceSyncRuntime(instanceId);
-    const promise = withInstanceNetworkSlot(async () => {
-      const { client, status } = runtime;
-      status.isSyncing = true;
-      status.state = 'syncing';
-      status.progress = 5;
-      status.startedAt = new Date().toISOString();
-      status.completedAt = null;
-      status.errors = [];
-      status.message = `Syncing ${instance.name}`;
-      try {
-        const refreshMs = instance.sync.refreshIntervalMs ?? refreshIntervalMs;
-        if (!client.hasToken() && !await client.login(`instance ${instance.name}`)) {
-          throw new Error(client.getStatus().lastError || 'Authentication failed');
-        }
-        const now = Date.now();
-        const previousUpdate = instanceLastUpdates.get(instanceId);
-        const previousUpdateMs = previousUpdate ? Date.parse(previousUpdate) : Number.NaN;
-        const overlapMs = Math.max(refreshMs, 60_000) + 60_000;
-        const normalStart = Number.isFinite(previousUpdateMs)
-          ? Math.max(now - runtime.lookbackMs, previousUpdateMs - 10_000)
-          : Math.max(now - runtime.lookbackMs, now - overlapMs);
-        const reconcilePlan = await planDueReconcileWindows(now, runtime);
-        const headWindow = reconcilePlan.windows.find((window: { head?: boolean }) => window.head);
-        const latestWindowStart = options.latestWindow
-          ? Math.max(now - runtime.lookbackMs, Math.floor(now / runtime.reconcileWindowMs) * runtime.reconcileWindowMs)
-          : normalStart;
-        const start = Math.min(normalStart, headWindow?.start ?? normalStart, latestWindowStart);
-        const reconcileStateBeforeRefresh = structuredClone(getReconcileWindowState(instanceId));
-        const committedRefresh = await runConsistentDatabaseRefresh(async () => {
-          const deltaSummary = await syncAlertWindow(start, now, now, (window: string, alerts: number, decisions: number) => {
-            status.progress = 60;
-            status.message = getServerTranslator(database)('components.syncOverlay.statusProcessingWindow', {
-              window,
-              alerts,
-              decisions,
-            });
-          }, runtime);
-          if (deltaSummary.errors.length > 0) {
-            throw deltaSummary.lastError || new Error(deltaSummary.errors.join('; '));
-          }
-          // The expanded delta already reconciled the moving head window.
-          if (headWindow) recordReconcileWindowSuccess(headWindow, now, instanceId);
-          const excludedKeys = headWindow ? new Set([headWindow.key]) : new Set<string>();
-          const reconcileSummary = await runPlannedReconcileWindows(reconcilePlan, now, excludedKeys, runtime);
-          await syncWorker.refreshDecisionDuplicateFlags(new Date().toISOString());
-          await finishReconcilePlan(reconcilePlan, instanceId);
-          if (options.latestWindow && !headWindow) {
-            // The widened delta covered the whole current window, as the head reconcile would.
-            getReconcileWindowState(instanceId).headLastSuccess = now;
-            await saveReconcileWindowState(undefined, instanceId);
-          }
-          await advanceSyncWatermark(instanceId, now);
-          return { deltaSummary, reconcileSummary };
-        }).catch((error: unknown) => {
-          setReconcileWindowState(reconcileStateBeforeRefresh, instanceId);
-          throw error;
-        });
-        let publishedRevision: string | null = null;
-        try {
-          const { deltaSummary, reconcileSummary } = committedRefresh.result;
-          const changed = deltaSummary.changed || reconcileSummary.changed;
-          // An explicit refresh always notifies pages, even without new data.
-          const publishRevision = changed || options.explicit === true;
-          const reconcileError = reconcileSummary.lastError
-            || (reconcileSummary.errors[0] ? new Error(reconcileSummary.errors[0]) : null);
-          if (reconcileError) client.updateStatus(false, reconcileError);
-          else client.updateStatus(true);
-          syncService.settleRefreshStatus(instanceId, null, reconcileError);
-          status.progress = 100;
-          status.message = `${instance.name} sync complete`;
-          instanceLastUpdates.set(instanceId, new Date(now).toISOString());
-          instanceCoverage.set(instanceId, new Date(now).toISOString());
-          prepareDashboardStatsAfterRefreshInBackground(
-            changed,
-            instanceId,
-            `${instance.name} update`,
-            publishRevision
-              ? undefined
-              : () => {
-                  const revision = new Date().toISOString();
-                  cacheRefreshCompletedAt = revision;
-                  publishCacheUpdate(revision, [instanceId]);
-                },
-          );
-          if (publishRevision) {
-            const revision = new Date().toISOString();
-            cacheRefreshCompletedAt = revision;
-            publishedRevision = revision;
-          }
-          const completedReconcileWindows = reconcileSummary.successfulWindows + (headWindow ? 1 : 0);
-          console.log(
-            `[${instance.name}] Delta update complete: ${deltaSummary.alerts} alerts and ${deltaSummary.decisions} decisions synced; `
-            + `${completedReconcileWindows} reconciliation window${completedReconcileWindows === 1 ? '' : 's'} completed`,
-          );
-        } finally {
-          committedRefresh.releasePublishedRevision();
-        }
-        if (publishedRevision) publishCacheUpdate(publishedRevision, [instanceId]);
-        await allowlistService.syncInstance(instanceId);
-        return null;
-      } catch (error: any) {
-        client.updateStatus(false, error);
-        syncService.settleRefreshStatus(instanceId, error || new Error(String(error)));
-        status.progress = 0;
-        status.message = `${instance.name} sync failed`;
-        return status.errors![0];
-      } finally {
-        status.isSyncing = false;
-        status.completedAt = new Date().toISOString();
-      }
-    }).finally(() => instanceRefreshPromises.delete(instanceId));
-    instanceRefreshPromises.set(instanceId, promise);
-    return promise;
-  }
-
   function resolveOperationInstances(scope: 'all' | 'instance' | undefined, instanceId: string | undefined) {
     if (!scope) return [primaryInstance];
     if (scope === 'all') return config.instances;
@@ -2135,25 +1989,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     return Array.from(alertsById.values()).filter((alert) => getAlertSourceValue(alert.source) === ip);
   }
 
-  function scheduleInstanceRefresh(instanceId: string): void {
-    if (stopped) return;
-    const instance = config.instances.find((candidate) => candidate.id === instanceId);
-    if (!instance) return;
-    const interval = instance.sync.refreshIntervalMs ?? refreshIntervalMs;
-    if (interval <= 0) return;
-    const delayMs = interval;
-    const timer = setTimeout(() => {
-      void syncInstanceDelta(instanceId)
-        // The primary's refresh evaluates the rules too, but it can be much later or turned off.
-        // As there, a failed sync counts too: rules can report that the instance is unavailable.
-        // While the cache is loaded anew it is incomplete, and the load ends with an evaluation of its own.
-        .then(() => stopped || !cache.isInitialized ? undefined : runNotificationEvaluation('instance update'))
-        .finally(() => scheduleInstanceRefresh(instanceId));
-    }, delayMs);
-    timer.unref();
-    instanceRefreshTimers.set(instanceId, timer);
-  }
-
   if (options.startBackgroundTasks) {
     startBackgroundTasks();
   }
@@ -2176,8 +2011,6 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       telegramService.stop();
       void mqttService.stop();
       clearPendingAlertDeletionTimeout();
-      for (const timer of instanceRefreshTimers.values()) clearTimeout(timer);
-      instanceRefreshTimers.clear();
       historicalInstanceSyncPending.clear();
       statistics.close();
       queryWorker.close();
@@ -2206,7 +2039,7 @@ export function createApp(options: CreateAppOptions = {}): AppController {
     telegramService.start();
     cacheUpdateListeners.add(mqttService.refresh);
     mqttService.start();
-    if (!lapiClient.hasAuthConfig()) {
+    if (unauthenticatedInstances.length === config.instances.length) {
       console.warn('Cache initialization skipped - CrowdSec LAPI authentication not configured');
       return;
     }
@@ -2218,12 +2051,8 @@ export function createApp(options: CreateAppOptions = {}): AppController {
       for (const instance of config.instances) historicalInstanceSyncPending.add(instance.id);
     }
     void ensureBootstrapReady('startup').then(() => {
-      if (stopped) return;
-      for (const instance of config.instances.slice(1)) scheduleInstanceRefresh(instance.id);
-      void statistics.run();
-    }).catch((error: unknown) => {
-      if (!stopped) console.error('Background bootstrap failed:', error);
-    });
+      if (!stopped) void statistics.run();
+    }).catch((error: unknown) => handleBootstrapFailure('startup', error));
   }
 
 }

@@ -40,6 +40,7 @@ import type { ConfigResponse, FacetField } from '../types';
 import { formatSearchValue, type SearchDateRange } from '../../../shared/search';
 import { DEFAULT_MANUAL_DECISION_DURATION, MANUAL_DECISION_LOOKUP_MAX } from '../../../shared/contracts';
 import { atLeastDecisionDuration } from '../lib/decisionDuration';
+import { getLookbackHours } from '../lib/instanceScope';
 import {
   BOT_DETECTION_SCENARIOS, addStatisticsDays, statisticsDay, statisticsDayStart, type StatisticsBotDetection, type StatisticsRanking,
   type StatisticsResponse, type StatisticsScenario,
@@ -922,7 +923,7 @@ export function Statistics() {
                   {t('pages.dashboard.viewDecisions')}
                 </Link>}
               </div>
-              <span className="text-xs text-gray-500 dark:text-gray-400">{t('pages.statistics.detailsRetention', { days: config?.lookback_days || 7 })}</span>
+              <span className="text-xs text-gray-500 dark:text-gray-400">{t('pages.statistics.detailsRetention', { days: Math.max(1, Math.round(getLookbackHours(instances, instance, (config?.lookback_days || 7) * 24) / 24)) })}</span>
             </div>
           )}
         </CardContent>

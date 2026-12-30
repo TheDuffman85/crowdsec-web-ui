@@ -21,6 +21,7 @@ import type { NormalizedAlertRow, NormalizedDecisionRow } from '../normalized-re
 import type { DatabaseQueryWorker } from '../query-worker-client';
 import { RecordTableBuilder, type RecordTable } from '../utils/record-table';
 import { resolveDateRange } from './date-range';
+import { createLookbackCondition, getInstanceLookback, getLongestLookback, getLookbackCutoffs } from './lookback';
 import { createDashboardAlertSearch, createDashboardDecisionSearch } from './dashboard-search';
 import { dashboardAlertRecordSchema, dashboardDecisionRecordSchema, dashboardInstanceTable } from './dashboard-record-tables';
 import {
@@ -243,6 +244,23 @@ function addInstanceScope(where: SqlWhere, instanceId: string, scopeInstanceIds?
   else where.add(`${column} IN (${ids.map(() => '?').join(',')})`, ...ids);
 }
 
+/** The instances a query reads: the requested one, or every one the user may see. */
+function queriedInstanceIds(filters: { instanceId: string; scopeInstanceIds?: string[] }): string[] {
+  return filters.instanceId === 'all' ? scopedInstanceIds(filters.scopeInstanceIds) : [filters.instanceId];
+}
+
+/** Leaves out rows older than the lookback of their instance. */
+function addLookback(where: SqlWhere, instanceIds: string[], now = Date.now()): void {
+  const { sql, params } = createLookbackCondition(config, instanceIds, now);
+  where.add(sql, ...params);
+}
+
+/** The same, but keeps decisions that are still active. */
+function addDecisionLookback(where: SqlWhere, instanceIds: string[], now: string): void {
+  const { sql, params } = createLookbackCondition(config, instanceIds, Date.now());
+  where.add(`(${sql}) OR stop_at > ?`, ...params, now);
+}
+
 /**
  * Whether a scope selects every cached row. Rows of instances removed from the
  * configuration are still filtered out, but they are too few to seek past.
@@ -371,10 +389,10 @@ function hydrateDecisionForAlert(
 function buildAlertListWhere(
   filters: AlertListFilters,
   searchAst: SearchNode | null,
-): { baseWhere: SqlWhere; filteredWhere: SqlWhere; listCacheKey: string } {
-  const since = new Date(Date.now() - config.lookbackMs).toISOString();
+): { baseWhere: SqlWhere; filteredWhere: SqlWhere; listCacheKey: string; instanceIds: string[] } {
+  const instanceIds = queriedInstanceIds(filters);
   const baseWhere = createSqlWhere();
-  baseWhere.add('created_at >= ?', since);
+  addLookback(baseWhere, instanceIds);
   addInstanceScope(baseWhere, filters.instanceId, filters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     baseWhere.add('simulated = 0');
@@ -390,6 +408,7 @@ function buildAlertListWhere(
   return {
     baseWhere,
     filteredWhere,
+    instanceIds,
     listCacheKey: JSON.stringify({
       filters,
       search: searchAst ? serializeSearchNode(searchAst) : '',
@@ -406,7 +425,7 @@ async function queryPaginatedAlerts(
 ): Promise<PaginatedResponse<SlimAlert>> {
   activeAlertListQueries += 1;
   try {
-    const { baseWhere, filteredWhere, listCacheKey } = buildAlertListWhere(filters, searchAst);
+    const { baseWhere, filteredWhere, listCacheKey, instanceIds } = buildAlertListWhere(filters, searchAst);
     const windowNumber = Math.floor((pageRequest.page - 1) / ALERT_LIST_PAGE_WINDOW_PAGES);
     const windowOffset = windowNumber * ALERT_LIST_PAGE_WINDOW_PAGES * pageRequest.pageSize;
     const windowLimit = ALERT_LIST_PAGE_WINDOW_PAGES * pageRequest.pageSize;
@@ -414,6 +433,7 @@ async function queryPaginatedAlerts(
       listCacheKey,
       baseWhere,
       filteredWhere,
+      instanceIds,
       getAlertCountIndexHint(filters, searchAst, readsWholeCache(filters)),
     );
     const windowPromise = queryAlertPageWindow(
@@ -464,16 +484,17 @@ async function queryAlertListCounts(
   cacheKey: string,
   baseWhere: SqlWhere,
   filteredWhere: SqlWhere,
+  instanceIds: string[],
   filteredIndexHint: AlertCountIndexHint,
 ): Promise<AlertListCounts> {
-  // The first parameter is the moving lookback boundary; oldest_created_at governs its expiry.
-  const baseKey = JSON.stringify([baseWhere.toSql(), ...baseWhere.params.slice(1)]);
+  // Without the parameters: the lookback boundaries among them move, which validUntil accounts for.
+  const baseKey = JSON.stringify([baseWhere.toSql(), instanceIds]);
   const sameQuery = baseWhere.toSql() === filteredWhere.toSql()
     && JSON.stringify(baseWhere.params) === JSON.stringify(filteredWhere.params);
-  const basePromise = cachedAlertCount(baseKey, baseWhere);
+  const basePromise = cachedAlertCount(baseKey, baseWhere, instanceIds);
   const [base, filtered] = await Promise.all([
     basePromise,
-    sameQuery ? basePromise : cachedAlertCount(cacheKey, filteredWhere, filteredIndexHint, 'filtered alert count'),
+    sameQuery ? basePromise : cachedAlertCount(cacheKey, filteredWhere, instanceIds, filteredIndexHint, 'filtered alert count'),
   ]);
   return {
     unfilteredTotal: base.count,
@@ -485,6 +506,7 @@ async function queryAlertListCounts(
 function cachedAlertCount(
   cacheKey: string,
   where: SqlWhere,
+  instanceIds: string[],
   indexHint: AlertCountIndexHint = '',
   label?: string,
 ) {
@@ -493,11 +515,8 @@ function cachedAlertCount(
   if (cached && cached.validUntil > now) return cached.promise;
   if (cached) alertListCountCache.delete(cacheKey);
 
-  const promise = queryAlertCountAndOldest(where, indexHint, label).then(({ count, oldestCreatedAt }) => {
-    const oldest = Date.parse(oldestCreatedAt ?? '');
-    const validUntil = Number.isFinite(oldest)
-      ? Math.max(Date.now() + 1, oldest + config.lookbackMs)
-      : Number.POSITIVE_INFINITY;
+  const promise = queryAlertCountAndExpiry(where, instanceIds, indexHint, label).then(({ count, expiresAt }) => {
+    const validUntil = Number.isFinite(expiresAt) ? Math.max(Date.now() + 1, expiresAt) : Number.POSITIVE_INFINITY;
     const entry = alertListCountCache.get(cacheKey);
     if (entry?.promise === promise) entry.validUntil = validUntil;
     return { count, validUntil };
@@ -512,19 +531,24 @@ function cachedAlertCount(
   return promise;
 }
 
-async function queryAlertCountAndOldest(
+/** Counts alerts, and tells when the first of them leaves the lookback of its instance. */
+async function queryAlertCountAndExpiry(
   where: SqlWhere,
+  instanceIds: string[],
   indexHint: AlertCountIndexHint = '',
   label = 'baseline alert count',
-): Promise<{ count: number; oldestCreatedAt: string | null }> {
-  const row = await queryWorker.get<{ count: number; oldest_created_at: string | null }>(
-    `SELECT COUNT(*) AS count, MIN(created_at) AS oldest_created_at FROM alerts ${indexHint} ${where.toSql()}`,
-    where.params,
-    { label },
-  );
+): Promise<{ count: number; expiresAt: number }> {
+  type CountRow = { instance_id?: string; count: number; oldest_created_at: string | null };
+  const columns = 'COUNT(*) AS count, MIN(created_at) AS oldest_created_at';
+  const from = `FROM alerts ${indexHint} ${where.toSql()}`;
+  const rows = getLookbackCutoffs(config, instanceIds, Date.now()).isMixed
+    ? await queryWorker.all<CountRow>(`SELECT instance_id, ${columns} ${from} GROUP BY instance_id`, where.params, { label })
+    : [await queryWorker.get<CountRow>(`SELECT ${columns} ${from}`, where.params, { label })];
   return {
-    count: Number(row.count) || 0,
-    oldestCreatedAt: row.oldest_created_at || null,
+    count: rows.reduce((total, row) => total + (Number(row.count) || 0), 0),
+    expiresAt: Math.min(...rows.map((row) => (
+      Date.parse(row.oldest_created_at ?? '') + getInstanceLookback(config, row.instance_id ?? instanceIds[0]).ms
+    )).filter(Number.isFinite)),
   };
 }
 
@@ -599,11 +623,12 @@ async function queryAlertSessions(
 ): Promise<AlertSessionsResponse> {
   activeAlertListQueries += 1;
   try {
-    const { baseWhere, filteredWhere, listCacheKey } = buildAlertListWhere(filters, searchAst);
+    const { baseWhere, filteredWhere, listCacheKey, instanceIds } = buildAlertListWhere(filters, searchAst);
     const countsPromise = queryAlertListCounts(
       listCacheKey,
       baseWhere,
       filteredWhere,
+      instanceIds,
       getAlertCountIndexHint(filters, searchAst, readsWholeCache(filters)),
     );
     const offset = (pageRequest.page - 1) * pageRequest.pageSize;
@@ -1336,12 +1361,11 @@ function buildDecisionListQuery(
   params: unknown[];
   dynamicDedup: boolean;
 } {
-  const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const baseWhere = createSqlWhere();
   addInstanceScope(baseWhere, filters.instanceId, filters.scopeInstanceIds);
   const effectiveIncludeExpired = includeExpired && !filters.expiresWithinMs;
   if (effectiveIncludeExpired) {
-    baseWhere.add('(created_at >= ? OR stop_at > ?)', since, now);
+    addDecisionLookback(baseWhere, queriedInstanceIds(filters), now);
   } else {
     baseWhere.add('stop_at > ?', now);
   }
@@ -1607,7 +1631,7 @@ async function queryDashboardFilteredListTotals(
   };
 
   const alertWhere = createSqlWhere();
-  alertWhere.add('created_at >= ?', new Date(nowTimestamp - config.lookbackMs).toISOString());
+  addLookback(alertWhere, queriedInstanceIds(filters), nowTimestamp);
   addInstanceScope(alertWhere, filters.instanceId, filters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     alertWhere.add('simulated = 0');
@@ -1721,9 +1745,8 @@ async function queryAlertFacet(
   const cached = getCachedFacetResponse(cacheKey);
   if (cached) return cached;
 
-  const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const baseWhere = createSqlWhere();
-  baseWhere.add('created_at >= ?', since);
+  addLookback(baseWhere, queriedInstanceIds(effectiveFilters));
   addInstanceScope(baseWhere, effectiveFilters.instanceId, effectiveFilters.scopeInstanceIds);
   if (!config.simulationsEnabled) {
     baseWhere.add('simulated = 0');
@@ -2613,7 +2636,6 @@ async function buildDashboardStatsIndex(
   primaryOnly: boolean,
 ): Promise<DashboardStatsCache> {
   const changePosition = await getDashboardChangePosition();
-  const since = new Date(Date.now() - config.lookbackMs).toISOString();
   const nowIso = new Date().toISOString();
   const otherMode = currentDashboardIndexOfOtherMode(instanceId, primaryOnly, changePosition);
   const reusableAlerts = otherMode?.alerts;
@@ -2646,7 +2668,7 @@ async function buildDashboardStatsIndex(
     alertRecords = reusableAlerts;
   } else {
     const alertWhere = createSqlWhere();
-    alertWhere.add('created_at >= ?', since);
+    addLookback(alertWhere, dashboardScopeInstanceIds(instanceId));
     addDashboardScope(alertWhere, instanceId);
     if (!config.simulationsEnabled) {
       alertWhere.add('simulated = 0');
@@ -2736,7 +2758,7 @@ async function buildDashboardStatsIndex(
   }
 
   const decisionWhere = createSqlWhere();
-  decisionWhere.add('(created_at >= ? OR stop_at > ?)', since, nowIso);
+  addDecisionLookback(decisionWhere, dashboardScopeInstanceIds(instanceId), nowIso);
   addDashboardScope(decisionWhere, instanceId);
   if (!config.simulationsEnabled) {
     decisionWhere.add('simulated = 0');
@@ -2934,8 +2956,9 @@ async function updateDashboardStatsIndex(
     `, changeParams, { label: 'dashboard decision delta' }),
   ]);
 
-  const sinceTimestamp = Date.now() - config.lookbackMs;
   const nowTimestamp = Date.now();
+  const { of: cutoffOf } = getLookbackCutoffs(config, dashboardScopeInstanceIds(instanceId), nowTimestamp);
+  const staleAlertInstanceId = stale.alerts.column('instanceId');
   const staleAlertTimestamp = stale.alerts.column('timestamp');
   let alertRecords: RecordTable<DashboardAlertStatsRecord>;
   if (reusableAlerts) {
@@ -2943,7 +2966,7 @@ async function updateDashboardStatsIndex(
   } else if (changedAlerts.length === 0) {
     let anyExpired = false;
     for (let index = 0; index < stale.alerts.length; index += 1) {
-      if (staleAlertTimestamp(index) < sinceTimestamp) {
+      if (staleAlertTimestamp(index) < cutoffOf(staleAlertInstanceId(index))) {
         anyExpired = true;
         break;
       }
@@ -2954,7 +2977,7 @@ async function updateDashboardStatsIndex(
       const alerts = new RecordTableBuilder<DashboardAlertStatsRecord>(dashboardAlertRecordSchema, stale.alerts);
       for (let index = 0; index < stale.alerts.length; index += 1) {
         if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
-        if (staleAlertTimestamp(index) < sinceTimestamp) continue;
+        if (staleAlertTimestamp(index) < cutoffOf(staleAlertInstanceId(index))) continue;
         alerts.copy(stale.alerts, index);
       }
       alertRecords = alerts.build();
@@ -2967,18 +2990,19 @@ async function updateDashboardStatsIndex(
     const staleAlertInternalId = stale.alerts.column('internalId');
     for (let index = 0; index < stale.alerts.length; index += 1) {
       if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
-      if (staleAlertTimestamp(index) < sinceTimestamp) continue;
+      if (staleAlertTimestamp(index) < cutoffOf(staleAlertInstanceId(index))) continue;
       if (changedAlertIds.has(String(staleAlertInternalId(index)))) continue;
       alerts.copy(stale.alerts, index);
     }
     for (const row of changedAlerts) {
-      const record = dashboardAlertRecordFromRow(row, instanceId, sinceTimestamp);
+      const record = dashboardAlertRecordFromRow(row, instanceId, cutoffOf(row.instance_id));
       if (record) alerts.add(record);
     }
     alertRecords = alerts.build();
   }
 
   const staleDecisionStop = stale.decisions.column('stopTimestamp');
+  const staleDecisionInstanceId = stale.decisions.column('instanceId');
   const staleDecisionTimestamp = stale.decisions.column('timestamp');
   const staleDecisionDuplicate = stale.decisions.column('isDuplicate');
   const staleDecisionCountry = stale.decisions.column('country');
@@ -2994,7 +3018,7 @@ async function updateDashboardStatsIndex(
     let anyDropped = false;
     for (let index = 0; index < stale.decisions.length; index += 1) {
       const stopTimestamp = staleDecisionStop(index);
-      if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) {
+      if (staleDecisionTimestamp(index) < cutoffOf(staleDecisionInstanceId(index)) && stopTimestamp <= nowTimestamp) {
         anyDropped = true;
         break;
       }
@@ -3011,7 +3035,7 @@ async function updateDashboardStatsIndex(
       for (let index = 0; index < stale.decisions.length; index += 1) {
         if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
         const stopTimestamp = staleDecisionStop(index);
-        if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
+        if (staleDecisionTimestamp(index) < cutoffOf(staleDecisionInstanceId(index)) && stopTimestamp <= nowTimestamp) continue;
         if (dropsDuplicates && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
         if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(staleDecisionCountry(index))) {
           hasDecisionsWithoutCountry = true;
@@ -3029,7 +3053,7 @@ async function updateDashboardStatsIndex(
     for (let index = 0; index < stale.decisions.length; index += 1) {
       if (index > 0 && index % DASHBOARD_COPY_YIELD_INTERVAL === 0) await delay(0);
       const stopTimestamp = staleDecisionStop(index);
-      if (staleDecisionTimestamp(index) < sinceTimestamp && stopTimestamp <= nowTimestamp) continue;
+      if (staleDecisionTimestamp(index) < cutoffOf(staleDecisionInstanceId(index)) && stopTimestamp <= nowTimestamp) continue;
       if (dropsDuplicates && stopTimestamp > nowTimestamp && staleDecisionDuplicate(index)) continue;
       if (changedDecisionIds.has(String(staleDecisionInternalId(index)))) continue;
       if (!hasDecisionsWithoutCountry && !normalizeDashboardCountryCode(staleDecisionCountry(index))) {
@@ -3042,7 +3066,7 @@ async function updateDashboardStatsIndex(
         row,
         instanceId,
         dropsDuplicates,
-        sinceTimestamp,
+        cutoffOf(row.instance_id),
         nowTimestamp,
       );
       if (record) {
@@ -3543,9 +3567,10 @@ async function buildDashboardStatsResponse(
     return createEmptyDashboardStatsResponse({ pending: true });
   }
   const nowTimestamp = Date.now();
-  const sinceTimestamp = nowTimestamp - config.lookbackMs;
+  const queriedIds = filters.instanceId === 'all' ? dashboardScopeInstanceIds(statsIndex.scope) : [filters.instanceId];
+  const lookbackCutoffs = getLookbackCutoffs(config, queriedIds, nowTimestamp);
   let responseValidUntil = nowTimestamp + 60 * 60_000;
-  const lookbackDays = Math.max(1, Math.round(lookbackHours(config.lookbackPeriod) / 24));
+  const lookbackDays = Math.max(1, Math.round(lookbackHours(getLongestLookback(config, queriedIds).period) / 24));
   const includeTimeBoundary = (timestamp: number) => {
     if (timestamp > nowTimestamp && timestamp < responseValidUntil) {
       responseValidUntil = timestamp;
@@ -3597,14 +3622,15 @@ async function buildDashboardStatsResponse(
     // metadata, without adding those alerts to counts, charts or IP filters.
     const where = createSqlWhere();
     addDashboardScope(where, statsIndex.scope);
-    const since = new Date(sinceTimestamp).toISOString();
-    where.add('created_at < ?', since);
+    const lookback = createLookbackCondition(config, queriedIds, nowTimestamp);
+    where.add('created_at < ?', new Date(lookbackCutoffs.newest).toISOString());
+    if (lookbackCutoffs.isMixed) where.add(`NOT (${lookback.sql})`, ...lookback.params);
     where.add('kind IS NOT NULL');
     where.add(`EXISTS (
       SELECT 1 FROM decisions
       WHERE decisions.alert_id = alerts.id
-        AND (decisions.stop_at > ? OR decisions.created_at >= ?)
-    )`, new Date(nowTimestamp).toISOString(), since);
+        AND (decisions.stop_at > ? OR (${lookback.sql.replaceAll(/\b(created_at|instance_id)\b/g, 'decisions.$1')}))
+    )`, new Date(nowTimestamp).toISOString(), ...lookback.params);
     try {
       const olderAlerts = await analyticsQueryWorker.all<{ instance_id: string; id: string; kind: string }>(`
         SELECT instance_id, COALESCE(upstream_id, CAST(id AS TEXT)) AS id, kind
@@ -3717,8 +3743,9 @@ async function buildDashboardStatsResponse(
     // The same index can serve both filter modes across a moving lookback window.
     // Apply the inclusive SQL cutoff before counting rows or building decision joins.
     const timestamp = alertTimestampAt(index);
-    if (timestamp < sinceTimestamp) continue;
-    includeTimeBoundary(timestamp + config.lookbackMs + 1);
+    const cutoff = lookbackCutoffs.of(alertInstanceIdAt(index));
+    if (timestamp < cutoff) continue;
+    includeTimeBoundary(timestamp + nowTimestamp - cutoff + 1);
     currentAlerts += 1;
     if (dashboardAlertKindByRef) {
       const kind = alertKindAt(index);
@@ -3848,8 +3875,9 @@ async function buildDashboardStatsResponse(
     if (isActive) {
       includeTimeBoundary(stopTimestamp);
     } else {
-      if (timestamp < sinceTimestamp) continue;
-      includeTimeBoundary(timestamp + config.lookbackMs + 1);
+      const cutoff = lookbackCutoffs.of(decisionInstanceIdAt(index));
+      if (timestamp < cutoff) continue;
+      includeTimeBoundary(timestamp + nowTimestamp - cutoff + 1);
     }
     if (isActive && !useStoredActiveDecisionPrimaries) {
       if (simulated) {
@@ -4054,7 +4082,7 @@ function getDashboardStatsCacheKey(instanceId = 'all', primaryOnly = false): str
   const scopeVersion = instanceId.startsWith('set:')
     ? dashboardScopeInstanceIds(instanceId).map((id) => state.dashboardStatsScopeVersions.get(id) || 0).join('.')
     : state.dashboardStatsScopeVersions.get(instanceId) || 0;
-  return `${state.dashboardStatsCacheVersion}:${scopeVersion}:${config.lookbackMs}:${config.simulationsEnabled ? 'sim' : 'live'}:${instanceId}:${primaryOnly ? 'primary' : 'dynamic'}`;
+  return `${state.dashboardStatsCacheVersion}:${scopeVersion}:${config.simulationsEnabled ? 'sim' : 'live'}:${instanceId}:${primaryOnly ? 'primary' : 'dynamic'}`;
 }
 
 function getDashboardStatsResponseScopeKey(filters: DashboardStatsFilters): string {

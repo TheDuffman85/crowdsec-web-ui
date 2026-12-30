@@ -3,6 +3,7 @@ import type { AuditLogger } from '../audit-log';
 import type { RuntimeConfig } from '../config';
 import type { CrowdsecDatabase, ExportCursorRow } from '../database';
 import { alertFromRow, decisionFromRow } from '../normalized-record';
+import { getLongestLookback } from './lookback';
 import { createExportResponse, createJsonArrayWriter, exportFileName } from './export-stream';
 
 type HonoContext = any;
@@ -51,7 +52,7 @@ export function registerExportRoutes(options: ExportRouteOptions): void {
     const counts: Partial<Record<ExportType, number>> = {};
     const header = {
       exported_at: now.toISOString(),
-      lookback: config.lookbackPeriod,
+      lookback: getLongestLookback(config, instanceIds).period,
       simulations_included: includeSimulated,
       instances: config.instances.map((instance) => ({ id: instance.id, name: instance.name })),
     };

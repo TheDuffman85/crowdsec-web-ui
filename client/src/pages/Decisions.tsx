@@ -77,6 +77,7 @@ import { Trash2, Gavel, X, ShieldBan, AlertCircle, Clock, Columns3, Copy, Histor
 import type { ApiPermissionError, BulkDeleteResult, DecisionListItem, FacetField, InstanceEntityRef, InstanceOperationResult, InstanceSummary, TableColumnId, TableColumnPreferences } from '../types';
 import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
+import { getLookbackHours } from "../lib/instanceScope";
 
 type DecisionDeleteAction =
     // ownerInstanceId is the instance the decision reported itself, unset for responses without one.
@@ -1510,7 +1511,7 @@ export function Decisions() {
         onDateRangeChange: applyDateRange,
         onClearAll: clearQuickFilters,
         onResetQuery: appliedQuery ? clearFilter : undefined,
-        lookbackHours,
+        lookbackHours: getLookbackHours(instances, searchParams.get('instance'), lookbackHours),
         simulation: simulationsEnabled
             ? { value: quickFilterSimulation, onChange: applySimulationSelection }
             : undefined,

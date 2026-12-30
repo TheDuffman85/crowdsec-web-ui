@@ -87,6 +87,7 @@ import { Info, ExternalLink, Shield, ShieldBan, Gavel, Trash2, X, AlertCircle, C
 import type { AlertRecord, AlertSession, AlertSource, ApiPermissionError, BulkDeleteResult, DecisionListItem, FacetField, InstanceEntityRef, InstanceOperationResult, InstanceSummary, SimulationFilter, SlimAlert, TableColumnId, TableColumnPreferences } from '../types';
 import { useI18n, type I18nContextValue } from "../lib/i18n";
 import { getBrowserTimeZone, useDateTime } from "../lib/dateTime";
+import { getLookbackHours } from "../lib/instanceScope";
 
 type AlertListItem = SlimAlert;
 type AlertSelection = AlertListItem | AlertRecord;
@@ -2030,7 +2031,7 @@ export function Alerts() {
         onDateRangeChange: applyDateRange,
         onClearAll: clearQuickFilters,
         onResetQuery: appliedQuery ? clearAllFilters : undefined,
-        lookbackHours,
+        lookbackHours: getLookbackHours(instances, searchParams.get('instance'), lookbackHours),
         simulation: simulationsEnabled
             ? { value: quickFilterSimulation, onChange: applySimulationSelection }
             : undefined,

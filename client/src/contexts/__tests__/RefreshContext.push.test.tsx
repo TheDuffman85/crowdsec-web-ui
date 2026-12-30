@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { RefreshProvider } from '../RefreshContext';
@@ -106,5 +107,40 @@ describe('RefreshContext with the real API client and automatic refresh off', ()
     act(() => FakeWebSocket.latest.open());
     await settle();
     expect(screen.getByTestId('queued')).toHaveTextContent('3');
+  });
+
+  test('does not answer a pushed update of one instance with a read made just before for another', async () => {
+    function ReadingProbe() {
+      const { refreshSignal } = useRefresh();
+      const [read, setRead] = useState<number>();
+      useEffect(() => {
+        void fetchConfig().then((config) => setRead(config.instances?.[0].blocked_alert_deletions?.queued ?? 0));
+      }, [refreshSignal]);
+      return <span data-testid="read">{read}</span>;
+    }
+    render(<RefreshProvider><ReadingProbe /></RefreshProvider>);
+    act(() => FakeWebSocket.latest.open());
+    const push = (instanceId: string) => act(async () => {
+      FakeWebSocket.latest.onmessage?.({ data: JSON.stringify({ type: 'cache-updated', updated_at: `2026-12-30T10:00:00.${queued}00Z`, instance_ids: [instanceId] }) });
+    });
+    queued = 1;
+    await push('home');
+    await settle(100);
+    queued = 2;
+    await push('office');
+    await settle(100);
+    expect(screen.getByTestId('read')).toHaveTextContent('2');
+  });
+
+  test('polls as often as the instance with the shortest interval is refreshed', async () => {
+    fetchMock.mockImplementation(async () => Response.json({
+      refresh_interval: 300_000,
+      instances: [{ id: 'home', name: 'Home' }, { id: 'office', name: 'Office', sync_overrides: { refreshIntervalMs: 10_000 } }],
+    }));
+    await pushChange();
+    await settle(1_000);
+    fetchMock.mockClear();
+    await settle(30_500);
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 });

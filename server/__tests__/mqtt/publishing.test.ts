@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import type { DashboardStatListItem, DashboardStatsResponse } from '../../../shared/contracts';
 import { DEFAULT_MQTT_CONNECTION, DEFAULT_MQTT_PUBLISHING, MQTT_TOP_LISTS } from '../../../shared/mqtt';
 import type { DatabaseQueryWorker } from '../../query-worker-client';
+import { createLookbackCondition } from '../../app/lookback';
 import { collectDashboardData } from '../../mqtt/dashboard-data';
 import { buildMessages, getPublishedScopes } from '../../mqtt/messages';
 import type { MqttDocument } from '../../mqtt/settings';
@@ -25,7 +26,8 @@ function start(simulationsEnabled = true) {
     all: async (sql: string, params: unknown[] = []) => database.db.prepare(sql).all(...params),
   } as unknown as Pick<DatabaseQueryWorker, 'all'>;
   const collect = (instanceIds = [controller.config.instances[0].id], publishing = {}) => collectDashboardData({
-    queryWorker, publishing: { ...DEFAULT_MQTT_PUBLISHING, ...publishing }, instanceIds, lookbackMs: controller.config.lookbackMs, simulationsEnabled,
+    queryWorker, publishing: { ...DEFAULT_MQTT_PUBLISHING, ...publishing }, instanceIds,
+    createLookback: (now) => createLookbackCondition(controller.config, instanceIds, now), simulationsEnabled,
   });
   return { controller, database, collect };
 }

@@ -269,4 +269,25 @@ describe('allowlist protection in the Add Decision modal', () => {
       vi.mocked(api.checkAllowlist).mockImplementation(async (value) => ({ value, allowlisted: false, results: [] }));
     }
   });
+
+  test('tells that an added decision is not listed yet when the refresh afterwards failed', async () => {
+    configureMultipleInstances();
+    vi.mocked(api.addDecision).mockClear().mockResolvedValueOnce({
+      results: [
+        { instance_id: 'east', instance_name: 'EAST', success: true },
+        { instance_id: 'west', instance_name: 'WEST', success: true, sync_error: 'timed out' },
+      ],
+      succeeded: 2,
+      failed: 0,
+    });
+    const dialog = await openAddDecision('/decisions?instance=all');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'IP / Range' }), '203.0.113.10');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add Decision' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('WEST: timed out');
+    // Adding it again would create a second decision.
+    expect(within(dialog).queryByRole('button', { name: 'Add Decision' })).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect(screen.queryByRole('dialog', { name: 'Add Manual Decision' })).not.toBeInTheDocument();
+    expect(api.addDecision).toHaveBeenCalledTimes(1);
+  });
 });

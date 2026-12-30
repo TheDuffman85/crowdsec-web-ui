@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { fetchConfig } from '../lib/api';
+import { clearGetCaches, fetchConfig } from '../lib/api';
 import { apiUrl } from '../lib/basePath';
 import { sessionFetch } from '../lib/sessionFetch';
 import type { BlockedAlertDeletionInstance, ManualRefreshMode, RefreshContextValue, SyncStatus, WithChildren } from '../types';
@@ -23,6 +23,10 @@ export function RefreshProvider({ children }: WithChildren) {
     const [syncWarningVisible, setSyncWarningVisible] = useState(false);
     const [blockedAlertDeletions, setBlockedAlertDeletions] = useState<BlockedAlertDeletionInstance[]>([]);
     const [intervalMs, setIntervalMsState] = useState(0);
+    /** The refresh interval of each instance that has its own; null for one that uses `intervalMs`. */
+    const [instanceIntervals, setInstanceIntervals] = useState<Array<number | null>>([null]);
+    const refreshIntervals = instanceIntervals.map(interval => interval ?? intervalMs).filter(interval => interval > 0);
+    const pollIntervalMs = refreshIntervals.length > 0 ? Math.min(...refreshIntervals) : 0;
     const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
     const [nextRefreshAt, setNextRefreshAt] = useState<Date | null>(null);
     const [refreshSignal, setRefreshSignal] = useState(0);
@@ -67,6 +71,10 @@ export function RefreshProvider({ children }: WithChildren) {
                 if (config.refresh_interval !== undefined) {
                     setIntervalMsState(config.refresh_interval);
                 }
+                const ownIntervals = config.instances?.length
+                    ? config.instances.map(({ sync_overrides: own }) => typeof own?.refreshIntervalMs === 'number' ? own.refreshIntervalMs : null)
+                    : [null];
+                setInstanceIntervals(current => JSON.stringify(current) === JSON.stringify(ownIntervals) ? current : ownIntervals);
                 if (config.sync_status !== undefined) {
                     const nextSyncStatus = config.sync_status;
                     setSyncStatus((current) => sameSyncStatus(current, nextSyncStatus) ? current : nextSyncStatus);
@@ -212,27 +220,26 @@ export function RefreshProvider({ children }: WithChildren) {
     // treating an open socket as delivery confirmation can leave every page
     // stale indefinitely after one missed cache update.
     useEffect(() => {
-        const ms = intervalMs || 0;
-        if (ms <= 0) return;
+        if (pollIntervalMs <= 0) return;
 
         const id = setInterval(() => {
             setRefreshSignal(prev => prev + 1);
             void updateConfig();
-        }, ms);
+        }, pollIntervalMs);
 
         return () => clearInterval(id);
-    }, [intervalMs, updateConfig]);
+    }, [pollIntervalMs, updateConfig]);
 
     // Refresh the scheduler timestamp shortly after it becomes due. While a
     // refresh is still running, retry until the backend publishes its next run.
     useEffect(() => {
-        if (intervalMs <= 0) return;
+        if (pollIntervalMs <= 0) return;
         const delayMs = nextRefreshAt
             ? Math.max(500, nextRefreshAt.getTime() - Date.now() + 500)
             : 1000;
         const timeoutId = window.setTimeout(() => void updateConfig(), delayMs);
         return () => window.clearTimeout(timeoutId);
-    }, [intervalMs, nextRefreshAt, updateConfig]);
+    }, [pollIntervalMs, nextRefreshAt, updateConfig]);
 
     // The backend refresh and browser polling clocks are independent. Listen
     // for the read-visible cache revision so pages refresh after the database
@@ -316,6 +323,9 @@ export function RefreshProvider({ children }: WithChildren) {
                         if (Number.isFinite(cacheUpdatedAt.getTime())) setLastUpdated(cacheUpdatedAt);
                     }
                     if (message.type === 'cache-updated' || (previousRevision !== null && revision !== previousRevision)) {
+                        // Updates of several instances can follow each other closely. The answer to the
+                        // previous one is outdated already, however recent it is.
+                        clearGetCaches();
                         setRefreshSignal(prev => prev + 1);
                     }
                 } catch {
