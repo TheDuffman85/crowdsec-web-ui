@@ -661,8 +661,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   function loadActiveIncidents(ruleId: string): Map<string, NotificationIncidentState> {
     return new Map(
       database
-        .listNotificationIncidentsByRule(ruleId)
-        .filter((row) => row.resolved_at == null)
+        .listActiveNotificationIncidents(ruleId)
         .map((row) => [
           String(row.incident_key),
           {
