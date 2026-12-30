@@ -14,6 +14,8 @@ import type { DatabaseQueryWorker } from '../query-worker-client';
 const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 // Per instance, so a slow LAPI cannot hold up another one. Kept low because bouncers use the same LAPI.
 const PENDING_DELETION_CONCURRENCY = 4;
+/** How long a failed deletion waits for its next attempt, and an instance's queue after a 401. */
+const PENDING_DELETION_RETRY_MS = 30_000;
 /** How long an instance's alert deletions pause after LAPI refused one. Doubles up to the maximum while it keeps refusing. */
 const FORBIDDEN_PAUSE_MIN_MS = 30_000;
 const FORBIDDEN_PAUSE_MAX_MS = 60 * 60_000;
@@ -30,6 +32,7 @@ type HonoContext = any;
 type PendingAlertDeletionRow = ReturnType<CrowdsecDatabase['getPendingAlertDeletions']>[number];
 type AnyError = Error & {
   code?: string;
+  status?: number;
   response?: { data?: unknown; status: number };
   request?: unknown;
   helpLink?: string;
@@ -86,6 +89,10 @@ export function createDeletionService(dependencies: DeletionServiceDependencies)
   // Instances whose LAPI refused an alert deletion. It accepts them only from trusted IPs, so
   // one refusal applies to all alerts of the instance. Kept in memory: a restart tries again.
   const alertDeletionPauses = new Map<string, { until: number; delayMs: number; reason: string }>();
+  // When the queue may contact an instance again after its LAPI answered 401. The client has signed in
+  // again and repeated the request by then, so more attempts would fail too. Unlike a refused alert
+  // deletion this also stops the decisions, and it is not about trusted IPs, so pages show no notice.
+  const signInPauses = new Map<string, number>();
   // What open pages were last told to load per instance, as JSON.
   const publishedBlockedAlertDeletions = new Map<string, string | undefined>();
 
@@ -340,6 +347,28 @@ function resumeAlertDeletions(instance: { id: string; name: string }): void {
   }
 }
 
+function isUnauthorizedError(error: AnyError): boolean {
+  return error.response?.status === 401 || error.status === 401;
+}
+
+function getSignInPauseEnd(instanceId: string): number {
+  return signInPauses.get(instanceId) ?? 0;
+}
+
+function pauseAfterUnauthorized(instance: { id: string; name: string }, error: AnyError): void {
+  const now = Date.now();
+  // Requests sent in parallel are refused together and count once.
+  if (getSignInPauseEnd(instance.id) > now) return;
+  // At most half the maximum queue age, so that no alert expires during a pause without an attempt.
+  const delayMs = config.deletionQueueMaxAgeMs > 0
+    ? Math.min(PENDING_DELETION_RETRY_MS, Math.ceil(config.deletionQueueMaxAgeMs / 2))
+    : PENDING_DELETION_RETRY_MS;
+  signInPauses.set(instance.id, now + delayMs);
+  console.error(
+    `[deletion-queue] ${instance.name} does not accept the Web UI's sign-in: ${error.message}. Queued alerts are kept; next attempt in ${getIntervalName(delayMs)}.`,
+  );
+}
+
 function clearPendingAlertDeletionTimeout(): void {
   if (!state.pendingAlertDeletionTimeout) return;
   clearTimeout(state.pendingAlertDeletionTimeout);
@@ -357,14 +386,13 @@ function getPendingAlertDeletionNextRunAt(
   now: number,
 ): number | null {
   if (rows.length === 0) return null;
-  const retryDelayMs = 30_000;
   // A loop, because spreading a queue of this size into Math.min overflows the stack.
   let nextRunAt = Number.POSITIVE_INFINITY;
   for (const row of rows) {
     // A run would skip the row; the request that holds it runs the queue when it is done.
     if (alertDeletionsExpiringNow.has(row.alert_id)) continue;
     const lastAttempt = row.last_attempt_at ? Date.parse(row.last_attempt_at) : 0;
-    const retryAt = row.last_error && lastAttempt > 0 ? lastAttempt + retryDelayMs : 0;
+    const retryAt = row.last_error && lastAttempt > 0 ? lastAttempt + PENDING_DELETION_RETRY_MS : 0;
     const requestedAt = Date.parse(row.requested_at);
     const expiresAt = config.deletionQueueMaxAgeMs > 0 && Number.isFinite(requestedAt)
       ? requestedAt + config.deletionQueueMaxAgeMs
@@ -372,10 +400,12 @@ function getPendingAlertDeletionNextRunAt(
     const deleteAt = row.delete_after ? Date.parse(row.delete_after) : now;
     // An alert not tried since its instance's pause waits for the end of the pause instead of the
     // usual delay, which can be longer. One that failed after the pause has the usual delay again.
-    const pauseEnd = getAlertDeletionPauseEnd(getPendingDeletionInstanceId(row.alert_id));
+    const instanceId = getPendingDeletionInstanceId(row.alert_id);
+    const signInPauseEnd = getSignInPauseEnd(instanceId);
+    const pauseEnd = Math.max(getAlertDeletionPauseEnd(instanceId), signInPauseEnd);
     const rowRunAt = row.decisions_deleted_at
       ? Math.min(Math.max(deleteAt, pauseEnd > lastAttempt ? pauseEnd : retryAt), expiresAt)
-      : Math.min(retryAt || now, expiresAt);
+      : Math.min(signInPauseEnd > lastAttempt ? signInPauseEnd : retryAt || now, expiresAt);
     if (rowRunAt < nextRunAt) nextRunAt = rowRunAt;
   }
   return Number.isFinite(nextRunAt) ? nextRunAt : null;
@@ -479,6 +509,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, `Instance ${instanceId} is not configured`));
         return;
       }
+      if (getSignInPauseEnd(instanceId) > Date.now()) return;
       let decisionsDeletedAt = row.decisions_deleted_at;
       let deleteAfter = row.delete_after;
 
@@ -496,9 +527,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
           deleteAfter = dueAt;
         } catch (error) {
           const typedError = error as AnyError;
-          if (typedError.response?.status === 401 && await client.login('pending alert decision deletion')) {
-            state.pendingAlertDeletionRerunRequested = true;
-          }
+          if (isUnauthorizedError(typedError)) pauseAfterUnauthorized(instance, typedError);
           const attemptedAt = new Date().toISOString();
           writes.push(() => database.recordAlertDeletionFailure(row.alert_id, attemptedAt, typedError.message || 'Decision deletion failed'));
           console.error(`[deletion-queue] Alert ${describePendingDeletionKey(row.alert_id)} decision deletion failed and remains queued: ${typedError.message}`);
@@ -522,9 +551,7 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         console.log(`[deletion-queue] Deleted alert ${describePendingDeletionKey(row.alert_id)} and ${decisionCount} linked decision(s).`);
       } catch (error) {
         const typedError = error as AnyError;
-        if (typedError.response?.status === 401 && await client.login('pending alert deletion')) {
-          state.pendingAlertDeletionRerunRequested = true;
-        }
+        if (isUnauthorizedError(typedError)) pauseAfterUnauthorized(instance, typedError);
         const attemptedAt = new Date().toISOString();
         if (isPermissionError(typedError)) {
           const reason = getForbiddenReason(typedError);
