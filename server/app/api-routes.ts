@@ -195,6 +195,7 @@ export function registerApiRoutes(dependencies: ApiRouteDependencies): void {
     resolveOperationInstances,
     runConsistentDatabaseRefresh,
     runNotificationEvaluation,
+    withoutNotificationEvaluation,
     saveLanguagePreference,
     saveManualDecisionScenarios,
     saveManualDecisionDefaultDuration,
@@ -1620,11 +1621,13 @@ app.post(`${config.basePath}/api/cache/clear`, ensureAuth, async (context) => {
 
   try {
     console.log('Manual cache clear requested');
-    // Stop deltas from persisting a watermark for data that is being removed.
-    state.syncWatermarkEligible.clear();
-    await syncWorker.clearSyncData();
-    await resetReconcileWindowState();
-    state.cache.isInitialized = false;
+    await withoutNotificationEvaluation(async () => {
+      // Stop deltas from persisting a watermark for data that is being removed.
+      state.syncWatermarkEligible.clear();
+      await syncWorker.clearSyncData();
+      await resetReconcileWindowState();
+      state.cache.isInitialized = false;
+    });
     state.cache.isComplete = false;
     state.cache.lastUpdate = null;
     for (const instance of config.instances) {

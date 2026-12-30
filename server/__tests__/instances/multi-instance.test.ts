@@ -47,6 +47,7 @@ function createMultiController(options: {
   manualDecisionScenarios?: string[];
   secondaryManualDecisionScenarios?: string[];
   startBackgroundTasks?: boolean;
+  secondaryRefreshIntervalMs?: number;
   createSyncWorker?: (database: CrowdsecDatabase) => DatabaseSyncWorker;
 } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'crowdsec-web-ui-multi-test-'));
@@ -69,6 +70,7 @@ function createMultiController(options: {
       name: options.secondaryName || 'Secondary',
       lapiUrl: 'http://secondary:8080',
       manualDecisionScenarios: options.secondaryManualDecisionScenarios,
+      ...(options.secondaryRefreshIntervalMs ? { sync: { ...base.sync, refreshIntervalMs: options.secondaryRefreshIntervalMs } } : {}),
     },
   ];
   const database = new CrowdsecDatabase({ dataDir: dir });
@@ -1097,6 +1099,99 @@ describe('multi-instance API', () => {
       database.close();
     }
   });
+
+  test('a scheduled sync of a secondary instance evaluates the notification rules', async () => {
+    const next = createMultiController({ startBackgroundTasks: true, secondaryRefreshIntervalMs: 50 });
+    try {
+      const created = await next.controller.fetch(new Request('http://localhost/api/notification-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'New alerts', type: 'new-alert-decision', enabled: true, severity: 'info', channel_ids: [],
+          config: { window_minutes: 60, event_type: 'alert' },
+        }),
+      }));
+      expect(created.status).toBeLessThan(300);
+      const alert = { id: 1, uuid: 'secondary-alert', created_at: new Date().toISOString(), message: 'New on secondary', decisions: [] };
+      next.secondary.fetchAlerts.mockImplementation(async () => [alert] as never);
+      // The primary refreshes once an hour in this setup.
+      await vi.waitFor(() => expect(next.database.countNotifications()).toBe(1), { timeout: 10_000 });
+    } finally {
+      next.controller.stopBackgroundTasks();
+      next.database.close();
+    }
+  }, 20_000);
+
+  test('a failed scheduled sync of a secondary instance can notify that it is unavailable', async () => {
+    const { controller, database, secondary } = createMultiController({ startBackgroundTasks: true, secondaryRefreshIntervalMs: 50 });
+    try {
+      const created = await controller.fetch(new Request('http://localhost/api/notification-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Unavailable', type: 'lapi-availability', enabled: true, severity: 'critical', channel_ids: [],
+          config: { outage_threshold_seconds: 1, notify_on_recovery: false },
+        }),
+      }));
+      expect(created.status).toBeLessThan(300);
+      const offlineSince = new Date(Date.now() - 60_000).toISOString();
+      secondary.getStatus = (() => ({ isConnected: false, lastCheck: null, lastError: 'offline', offline_since: offlineSince })) as never;
+      secondary.fetchAlerts.mockRejectedValue(new Error('offline'));
+      await vi.waitFor(() => expect(database.countNotifications()).toBe(1), { timeout: 10_000 });
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+    }
+  }, 20_000);
+
+  test('a sync of a secondary instance does not evaluate the rules while the cache is loaded anew', async () => {
+    const { controller, database, primary, secondary } = createMultiController({
+      startBackgroundTasks: true,
+      secondaryRefreshIntervalMs: 50,
+      createSyncWorker: (cache) => {
+        const worker = new DatabaseSyncWorker({ dbPath: cache.cachePath });
+        const clearSyncData = worker.clearSyncData.bind(worker);
+        // Syncs go on after the records are gone and before the cache counts as empty.
+        vi.spyOn(worker, 'clearSyncData').mockImplementation(async () => {
+          await clearSyncData();
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        });
+        return worker;
+      },
+    });
+    try {
+      const alert = { id: 1, uuid: 'primary-alert', created_at: new Date().toISOString(), message: 'On primary', decisions: [] };
+      primary.fetchAlerts.mockImplementation(async () => [alert] as never);
+      const created = await controller.fetch(new Request('http://localhost/api/notification-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Threshold', type: 'alert-threshold', enabled: true, severity: 'info', channel_ids: [],
+          config: { window_minutes: 60, alert_threshold: 1 },
+        }),
+      }));
+      expect(created.status).toBeLessThan(300);
+      const clearCache = () => controller.fetch(new Request('http://localhost/api/cache/clear', { method: 'POST' }));
+      expect((await clearCache()).status).toBe(200);
+      await vi.waitFor(() => expect(database.countNotifications()).toBe(1), { timeout: 10_000 });
+
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      primary.fetchAlerts.mockImplementation(async () => { await held; return [alert] as never; });
+      const cleared = clearCache();
+      const syncs = secondary.fetchAlerts.mock.calls.length;
+      await vi.waitFor(() => expect(secondary.fetchAlerts.mock.calls.length).toBeGreaterThan(syncs), { timeout: 10_000 });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      release();
+      expect((await cleared).status).toBe(200);
+      // The alert was only gone for the time of the load, so its incident goes on.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(database.countNotifications()).toBe(1);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+    }
+  }, 20_000);
 
   test('Combined reads do not wait for an unfinished secondary bootstrap', async () => {
     const { controller, database } = createMultiController({

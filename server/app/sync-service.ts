@@ -163,6 +163,7 @@ export function createSyncService(dependencies: SyncServiceDependencies) {
   const historyStartedInstances = new Set<string>();
   let notificationEvaluation: Promise<void> | null = null;
   let notificationEvaluationRerunRequested = false;
+  let notificationEvaluationHolds = 0;
   let latestNotificationEvaluationSource = '';
   const {
     CAPI_ALERT_ORIGIN,
@@ -301,6 +302,7 @@ function historyCoverage(previous: string | null | undefined, summary: SyncHisto
 // same notification twice. A request during an evaluation runs once more after it, however many
 // arrive, and the caller's promise covers that run too.
 function runNotificationEvaluation(source: string): Promise<void> {
+  if (notificationEvaluationHolds > 0) return Promise.resolve();
   latestNotificationEvaluationSource = source;
   if (notificationEvaluation) {
     notificationEvaluationRerunRequested = true;
@@ -317,12 +319,26 @@ function runNotificationEvaluation(source: string): Promise<void> {
         } catch (error: any) {
           console.error(`Notification evaluation failed during ${currentSource}:`, error.message);
         }
-      } while (notificationEvaluationRerunRequested);
+      } while (notificationEvaluationRerunRequested && notificationEvaluationHolds === 0);
     } finally {
       notificationEvaluation = null;
     }
   })();
   return notificationEvaluation;
+}
+
+/**
+ * Empties the cache while no rule is evaluated. An evaluation that finds the records gone would end
+ * their incidents, and report them again once they are loaded.
+ */
+async function withoutNotificationEvaluation(operation: () => Promise<void>): Promise<void> {
+  notificationEvaluationHolds += 1;
+  try {
+    await notificationEvaluation;
+    await operation();
+  } finally {
+    notificationEvaluationHolds -= 1;
+  }
 }
 
 function getLegacyAlertSyncQueries(): AlertSyncQuery[] {
@@ -3028,6 +3044,7 @@ async function ensureAuth(context: HonoContext, next: HonoNext): Promise<Respons
 
   return {
     runNotificationEvaluation,
+    withoutNotificationEvaluation,
     syncAlertWindow,
     planDueReconcileWindows,
     recordReconcileWindowSuccess,
