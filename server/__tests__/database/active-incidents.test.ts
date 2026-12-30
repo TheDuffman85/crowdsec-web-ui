@@ -1,4 +1,5 @@
-import { expect, test } from 'vitest';
+import BetterSqlite3 from 'better-sqlite3';
+import { expect, test, vi } from 'vitest';
 import { createTestDatabase } from '../notifications/harness';
 
 test('lists only the unresolved incidents of a rule', () => {
@@ -13,5 +14,16 @@ test('lists only the unresolved incidents of a rule', () => {
   insert('rule-2', 'other', null);
 
   expect(database.listActiveNotificationIncidents('rule-1').map((row) => row.incident_key)).toEqual(['a', 'b']);
+  database.close();
+});
+
+test('finds the active incidents through the index on resolved_at', () => {
+  const prepare = vi.spyOn(BetterSqlite3.prototype, 'prepare');
+  const database = createTestDatabase();
+  const sql = prepare.mock.calls.map(([text]) => String(text)).find((text) => /FROM notification_incidents\s+WHERE resolved_at IS NULL/.test(text));
+  prepare.mockRestore();
+  // Without this index, every evaluation walks all incidents a rule ever had.
+  const plan = database.db.query(`EXPLAIN QUERY PLAN ${sql}`).all({ $rule_id: 'rule-1' }) as Array<{ detail: string }>;
+  expect(plan.map((step) => step.detail).join('\n')).toContain('idx_notification_incidents_resolved_at');
   database.close();
 });
