@@ -652,7 +652,7 @@ export function ActivityBarChart({
 
     return (
         <Card className="h-full outline-none flex flex-col">
-            <CardHeader className="flex-none">
+            <CardHeader className="activity-header flex-none">
                 <div className="flex w-full flex-wrap items-center justify-between gap-2">
                     <CardTitle>
                         {t('components.dashboardCharts.activityHistory')}
@@ -713,7 +713,7 @@ export function ActivityBarChart({
                     </div>
                 </div>
             </CardHeader>
-            <CardContent className="flex-1 min-h-0 flex flex-col gap-2 px-4 pt-3 pb-1 lg:[@media(max-height:900px)]:gap-1 lg:[@media(max-height:900px)]:pt-1">
+            <CardContent className="activity-content flex-1 min-h-0 flex flex-col gap-2 px-4 pt-3 pb-1 lg:[@media(max-height:900px)]:gap-1 lg:[@media(max-height:900px)]:pt-1">
                 {children}
                 {/* Main Chart Section */}
                 <div className="flex-1 min-h-0 outline-none relative">

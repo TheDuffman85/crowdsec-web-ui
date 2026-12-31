@@ -181,6 +181,8 @@ Removing someone from an identity provider leaves their local credentials active
 
 Every page header shows LAPI status and the last refresh time. When manual refresh is enabled, **Refresh** fetches changes. Its menu also offers **Latest Window** and **Full**.
 
+Select the **Edit Mode** pencil beside the dashboard date range to reorder cards with the grip or arrows, resize them with the corner handle or the **Size** button in each card header, and hide or restore individual cards. On desktop, **Columns** and **Rows** both default to **Auto**. Choose up to six columns and eight rows. With only a row count set, the dashboard estimates the columns from the visible cards. Narrow screens limit the column count, and extra cards flow into additional rows. **Column span** uses the selected grid or 12 tracks when both settings are automatic. **Row span** lets a card fill up to four rows. Choosing a height replaces the row span. Top lists also offer heights that fit 5 to 50 entries exactly. **List entries** sets how many entries every top list shows, from 5 to 50 (10 by default). **Percentage basis** switches all lists between global and filtered totals. **Fit to screen** sizes the visible charts above the top lists. Select **Save** to keep the layout in this browser. **Reset to default** followed by **Save** restores all cards and their original sizes and order without changing filters.
+
 Select **Trend** in the dashboard's Activity History to add a trend line for alerts. It is off by default, and the browser remembers the choice.
 
 ### Quick Filters

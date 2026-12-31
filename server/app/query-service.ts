@@ -31,6 +31,7 @@ import {
   addDashboardDecisionFields,
   createDashboardBucketSeries,
   createDashboardDecisionPrimaries,
+  DASHBOARD_TOP_LIST_LIMIT,
   getDashboardBucketKeyFromTimestamp,
 } from './dashboard-stats';
 import type {
@@ -4019,14 +4020,14 @@ async function buildDashboardStatsResponse(
       simulatedDecisions: exactListTotals.simulatedDecisions,
     },
     globalTotal,
-    topTargets: topDashboardEntries(filteredAlertAccumulator.targets),
-    topMachines: dashboardMachineList(filteredAlertAccumulator.machines, 10),
-    topCountries: dashboardCountryList(filteredAlertAccumulator.countries, 10),
+    topTargets: topDashboardEntries(filteredAlertAccumulator.targets, DASHBOARD_TOP_LIST_LIMIT),
+    topMachines: dashboardMachineList(filteredAlertAccumulator.machines, DASHBOARD_TOP_LIST_LIMIT),
+    topCountries: dashboardCountryList(filteredAlertAccumulator.countries, DASHBOARD_TOP_LIST_LIMIT),
     allCountries: dashboardWorldMapData(filteredAlertAccumulator.countries, filteredDecisionAccumulator.countries),
     attackLocations,
-    topScenarios: topDashboardEntries(filteredAlertAccumulator.scenarios),
-    topAS: topDashboardEntries(filteredAlertAccumulator.asNames),
-    topIPs: dashboardIpList(filteredAlertAccumulator.ips, 10),
+    topScenarios: topDashboardEntries(filteredAlertAccumulator.scenarios, DASHBOARD_TOP_LIST_LIMIT),
+    topAS: topDashboardEntries(filteredAlertAccumulator.asNames, DASHBOARD_TOP_LIST_LIMIT),
+    topIPs: dashboardIpList(filteredAlertAccumulator.ips, DASHBOARD_TOP_LIST_LIMIT),
     series: {
       alertsHistory,
       simulatedAlertsHistory,

@@ -1145,7 +1145,7 @@ export function WorldMapCard({
             title={selectionDisabledReason}
         >
         <Card className="h-full flex flex-col overflow-hidden">
-            <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+            <CardHeader className="map-header flex flex-wrap items-center justify-between gap-2">
                 <CardTitle>
                     {t('components.worldMap.title')}
                 </CardTitle>

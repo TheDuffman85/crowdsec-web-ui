@@ -400,7 +400,10 @@ function selectTopEntries<K, V>(
   return top;
 }
 
-export function topDashboardEntries(map: Map<string, number>, limit = 10): DashboardStatListItem[] {
+/** Entries returned per top list. The browser shows the number chosen in its layout. */
+export const DASHBOARD_TOP_LIST_LIMIT = 50;
+
+export function topDashboardEntries(map: Map<string, number>, limit: number): DashboardStatListItem[] {
   return selectTopEntries(map, limit, (count) => count)
     .map(([label, count]) => ({ label, count }));
 }

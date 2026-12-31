@@ -393,6 +393,37 @@ describe('createApp dashboard API', () => {
     }
   });
 
+  test('returns up to 50 entries per top list, highest count first', async () => {
+    const { controller, database } = createController({
+      initialCacheState: { isInitialized: true, isComplete: true, lastUpdate: new Date().toISOString() },
+    });
+    try {
+      for (let index = 0; index < 56; index += 1) {
+        // The last source is seen twice and has to lead the list.
+        const ip = `1.2.3.${Math.min(index, 54) + 1}`;
+        seedAlert(database, sampleAlert({
+          id: 1_000 + index,
+          uuid: `top-list-${index}`,
+          created_at: new Date().toISOString(),
+          scenario: `crowdsecurity/scenario-${index}`,
+          source: { ip, value: ip, cn: 'DE', as_name: `AS ${index}` },
+          events: [{ meta: [{ key: 'service', value: `target-${index}` }] }],
+          decisions: [],
+        }));
+      }
+      const response = await controller.fetch(new Request('http://localhost/crowdsec/api/dashboard/stats'));
+      const stats = await response.json() as DashboardStatsResponse;
+      expect(stats.topIPs).toHaveLength(50);
+      expect(stats.topIPs[0]).toMatchObject({ label: '1.2.3.55', count: 2 });
+      expect(stats.topScenarios).toHaveLength(50);
+      expect(stats.topAS).toHaveLength(50);
+      expect(stats.topTargets).toHaveLength(50);
+    } finally {
+      controller.stopBackgroundTasks();
+      database.close();
+    }
+  });
+
   test('aggregates dashboard stats with mutual filters, simulation mode, and timezone date ranges', async () => {
     const createdAt = new Date().toISOString();
     const stopAt = new Date(Date.now() + 60 * 60 * 1_000).toISOString();
