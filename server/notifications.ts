@@ -46,6 +46,7 @@ import { getAppName } from './branding';
 import type { DateFormat, TimeFormat } from './config';
 import { formatDateTime } from './utils/date-time';
 import { validateDiscordHiddenFields } from '../shared/discord';
+import { createDecisionIpMatcher } from '../shared/search';
 import { isUnspecifiedSourceAddress } from '../shared/source';
 import { formatUpdateTargetVersion } from '../shared/update-tag';
 import {
@@ -1415,13 +1416,16 @@ export function createNotificationService(options: NotificationServiceOptions): 
       params.push(`%${escapeSqlLike(filters.target.toLowerCase())}%`);
     }
     if (filters?.values && filters.values.length > 0) {
-      const valueColumn = table === 'alerts' ? 'source_ip' : 'value';
-      // The search function also finds partial addresses, which would let 1.1.1.1 match 11.1.1.1.
+      const valueColumn = table === 'alerts' ? 'TRIM(source_ip)' : 'TRIM(value)';
       // Counts have no second check, so this has to select the same rows as `matchesIpRangeFilters`.
-      clauses.push(`(${filters.values.map((value) => value.includes('/')
-        ? `(TRIM(${valueColumn}) = ? COLLATE NOCASE OR (INSTR(${valueColumn}, '/') = 0 AND matches_ip_search_value(${valueColumn}, ?) = 1))`
-        : `TRIM(${valueColumn}) = ? COLLATE NOCASE`).join(' OR ')})`);
-      params.push(...filters.values.flatMap((value) => value.includes('/') ? [value, value] : [value]));
+      clauses.push(`(${filters.values.map((value) => {
+        const equal = `${valueColumn} = ? COLLATE NOCASE`;
+        if (value.includes('/')) return `(${equal} OR decision_covers_ip(?, ${valueColumn}) = 1)`;
+        // An IPv6 address can be written in several ways.
+        if (value.includes(':')) return `(${equal} OR (INSTR(${valueColumn}, ':') > 0 AND decision_covers_ip(?, ${valueColumn}) = 1))`;
+        return equal;
+      }).join(' OR ')})`);
+      params.push(...filters.values.flatMap((value) => /[/:]/.test(value) ? [value, value] : [value]));
     }
     if (filters?.countries && filters.countries.length > 0) {
       const placeholders = filters.countries.map(() => '?').join(', ');
@@ -1852,6 +1856,9 @@ function isValidIpOrCidr(value: string): boolean {
   return Number.isInteger(numericPrefix) && numericPrefix >= 0 && numericPrefix <= maxPrefix;
 }
 
+/** Whether an address or range covers an address, in any notation. The same as `decision_covers_ip` in SQL. */
+const coversIp = createDecisionIpMatcher();
+
 function matchesIpRangeFilters(value: string, filters: string[]): boolean {
   const normalizedValue = value.trim().toLowerCase();
   if (!normalizedValue) {
@@ -1862,97 +1869,11 @@ function matchesIpRangeFilters(value: string, filters: string[]): boolean {
     if (normalizedValue === filter.toLowerCase()) {
       return true;
     }
-    if (filter.includes('/') && !normalizedValue.includes('/') && cidrContainsIp(filter, normalizedValue)) {
+    if (coversIp(filter, normalizedValue) === 1) {
       return true;
     }
   }
   return false;
-}
-
-function cidrContainsIp(cidr: string, value: string): boolean {
-  const [networkAddress, prefixText] = cidr.split('/');
-  const version = isIP(networkAddress || '');
-  if (version === 0 || isIP(value) !== version) {
-    return false;
-  }
-  const ipVersion = version === 4 ? 4 : 6;
-  const prefix = Number(prefixText);
-  const bits = ipVersion === 4 ? 32 : 128;
-  const network = parseIpAddress(networkAddress || '', ipVersion);
-  const address = parseIpAddress(value, ipVersion);
-  if (network === null || address === null || !Number.isInteger(prefix) || prefix < 0 || prefix > bits) {
-    return false;
-  }
-
-  const hostBits = BigInt(bits - prefix);
-  const mask = hostBits === BigInt(bits)
-    ? 0n
-    : ((1n << BigInt(bits)) - 1n) ^ ((1n << hostBits) - 1n);
-  return (network & mask) === (address & mask);
-}
-
-function parseIpAddress(value: string, version: 4 | 6): bigint | null {
-  return version === 4 ? parseIpv4Address(value) : parseIpv6Address(value);
-}
-
-function parseIpv4Address(value: string): bigint | null {
-  const parts = value.split('.');
-  if (parts.length !== 4) {
-    return null;
-  }
-  let result = 0n;
-  for (const part of parts) {
-    if (!/^\d+$/.test(part)) {
-      return null;
-    }
-    const octet = Number(part);
-    if (!Number.isInteger(octet) || octet < 0 || octet > 255) {
-      return null;
-    }
-    result = (result << 8n) + BigInt(octet);
-  }
-  return result;
-}
-
-function parseIpv6Address(value: string): bigint | null {
-  const normalized = value.toLowerCase();
-  const [leftText, rightText, extraText] = normalized.split('::');
-  if (extraText !== undefined) {
-    return null;
-  }
-
-  const leftParts = splitIpv6Parts(leftText || '');
-  const rightParts = rightText === undefined ? [] : splitIpv6Parts(rightText || '');
-  if (!leftParts || !rightParts) {
-    return null;
-  }
-
-  const missingParts = 8 - leftParts.length - rightParts.length;
-  if (rightText === undefined ? missingParts !== 0 : missingParts < 1) {
-    return null;
-  }
-
-  const parts = [...leftParts, ...Array.from({ length: missingParts }, () => 0), ...rightParts];
-  if (parts.length !== 8) {
-    return null;
-  }
-
-  return parts.reduce((result, part) => (result << 16n) + BigInt(part), 0n);
-}
-
-function splitIpv6Parts(value: string): number[] | null {
-  if (!value) {
-    return [];
-  }
-  const parts = value.split(':');
-  const parsed: number[] = [];
-  for (const part of parts) {
-    if (!/^[0-9a-f]{1,4}$/.test(part)) {
-      return null;
-    }
-    parsed.push(Number.parseInt(part, 16));
-  }
-  return parsed;
 }
 
 function shouldResetIncidentState(existing: NotificationRule, next: NotificationRule): boolean {

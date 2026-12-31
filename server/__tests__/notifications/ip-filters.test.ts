@@ -18,6 +18,20 @@ async function matchedAlerts(filter: string | string[], sources: string[], filte
   return Number(matched ?? 0);
 }
 
+/** The same with a rule that reports each alert, which compares in JavaScript after the query. */
+async function notifiedAlerts(filter: string, sources: string[]): Promise<number> {
+  const { database, service } = createService();
+  await service.createRule({
+    name: 'New alerts', type: 'new-alert-decision', enabled: true, severity: 'info', channel_ids: [],
+    config: { event_type: 'alert', window_minutes: 60, filters: { values: [filter] } },
+  });
+  sources.forEach((ip, index) => insertAlert(database, createAlert(index + 1, '2026-03-28T11:55:00.000Z', { source: { ip, value: ip } })));
+  await service.evaluateRules(now);
+  const count = service.listNotifications().data.length;
+  database.close();
+  return count;
+}
+
 test('threshold rules count only the exact address of an IP filter', async () => {
   expect(await matchedAlerts('1.1.1.1', ['1.1.1.1', '1.1.1.10', '11.1.1.1', '1.1.1.100'])).toBe(1);
 });
@@ -35,6 +49,20 @@ test('threshold rules combine addresses, ranges and other filters', async () => 
 
 test('a CIDR filter does not match alerts for a smaller range inside it', async () => {
   expect(await matchedAlerts('10.0.0.0/8', ['10.1.0.0/16', '10.1.2.3'])).toBe(1);
+});
+
+const LONG = '2001:0db8:0:0:0:0:0:1';
+
+test.each([
+  ['a long filter', LONG, '2001:db8::1'],
+  ['a long source', '2001:db8::1', LONG],
+  ['a mapped IPv4 address', '::ffff:1.2.3.4', '::ffff:102:304'],
+  ['a range of mapped IPv4 addresses', '::ffff:0:0/96', '::ffff:1.2.3.4'],
+  ['a long range', '2001:0DB8:0:0::/64', '2001:db8::1'],
+])('threshold and new-alert rules match IPv6 addresses in any notation: %s', async (_name, filter, source) => {
+  const others = ['2001:db8:1::1', '2001:db8:1::10', '1.2.3.4', '2001:db8:1::/48'];
+  expect(await matchedAlerts(filter, [source, ...others])).toBe(1);
+  expect(await notifiedAlerts(filter, [source, ...others])).toBe(1);
 });
 
 test('IP filters ignore the letter case of IPv6 addresses', async () => {
