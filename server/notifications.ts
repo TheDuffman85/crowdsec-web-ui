@@ -68,8 +68,8 @@ const CVE_RATE_LIMIT_PAUSE_MS = 30_000;
 /** No further lookup starts once an evaluation of a rule has spent this long; the next one continues. */
 const CVE_LOOKUP_BUDGET_MS = 10_000;
 const UNLISTED_CVE_RETRY_MS = 60 * 60_000;
-/** How long a failed lookup puts a CVE behind the others. */
-const FAILED_CVE_MEMORY_MS = 24 * 60 * 60_000;
+/** How long a lookup without a date puts a CVE behind the others. */
+const UNDATED_CVE_MEMORY_MS = 24 * 60 * 60_000;
 /** Destinations that send through an integration, which can be turned off in Settings. */
 const INTEGRATION_CHANNEL_TYPES: NotificationChannelType[] = ['mqtt', 'telegram', 'discord'];
 
@@ -196,8 +196,8 @@ export function createNotificationService(options: NotificationServiceOptions): 
   // Evaluations hold up the cache refresh, so they must not wait for NVD again and again.
   let cveLookupsPausedUntil = 0;
   const unlistedCves = new Map<string, number>();
-  /** When the last lookup of a CVE failed. */
-  const failedCves = new Map<string, number>();
+  /** When a CVE was last looked up without getting its date, because the lookup failed or NVD does not list it. */
+  const undatedCves = new Map<string, number>();
 
   return {
     listSettings,
@@ -1118,8 +1118,9 @@ export function createNotificationService(options: NotificationServiceOptions): 
 
     const candidates: NotificationCandidate[] = [];
     forgetOldCveLookups();
-    // A failed lookup pauses all of them, so the CVEs that failed go last, the most recent one at the end.
-    const orderedMatches = [...matches].sort(([left], [right]) => (failedCves.get(left) ?? 0) - (failedCves.get(right) ?? 0));
+    // A failed lookup pauses all of them, and NVD allows only a few at a time. So new CVEs go first, then
+    // the ones that waited longest since their last lookup.
+    const orderedMatches = [...matches].sort(([left], [right]) => (undatedCves.get(left) ?? 0) - (undatedCves.get(right) ?? 0));
     const lookupsEndAt = Date.now() + CVE_LOOKUP_BUDGET_MS;
     for (const [cveId, matchedAlerts] of orderedMatches) {
       const publishedAt = await getCvePublishedAt(cveId, lookupsEndAt);
@@ -1444,7 +1445,7 @@ export function createNotificationService(options: NotificationServiceOptions): 
   function forgetOldCveLookups(): void {
     const now = Date.now();
     for (const [cveId, retryAt] of unlistedCves) if (retryAt <= now) unlistedCves.delete(cveId);
-    for (const [cveId, failedAt] of failedCves) if (failedAt + FAILED_CVE_MEMORY_MS <= now) failedCves.delete(cveId);
+    for (const [cveId, askedAt] of undatedCves) if (askedAt + UNDATED_CVE_MEMORY_MS <= now) undatedCves.delete(cveId);
   }
 
   async function getCvePublishedAt(cveId: string, lookupsEndAt: number): Promise<Date | null> {
@@ -1477,16 +1478,17 @@ export function createNotificationService(options: NotificationServiceOptions): 
       const published = payload?.vulnerabilities?.[0]?.cve?.published;
       if (!published) {
         unlistedCves.set(cveId, Date.now() + UNLISTED_CVE_RETRY_MS);
+        undatedCves.set(cveId, Date.now());
         return null;
       }
       unlistedCves.delete(cveId);
-      failedCves.delete(cveId);
+      undatedCves.delete(cveId);
 
       await writeCache(() => database.upsertCveCacheEntry(cveId, published, new Date().toISOString()));
       return new Date(published);
     } catch (error) {
       cveLookupsPausedUntil = Date.now() + pauseMs;
-      failedCves.set(cveId, Date.now());
+      undatedCves.set(cveId, Date.now());
       console.error(`Failed to resolve ${cveId} from NVD:`, error);
       return null;
     }
