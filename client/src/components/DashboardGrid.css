@@ -1,0 +1,251 @@
+.dashboard-grid {
+    display: grid;
+    gap: 12px;
+}
+
+.dashboard-tile {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-radius: .5rem;
+}
+
+.dashboard-body {
+    position: relative;
+    min-width: 0;
+    height: var(--height, var(--default-height, auto));
+}
+
+.dashboard-tile:not([data-sized]) .dashboard-body {
+    flex-grow: 1;
+}
+
+.dashboard-chart {
+    --default-height: 390px;
+}
+
+/* Keep the row heights in step with the rows in StatCard, so that a card sized
+   by entries ends after a whole row. The 8px are the padding around the rows. */
+.dashboard-list[data-entries] {
+    --row-height: 40px;
+
+    .stat-scroll {
+        flex: none;
+        height: calc(var(--visible-entries) * var(--row-height) + 8px);
+    }
+}
+
+@media (width < 64rem) {
+    /* These rows have a second line. */
+    .dashboard-list[data-tile="scenarios"] { --row-height: 41.5px; }
+    .dashboard-list[data-tile="ips"] { --row-height: 48px; }
+}
+
+@media (width >= 64rem) {
+    .dashboard-list[data-entries] { --row-height: clamp(24px, 6vh - 27px, 44px); }
+}
+
+@media (width < 48rem) {
+    .dashboard-tile[data-tile="map"] { --default-height: clamp(280px, 55vw, 390px); }
+}
+
+.dashboard-auto, .dashboard-fit { container: dashboard / inline-size; }
+
+@media (40rem <= width < 64rem) {
+    .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dashboard-chart { grid-column: span 2; }
+
+    @container dashboard (width >= 50rem) {
+        .dashboard-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+        .dashboard-chart { grid-column: span 3; }
+        .dashboard-list { grid-column: span 2; }
+    }
+}
+
+@media (width >= 64rem) {
+    .dashboard-grid { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+    .dashboard-tile {
+        grid-column: span var(--span, 4);
+        grid-row: span var(--rows, 1);
+    }
+
+    /* A spanning card fills the tracks sized by its neighbours. Give empty
+       tracks a minimum as well, even when the last card spans several rows. */
+    .dashboard-grid:has([data-multiline]) { grid-auto-rows: minmax(120px, auto); }
+    .dashboard-tile[data-multiline] .dashboard-body { flex-grow: 1; }
+
+    .dashboard-chart { grid-column: span var(--span, 6); --default-height: clamp(300px, 36vh, 460px); }
+
+    /* The flex parent accounts for the header, notices, search and layout controls. */
+    .dashboard-fit {
+        flex: 1;
+        container-type: size;
+        min-height: 420px;
+    }
+
+    .dashboard-fit .dashboard-grid {
+        gap: 8px;
+        --charts: clamp(268px, 39cqh, 460px);
+        --lists: calc(100cqh - var(--charts) - 8px);
+    }
+
+    .dashboard-fit [data-charts="0"] { --lists: 100cqh; }
+    .dashboard-fit [data-charts="1"] .dashboard-chart { grid-column: span var(--span, 12); }
+    .dashboard-fit .dashboard-chart { --default-height: var(--charts); }
+    .dashboard-fit .dashboard-list { --default-height: calc((var(--lists) - 8px) / 2); }
+
+    /* Six lists need about 200px each, including gaps. Clamp saved widths
+       only while space is limited so expanding the dashboard restores them. */
+    @container dashboard (width < 75rem) {
+        .dashboard-list { grid-column: span max(4, var(--span, 4)); }
+    }
+
+    @container dashboard (width >= 75rem) and (height < 810px) {
+        .dashboard-fit .dashboard-list {
+            grid-column: span var(--span, 2);
+            --default-height: var(--lists);
+        }
+    }
+
+    .dashboard-grid[data-columns] {
+        --tracks: var(--columns);
+        grid-template-columns: repeat(var(--tracks), minmax(0, 1fr));
+    }
+
+    @container dashboard (width < 75rem) {
+        .dashboard-grid[data-columns] { --tracks: min(3, var(--columns)); }
+    }
+
+    .dashboard-grid[data-columns] > .dashboard-tile[data-tile] {
+        grid-column: span min(var(--tracks), var(--span, 1));
+    }
+
+    /* Distribute the available height across the requested rows. Extra
+       cards flow into additional tracks instead of being clipped. */
+    .dashboard-grid[data-rows] {
+        height: 100cqh;
+        grid-template-rows: repeat(var(--row-count), minmax(min-content, 1fr));
+        grid-auto-rows: minmax(120px, auto);
+    }
+
+    .dashboard-grid[data-rows] .dashboard-tile:not([data-sized]) .dashboard-body {
+        flex: 1 1 0;
+        height: 0;
+        min-height: 120px;
+    }
+
+    .dashboard-grid[data-rows] .dashboard-chart:not([data-sized]) .dashboard-body {
+        min-height: 268px;
+    }
+
+    .dashboard-list .dashboard-body { container: tile / inline-size; }
+    .dashboard-fit .dashboard-list:not([data-entries]) .dashboard-body { container-type: size; }
+    .dashboard-fit .activity-header { padding: 4px 10px; }
+    .dashboard-fit .activity-content { padding-top: 4px; gap: 4px; }
+    .dashboard-fit .activity-content h3 { font-size: 20px; line-height: 24px; }
+    .dashboard-fit .dashboard-list:not([data-entries]) .stat-heading { padding-block: 0; }
+    .dashboard-fit .dashboard-list:not([data-entries]) .stat-heading h3 { min-height: 28px; }
+    .dashboard-fit .dashboard-list:not([data-entries]) .stat-rows { padding-block: 0; }
+    .dashboard-fit .dashboard-list .dashboard-preview { --list-inset: 48px; }
+    .dashboard-fit .dashboard-list:not([data-entries]) .stat-row {
+        min-height: clamp(18px, calc((100cqh - var(--list-inset, 40px)) / var(--entries)), 44px);
+        padding-block: 0;
+    }
+
+    @container tile (width < 260px) {
+        .stat-heading { padding-inline: 6px; }
+        .stat-heading h3 { font-size: 13px; gap: 4px; }
+        .stat-heading svg { width: 15px; }
+        .stat-row { gap: 4px; padding-inline: 6px; }
+        .stat-row .stat-rank { width: 18px; font-size: 10px; }
+        .stat-row .stat-secondary { display: none; }
+        .stat-row span { font-size: 12px; }
+    }
+
+    @container tile (width < 215px) {
+        .stat-row .stat-rank, .stat-row .fi { display: none; }
+        .stat-row .stat-percent { width: auto; font-size: 10px; }
+        .stat-row .stat-count { flex-direction: column; align-items: flex-end; gap: 0; line-height: 10px; }
+        .stat-count span { line-height: 10px; }
+    }
+}
+
+/* Swap the inactive card header for the editor without adding a second row. */
+.dashboard-body:has(> .dashboard-edit-header) {
+    display: flex;
+    flex-direction: column;
+}
+
+.dashboard-preview :is(.stat-heading, .activity-header, .map-header) {
+    display: none;
+}
+
+.dashboard-preview :has(> :is(.stat-heading, .activity-header, .map-header)) {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    border-top: 0;
+}
+
+.dashboard-edit-header {
+    container: editor / inline-size;
+}
+
+.dashboard-edit-header .dashboard-size {
+    width: auto;
+    padding-inline: 8px;
+}
+
+@container editor (width < 340px) {
+    .dashboard-edit-header .dashboard-size { padding-inline: 0; width: 28px; }
+    .dashboard-size span { display: none; }
+    .dashboard-edit-header .dashboard-tool { width: 28px; }
+}
+
+@container editor (width < 250px) {
+    .dashboard-edit-header .dashboard-tool { width: 24px; height: 28px; }
+    .dashboard-edit-header > span { display: none; }
+    .dashboard-edit-header [draggable] { gap: 2px; padding: 0; }
+    .dashboard-edit-header h3 {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: 12px;
+        line-height: 14px;
+    }
+}
+
+.dashboard-resize::after {
+    content: "";
+    position: absolute;
+    inset: 5px 4px 4px 5px;
+    background: linear-gradient(135deg, transparent 46%, currentColor 46% 56%, transparent 56% 70%, currentColor 70% 80%, transparent 80%);
+}
+
+/* On phones the same text becomes a tooltip on hover, focus or touch. */
+@media (width < 40rem) {
+    .dashboard-control-label {
+        display: none;
+        position: absolute;
+        z-index: 20;
+        inset-inline-start: 0;
+        bottom: calc(100% + 6px);
+        width: max-content;
+        max-width: min(45vw, 16rem);
+        padding: 5px 8px;
+        border-radius: 6px;
+        background: var(--color-gray-700);
+        color: white;
+        pointer-events: none;
+    }
+
+    @media (hover: hover) {
+        .dashboard-control:hover .dashboard-control-label { display: block; }
+    }
+
+    .dashboard-control:is(:focus-visible, :active) .dashboard-control-label,
+    .dashboard-control[role="img"]:focus .dashboard-control-label {
+        display: block;
+    }
+}

@@ -1043,7 +1043,9 @@ export function Decisions() {
         loadDecisionsRef.current = loadDecisions;
     }, [loadDecisions]);
 
-    useEffect(() => {
+    // The last row can intersect before passive effects run. Pagination must
+    // see the rows from the same commit as the observed element.
+    useLayoutEffect(() => {
         loadedDecisionsRef.current = decisions;
     }, [decisions]);
 

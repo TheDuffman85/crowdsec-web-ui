@@ -411,6 +411,7 @@ Supported dashboard filters: `instance`, `q`, `decision_q`, `country`, `scenario
 - The optional `X-Dashboard-Client` request header names the calling tab or script (up to 64 characters). A request cancels unfinished statistics that only the same client asked for earlier. Send different values to load several filter combinations at the same time.
 - `simulation` accepts `all`, `live`, or `simulated`.
 - `granularity=hour` returns hourly buckets. Any other value uses daily buckets. The dashboard filters events before grouping them, so a partial day contributes only matching events. The `unfiltered*` slider series ignore the selected date range.
+- Each `top*` list returns up to 50 entries, highest count first.
 - `q` uses alert structured-search semantics and controls the filtered alert count, top lists, map data, and alert history.
 - `decision_q` uses decision structured-search semantics and controls the filtered active-decision count and decision history. When omitted, it falls back to `q` for compatibility.
 - The browser sends separate alert and decision queries from the same persisted Quick Filter state. Filtered Dashboard counts therefore match the corresponding paginated list totals, including default active-only and duplicate-hiding behavior on Decisions.

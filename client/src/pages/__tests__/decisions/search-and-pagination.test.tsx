@@ -2,7 +2,7 @@ import { createDeferred, flushDecisionSearchDebounce, installControlledIntersect
 import { describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { StrictMode } from 'react';
+import { Profiler, StrictMode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import * as api from '../../../lib/api';
 import { Decisions } from '../../Decisions';
@@ -238,6 +238,34 @@ describe('Decisions page search and pagination', () => {
       expect(summary()).toContain('Showing 110 of 110 decisions');
       await wait(5_000);
       expect(summary()).toContain('Showing 105 of 105 decisions');
+    });
+
+    test('requests page two when the last row intersects as soon as the first page commits', async () => {
+      const intersect = installControlledIntersectionObserver();
+      const decisions = range(1, 51).map(id => ({
+        id, value: `10.1.0.${id}`, created_at: new Date().toISOString(),
+        expired: false, is_duplicate: false,
+        detail: { origin: 'manual', expiration: new Date(Date.now() + 600_000).toISOString() },
+      }));
+      fetchPage().mockReset().mockImplementation(async (page, size) => toPaginatedDecisions(decisions, page, size));
+
+      // Fire once after refs attach, before passive effects run.
+      let scrolled = false;
+      render(
+        <MemoryRouter initialEntries={['/decisions?expires_within=15m']}>
+          <Profiler id="decisions" onRender={() => {
+            if (scrolled || !screen.queryByText('10.1.0.50')) return;
+            scrolled = true;
+            intersect();
+          }}>
+            <Decisions />
+          </Profiler>
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => expect(fetchPage().mock.calls.length).toBeGreaterThan(1));
+      expect(fetchPage().mock.calls.map(([page]) => page)).toEqual([1, 2]);
+      await waitFor(() => expect(shownIds()).toEqual(range(1, 51)));
     });
 
     test('reads an earlier page when rows expire while the next one is requested', async () => {

@@ -18,15 +18,20 @@ function getStatCard(heading: HTMLElement): HTMLElement {
   return card as HTMLElement;
 }
 
+function getCountryRow(name: string) {
+  const countries = getStatCard(screen.getByRole('heading', { name: 'Top Countries' }));
+  return within(countries).getByText(name);
+}
+
 describe('Dashboard filters and drilldowns', () => {
-  test('numbers each top list independently in display order', async () => {
+  test('shows all six top lists together with independent rankings', async () => {
     fetchDashboardStatsMock.mockResolvedValue({
       ...buildDashboardStatsResponse(),
       topTargets: [{ label: 'ssh', count: 6 }, { label: 'http', count: 3 }],
     });
     render(<MemoryRouter><Dashboard /></MemoryRouter>);
 
-    for (const name of ['Top Countries', 'Top Scenarios', 'Top AS', 'Top Targets']) {
+    for (const name of ['Top Countries', 'Top Scenarios', 'Top AS', 'Top IPs', 'Top Targets', 'Top Machines']) {
       const card = getStatCard(await screen.findByRole('heading', { name }));
       expect(within(card).getByRole('button', { name: /^#1 / })).toBeVisible();
     }
@@ -82,15 +87,23 @@ describe('Dashboard filters and drilldowns', () => {
     expect(searchButton.compareDocumentPosition(filtersButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await waitFor(() => expect(chartSpy).toHaveBeenCalled());
     const topCountriesHeading = screen.getByRole('heading', { name: 'Top Countries' });
+    expect(screen.queryByRole('group', { name: 'Percentage basis' })).toBeNull();
+    const edit = screen.getByRole('button', { name: 'Edit Mode' });
+    expect(statisticsHeading.nextElementSibling).toBe(edit);
+    expect(edit).toHaveAttribute('title', 'Edit Mode');
+    expect(edit).toHaveTextContent(/^$/);
+    await userEvent.click(edit);
     const basisGroup = screen.getByRole('group', { name: 'Percentage basis' });
     // The basis applies to every top list, so it precedes them instead of sitting in one card.
     expect(topCountriesHeading.parentElement).not.toContainElement(basisGroup);
     expect(basisGroup.compareDocumentPosition(topCountriesHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(basisGroup).toHaveTextContent('Percentage basis');
+    expect(within(basisGroup).getByRole('img', { name: 'Percentage basis' })).toHaveTextContent('Percentage basis');
     expect(screen.getByRole('button', { name: 'Global' })).toHaveAttribute('aria-pressed', 'true');
     expect(chartSpy.mock.calls.at(-1)?.[0]).not.toHaveProperty('percentageBasis');
     await userEvent.click(screen.getByRole('button', { name: 'Filtered' }));
     expect(screen.getByRole('button', { name: 'Filtered' })).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.queryByRole('group', { name: 'Percentage basis' })).toBeNull();
     expect(localStorage.getItem('dashboard_percentage_basis')).toBe('filtered');
     expect(screen.queryByRole('button', { name: 'Simulation' })).not.toBeInTheDocument();
     await openSimulationQuickFilter();
@@ -274,7 +287,7 @@ describe('Dashboard filters and drilldowns', () => {
     );
 
     await screen.findByText('Top Countries');
-    await user.click(screen.getByText('Germany'));
+    await user.click(getCountryRow('Germany'));
     await user.click(screen.getByRole('button', { name: 'Expand search' }));
 
     expect(screen.getByPlaceholderText('Search')).toHaveValue('country=DE');
@@ -355,7 +368,7 @@ describe('Dashboard filters and drilldowns', () => {
     );
 
     await screen.findByText('Top Countries');
-    await user.click(screen.getByText('Germany'));
+    await user.click(getCountryRow('Germany'));
     await waitFor(() => expect(fetchDashboardStatsMock).toHaveBeenCalledWith(
       expect.objectContaining({ country: 'DE', q: 'country=DE', decision_q: 'country=DE' }),
       expect.any(Object),
@@ -382,7 +395,7 @@ describe('Dashboard filters and drilldowns', () => {
     });
   });
 
-  test('switches the top AS card to top IPs and filters by the selected IP', async () => {
+  test('filters by the selected IP and shows its country', async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
@@ -390,16 +403,8 @@ describe('Dashboard filters and drilldowns', () => {
       </MemoryRouter>,
     );
 
-    const asCard = getStatCard(await screen.findByRole('heading', { name: 'Top AS' }));
-    const groupBy = within(asCard).getByRole('group', { name: 'Group by' });
-    expect(within(groupBy).getByRole('button', { name: 'AS' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.queryByText('1.2.3.4')).not.toBeInTheDocument();
-
-    await user.click(within(groupBy).getByRole('button', { name: 'IP' }));
-    expect(screen.getByRole('heading', { name: 'Top IPs' })).toBeInTheDocument();
-    expect(screen.queryByText('Hetzner')).not.toBeInTheDocument();
-    expect(localStorage.getItem('dashboard_top_source_mode')).toBe('ip');
-    const ipRow = screen.getByText('1.2.3.4').closest('.cursor-pointer');
+    const ipCard = getStatCard(await screen.findByRole('heading', { name: 'Top IPs' }));
+    const ipRow = within(ipCard).getByText('1.2.3.4').closest('.cursor-pointer');
     expect(ipRow).not.toBeNull();
     expect(within(ipRow as HTMLElement).getByText('Germany')).toBeInTheDocument();
 
@@ -414,7 +419,7 @@ describe('Dashboard filters and drilldowns', () => {
     });
   });
 
-  test('switches the top targets card to top machines and filters by the selected machine', async () => {
+  test('filters by the selected machine ID', async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
@@ -422,17 +427,8 @@ describe('Dashboard filters and drilldowns', () => {
       </MemoryRouter>,
     );
 
-    const targetCard = getStatCard(await screen.findByRole('heading', { name: 'Top Targets' }));
-    const groupBy = within(targetCard).getByRole('group', { name: 'Group by' });
-    expect(within(groupBy).getByRole('button', { name: 'Targets' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.queryByText('web-01')).not.toBeInTheDocument();
-
-    await user.click(within(groupBy).getByRole('button', { name: 'Machines' }));
-    expect(screen.getByRole('heading', { name: 'Top Machines' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Top Targets' })).not.toBeInTheDocument();
-    expect(localStorage.getItem('dashboard_top_target_mode')).toBe('machine');
-
-    await user.click(screen.getByText('web-01'));
+    const machineCard = getStatCard(await screen.findByRole('heading', { name: 'Top Machines' }));
+    await user.click(within(machineCard).getByText('web-01'));
     await waitFor(() => expect(fetchDashboardStatsMock).toHaveBeenCalledWith(
       expect.objectContaining({ q: 'machine=web-01-id' }),
       expect.any(Object),
@@ -448,7 +444,6 @@ describe('Dashboard filters and drilldowns', () => {
     ['machine alias from a typed query', 'web-01'],
   ])('matches and clears a stored %s on the top machines card', async (_description, storedValue) => {
     const user = userEvent.setup();
-    localStorage.setItem('dashboard_top_target_mode', 'machine');
     localStorage.setItem(QUICK_FILTERS_STORAGE_KEY, JSON.stringify({
       selections: {
         machine: { included: [storedValue], excluded: [] },
@@ -725,7 +720,7 @@ describe('Dashboard filters and drilldowns', () => {
 
     await waitFor(() => expect(screen.getByText('Top Countries')).toBeInTheDocument());
 
-    await userEvent.click(screen.getByText('Germany'));
+    await userEvent.click(getCountryRow('Germany'));
     await userEvent.click(screen.getByText('ssh-bf'));
     await userEvent.click(screen.getByText('Hetzner'));
     await userEvent.click(screen.getAllByText('ssh')[0]);

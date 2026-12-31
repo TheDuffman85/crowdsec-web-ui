@@ -111,10 +111,10 @@ export function Layout() {
 
             <main
                 data-scroll-container
-                className={`flex-1 relative w-full z-0 isolate overflow-auto transition-[padding] duration-300 ease-in-out ${isMenuOpen ? 'lg:pl-60' : 'lg:pl-16'} ${isMenuOpen ? 'lg:overflow-auto overflow-hidden touch-none lg:touch-auto' : ''}`}
+                className={`${isDashboard ? 'flex flex-col' : ''} flex-1 relative w-full z-0 isolate overflow-auto transition-[padding] duration-300 ease-in-out ${isMenuOpen ? 'lg:pl-60' : 'lg:pl-16'} ${isMenuOpen ? 'lg:overflow-auto overflow-hidden touch-none lg:touch-auto' : ''}`}
             >
                 <div ref={pageTopRef} className="pointer-events-none absolute left-0 top-80 h-px w-px" aria-hidden="true" />
-                <header className="sticky top-0 z-30 flex min-h-14 items-center gap-x-3 border-b border-gray-200 bg-white px-4 py-2 max-sm:gap-x-1.5 max-[380px]:px-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800">
+                <header className="sticky top-0 z-30 flex shrink-0 min-h-14 items-center gap-x-3 border-b border-gray-200 bg-white px-4 py-2 max-sm:gap-x-1.5 max-[380px]:px-2 sm:min-h-[67px] lg:px-7 dark:border-gray-700 dark:bg-gray-800">
                     <button
                         onClick={toggleMenu}
                         className="-ml-2 rounded-lg p-2 hover:bg-gray-100 lg:hidden dark:hover:bg-gray-700"
@@ -133,7 +133,7 @@ export function Layout() {
                             : <LastRefresh compactOnMobile className="flex items-center gap-1 text-xs text-gray-600 md:gap-2 dark:text-gray-300" />}
                     </div>
                 </header>
-                <div className="p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3">
+                <div className={`${isDashboard ? 'flex flex-1 flex-col' : ''} p-4 lg:p-7 lg:[@media(max-height:850px)]:py-3`}>
                     {(isDashboard || location.pathname === '/alerts') && <BlockedAlertDeletionsNotice />}
                     {showsSyncWarning && <SyncIncompleteNotice />}
                     <Outlet />
