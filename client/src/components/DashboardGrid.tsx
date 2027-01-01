@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Check, ChevronDown, Eye, EyeOff, GripVertical, Maximize, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { AlignVerticalJustifyCenter, ArrowDown, ArrowUp, Check, ChevronDown, Eye, EyeOff, GripVertical, Maximize, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import { FloatingMenu } from './ui/FloatingMenu';
 import './DashboardGrid.css';
@@ -8,20 +8,19 @@ const titles = {
     activity: 'components.dashboardCharts.activityHistory',
     map: 'components.worldMap.title',
     countries: 'pages.dashboard.topCountries',
-    scenarios: 'pages.dashboard.topScenarios',
     as: 'pages.dashboard.topAs',
+    scenarios: 'pages.dashboard.topScenarios',
     ips: 'pages.dashboard.topIps',
     targets: 'pages.dashboard.topTargets',
     machines: 'pages.dashboard.topMachines',
 };
 type CardId = keyof typeof titles;
-/** Pixels, or the number of list entries that fit without scrolling. */
+/** Numeric heights are only for layouts saved by the old pixel-based editor. */
 type Height = number | `entries-${number}`;
 type Tile = { id: CardId; hidden: boolean; width?: number; height?: Height; rowSpan?: number };
 type Layout = { fit: boolean; tiles: Tile[]; columns?: number; rows?: number; entries?: number };
 const storageKey = 'dashboard_layout_v1';
 const ids = Object.keys(titles) as CardId[];
-const defaults: Layout = { fit: false, tiles: ids.map(id => ({ id, hidden: false })) };
 const isChart = (id: CardId) => id === 'activity' || id === 'map';
 const gridOptions = {
     columns: [1, 2, 3, 4, 5, 6],
@@ -31,12 +30,44 @@ const rowSpans = [1, 2, 3, 4];
 // The statistics API returns up to 50 entries per list.
 const entryOptions = [5, 10, 15, 20, 25, 50];
 const defaultEntries = 10;
+const defaultColumns = 5;
+const defaults: Layout = {
+    fit: false,
+    columns: defaultColumns,
+    tiles: ids.map(id => ({
+        id,
+        hidden: false,
+        width: toWidth(isChart(id) ? 2 : 1, defaultColumns),
+        height: `entries-${defaultEntries}`,
+    })),
+};
+
+// Keep saved widths in twelfths so switching grids preserves the original proportions.
+function toWidth(span: number, columns = 12) {
+    return Math.round(span * 12 / columns);
+}
+
 const widths = (id: CardId) => [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].filter(n => !isChart(id) || n >= 4);
-const heights = (id: CardId) => [120, 160, 200, 240, 280, 320, 360, 400, 480, 560, 640, 800].filter(h => id !== 'activity' || h >= 280);
-const heightOptions = (id: CardId): Height[] => isChart(id)
-    ? heights(id)
-    : [...entryOptions.map(n => `entries-${n}` as const), ...heights(id)];
+const legacyHeights = [120, 160, 200, 240, 280, 320, 360, 400, 480, 560, 640, 800];
+const minRows = (id: CardId) => id === 'activity' ? 10 : 3;
+const maxRows = 50;
 const heightEntries = (height?: Height) => typeof height === 'string' ? Number(height.slice('entries-'.length)) : undefined;
+
+function validHeight(id: CardId, height: Height) {
+    if (typeof height === 'number') return legacyHeights.includes(height) && (id !== 'activity' || height >= 280);
+    const count = heightEntries(height);
+    return count !== undefined && Number.isInteger(count) && count >= minRows(id) && count <= maxRows && height === `entries-${count}`;
+}
+
+function heightOptions(id: CardId, height?: Height): Height[] {
+    const count = heightEntries(height);
+    const rows = entryOptions.filter(n => n >= minRows(id));
+    // Include the current drag size without listing every possible row count.
+    if (count && !rows.includes(count)) rows.push(count);
+    const options = rows.sort((a, b) => a - b).map<Height>(n => `entries-${n}`);
+    if (typeof height === 'number') options.unshift(height);
+    return options;
+}
 
 function nearest(options: number[], value: number) {
     return options.reduce((best, option) => Math.abs(option - value) < Math.abs(best - value) ? option : best);
@@ -53,7 +84,7 @@ function loadLayout(): Layout {
             && value.tiles.every(({ id, hidden, width, height, rowSpan }) => typeof hidden === 'boolean'
                 && (rowSpan === undefined || rowSpans.includes(rowSpan))
                 && (width === undefined || Number.isInteger(width) && width >= 2 && width <= 12)
-                && (height === undefined || heightOptions(id).includes(height)))) return value;
+                && (height === undefined || validHeight(id, height)))) return value;
     } catch {
         // Ignore invalid or unavailable browser storage.
     }
@@ -108,8 +139,10 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
     const [draft, setDraft] = useState<Layout | null>(null);
     const [dragging, setDragging] = useState<CardId | null>(null);
     const [over, setOver] = useState<CardId | null>(null);
+    const grid = useRef<HTMLDivElement>(null);
     const resize = useRef<{
         x: number; y: number; width: number; height: number; column: number; towardsEnd: 1 | -1;
+        rowHeight: number;
         initialWidth?: number; initialHeight?: Height; initialRows?: number;
     } | null>(null);
     const layout = draft ?? saved;
@@ -122,32 +155,50 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
         : undefined);
     const columnOptions = columns ? gridOptions.columns.slice(0, columns) : undefined;
 
-    // Keep saved widths in twelfths so switching grids preserves the original proportions.
-    function toWidth(span: number) {
-        return Math.round(span * 12 / (columns ?? 12));
+    // Measure when the size menu opens or a span changes. The browser has
+    // already resolved responsive column limits and placed spanning cards.
+    const [row, setRow] = useState<Tile[]>([]);
+    const measureRow = useCallback((menu: HTMLDivElement | null) => {
+        if (!menu || !grid.current) return;
+        const cards = Array.from(grid.current.querySelectorAll<HTMLElement>('.dashboard-tile:not([data-multiline])'));
+        const top = cards.find(card => card.dataset.tile === menu.dataset.sizeFor)?.offsetTop;
+        const ids = cards.filter(card => card.offsetTop === top).map(card => card.dataset.tile);
+        setRow(layout.tiles.filter(tile => ids.includes(tile.id)));
+    }, [layout.tiles]);
+
+    function applyHeight(height: Height) {
+        setDraft({
+            ...layout,
+            tiles: layout.tiles.map(tile => row.includes(tile) ? { ...tile, height, rowSpan: undefined } : tile),
+        });
     }
 
     function toSpan(id: CardId, width: number) {
         return columns ? Math.max(1, Math.round(width * columns / 12)) : nearest(widths(id), width);
     }
 
+    const pairedCharts = columns === defaultColumns && visible.length >= 2 && visible.every(({ id, width }, index) =>
+        isChart(id) === (index < 2) && (width ? toSpan(id, width) : 1) === (index < 2 ? 2 : 1));
+
     function update(id: CardId, changes: Partial<Omit<Tile, 'id'>>) {
         setDraft({ ...layout, tiles: layout.tiles.map(tile => tile.id === id ? { ...tile, ...changes } : tile) });
     }
 
-    function renderSizeMenu({ id, width, rowSpan, height }: Tile) {
+    function renderSizeMenu(tile: Tile) {
+        const { id, width, rowSpan, height } = tile;
+        const matched = row.every(card => card.height === height);
         return (
             <FloatingMenu dialogTitle={t(titles[id])} label={t('pages.dashboard.size')}
                 triggerClassName={iconButton + ' dashboard-size gap-1.5 text-xs font-medium aria-expanded:bg-primary-100 aria-expanded:text-primary-700 dark:aria-expanded:bg-primary-900/40 dark:aria-expanded:text-primary-300'}
                 trigger={<><SlidersHorizontal size={15} /><span>{t('pages.dashboard.size')}</span></>}>
                 {() => (
-                    <div className="space-y-3 px-2 py-3">
+                    <div ref={measureRow} data-size-for={id} className="space-y-3 px-2 py-3">
                         <GridSelect card
                             label={t('pages.dashboard.columnSpan')}
                             value={width && toSpan(id, width)}
                             options={columnOptions ?? widths(id)}
                             format={n => `${n}/${columns ?? 12} (${Math.round(n / (columns ?? 12) * 100)}%)`}
-                            onChange={span => update(id, { width: span && toWidth(span) })}
+                            onChange={span => update(id, { width: span && toWidth(span, columns) })}
                         />
                         <GridSelect card
                             label={t('pages.dashboard.rowSpan')}
@@ -158,10 +209,17 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                         <GridSelect card desktopOnly={false}
                             label={t('pages.dashboard.height')}
                             value={height}
-                            options={heightOptions(id)}
-                            format={option => typeof option === 'number' ? `${option}px` : t('pages.allowlists.entryCount', { count: heightEntries(option)! })}
+                            options={heightOptions(id, height)}
+                            format={option => typeof option === 'number' ? t('pages.dashboard.customHeight') : t('pages.dashboard.listRows', { count: heightEntries(option)! })}
                             onChange={value => update(id, { height: value, rowSpan: undefined })}
                         />
+                        {typeof height === 'string' && row.length > 1 && row.every(card => validHeight(card.id, height)) && (
+                            <button type="button" className={button + ' w-full text-primary-700 disabled:opacity-60 dark:text-primary-300'}
+                                disabled={matched} onClick={() => applyHeight(height)}>
+                                {matched ? <Check size={15} /> : <AlignVerticalJustifyCenter size={15} />}
+                                {t(matched ? 'pages.dashboard.heightsMatched' : 'pages.dashboard.applyHeight')}
+                            </button>
+                        )}
                     </div>
                 )}
             </FloatingMenu>
@@ -240,9 +298,10 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                 </div>
             )}
             <div className={layout.rows || (layout.fit && !columns) ? 'dashboard-fit' : 'dashboard-auto'}>
-                <div className="dashboard-grid"
+                <div ref={grid} className="dashboard-grid"
                     data-charts={visible.filter(tile => isChart(tile.id)).length}
                     data-columns={columns}
+                    data-paired-charts={pairedCharts || undefined}
                     data-rows={layout.rows}
                     style={{ '--columns': columns, '--row-count': layout.rows, '--entries': entries } as CSSProperties}
                 >
@@ -254,7 +313,7 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                         const style = {
                             '--span': width && toSpan(id, width),
                             '--rows': rowSpan,
-                            '--height': height && (visibleEntries ? 'auto' : `${height}px`),
+                            '--height': typeof height === 'number' ? `${height}px` : undefined,
                             '--visible-entries': visibleEntries,
                         } as CSSProperties;
                         return (
@@ -297,17 +356,19 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                                     {editing && (
                                         <span
                                             aria-hidden="true"
-                                            className="dashboard-resize absolute bottom-0 end-0 hidden size-5 touch-none cursor-nwse-resize rtl:-scale-x-100 rtl:cursor-nesw-resize text-gray-400 hover:text-primary-500 lg:block"
+                                            className="dashboard-resize absolute bottom-0 end-0 hidden size-5 touch-none cursor-nwse-resize rtl:after:-scale-x-100 rtl:cursor-nesw-resize text-gray-400 hover:text-primary-500 lg:block"
                                             onPointerDown={event => {
                                                 const body = event.currentTarget.parentElement!;
-                                                const grid = body.closest<HTMLElement>('.dashboard-grid')!;
-                                                const { columnGap, direction, gridTemplateColumns } = getComputedStyle(grid);
+                                                const { columnGap, direction, gridTemplateColumns } = getComputedStyle(grid.current!);
                                                 const gap = parseFloat(columnGap);
+                                                const style = getComputedStyle(body);
                                                 resize.current = {
                                                     x: event.clientX, y: event.clientY,
                                                     initialWidth: width, initialHeight: height, initialRows: rowSpan,
-                                                    width: body.clientWidth + gap, height: body.clientHeight,
-                                                    column: (grid.clientWidth + gap) / gridTemplateColumns.split(' ').length,
+                                                    width: body.clientWidth + gap,
+                                                    height: body.clientHeight - parseFloat(style.getPropertyValue('--dashboard-list-inset')),
+                                                    rowHeight: parseFloat(style.getPropertyValue('--dashboard-row-height')),
+                                                    column: (grid.current!.clientWidth + gap) / gridTemplateColumns.split(' ').length,
                                                     towardsEnd: direction === 'rtl' ? -1 : 1,
                                                 };
                                                 event.currentTarget.setPointerCapture(event.pointerId);
@@ -317,14 +378,22 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                                                 if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
                                                 const dx = (event.clientX - start.x) * start.towardsEnd;
                                                 const dy = event.clientY - start.y;
+                                                const rows = Math.round((start.height + dy) / start.rowHeight);
+                                                const vertical = Math.abs(dy) >= 8 && Number.isFinite(rows);
                                                 update(id, {
-                                                    width: Math.abs(dx) < 8 ? start.initialWidth : toWidth(nearest(columnOptions ?? widths(id), (start.width + dx) / start.column)),
-                                                    rowSpan: Math.abs(dy) < 8 ? start.initialRows : undefined,
-                                                    height: Math.abs(dy) < 8 ? start.initialHeight : nearest(heights(id), start.height + dy),
+                                                    width: Math.abs(dx) < 8 ? start.initialWidth : toWidth(nearest(columnOptions ?? widths(id), (start.width + dx) / start.column), columns),
+                                                    rowSpan: vertical ? undefined : start.initialRows,
+                                                    height: vertical ? `entries-${Math.max(minRows(id), Math.min(maxRows, rows))}` : start.initialHeight,
                                                 });
                                             }}
                                             onLostPointerCapture={() => { resize.current = null; }}
-                                        />
+                                        >
+                                            {visibleEntries && (
+                                                <span className="pointer-events-none absolute bottom-full end-full hidden whitespace-nowrap rounded-md bg-gray-900 px-2 py-1 text-xs text-white shadow-sm dark:bg-gray-100 dark:text-gray-900">
+                                                    {t('pages.dashboard.listRows', { count: visibleEntries })}
+                                                </span>
+                                            )}
+                                        </span>
                                     )}
                                 </div>
                             </div>
