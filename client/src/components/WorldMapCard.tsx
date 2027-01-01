@@ -31,7 +31,11 @@ const MAP_INSTANCE_LAYER_STORAGE_KEY = 'crowdsec-web-ui:dashboard:map-instance-l
 // Attack, allowlist and instance dots share one size.
 const MAP_MARKER_RADIUS = 3;
 // Lowest to highest alert intensity.
-const COUNTRY_ALERT_COLORS = ['#ffa59c', '#ff8a81', '#ff6b63', '#f94a4b', '#e32934', '#bd1026'];
+const COUNTRY_ALERT_COLORS = [
+    '#ffc6c0', '#ffb5ad', '#ffa49b', '#ff9289',
+    '#ff8078', '#ff6862', '#fb504f', '#f53d43',
+    '#eb2e39', '#dd2132', '#ce172c', '#bd1026',
+];
 const ATTACK_MARKER_COLOR = '#e00018';
 const ALLOWLIST_MARKER_COLOR = '#16a34a';
 const ALLOWLIST_FLAGGED_RING_COLOR = ATTACK_MARKER_COLOR;
@@ -509,8 +513,9 @@ function loadGeoFeatures(): Promise<GeoFeature[]> {
  * nearly every other country into the lowest color step. A log scale spreads them out.
  */
 function getAlertIntensity(count: number, maxCount: number): number {
-    if (count <= 0 || maxCount <= 0) return 0;
-    return Math.log1p(count) / Math.log1p(maxCount);
+    // Anchor one alert to the lightest shade, even when it is the only alert.
+    if (count <= 1 || maxCount <= 1) return 0;
+    return Math.log(count) / Math.log(maxCount);
 }
 
 function getFeatureCountryCode(feature: ChoroplethBoundFeature): string {

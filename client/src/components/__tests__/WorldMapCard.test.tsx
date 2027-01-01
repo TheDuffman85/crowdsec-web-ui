@@ -187,8 +187,8 @@ describe('WorldMapCard', () => {
     render(
       <WorldMapCard
         data={[
-          { label: 'United States', countryCode: 'US', count: 999 },
-          { label: 'Germany', countryCode: 'DE', count: 9 },
+          { label: 'United States', countryCode: 'US', count: 1000 },
+          { label: 'Germany', countryCode: 'DE', count: 10 },
         ]}
         onCountrySelect={vi.fn()}
         selectedCountry={null}
@@ -199,6 +199,22 @@ describe('WorldMapCard', () => {
     const intensity = (id: string) => Number(map.querySelector(`[data-feature-id="${id}"]`)?.getAttribute('data-intensity'));
     expect(intensity('US')).toBe(1);
     expect(intensity('DE')).toBeCloseTo(1 / 3);
+  });
+
+  test.each([1, 1000])('uses the lightest shade for one alert when the maximum is %i', async (maxCount) => {
+    render(
+      <WorldMapCard
+        data={[
+          { label: 'United States', countryCode: 'US', count: maxCount },
+          { label: 'Germany', countryCode: 'DE', count: 1 },
+        ]}
+        onCountrySelect={vi.fn()}
+        selectedCountry={null}
+      />,
+    );
+
+    const map = await screen.findByTestId('choropleth');
+    expect(map.querySelector('[data-feature-id="DE"]')).toHaveAttribute('data-intensity', '0');
   });
 
   test('renders projected markers at aggregated source locations when animation is enabled', async () => {
