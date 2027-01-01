@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { AlignVerticalJustifyCenter, ArrowDown, ArrowUp, Check, ChevronDown, Eye, EyeOff, GripVertical, Maximize, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { AlignVerticalJustifyCenter, ArrowDown, ArrowUp, Check, ChevronDown, Columns3, Eye, EyeOff, GripVertical, List, Maximize, RotateCcw, Rows3, SlidersHorizontal } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import { FloatingMenu } from './ui/FloatingMenu';
 import './DashboardGrid.css';
@@ -104,6 +104,8 @@ const iconButton = 'dashboard-tool inline-flex size-8 shrink-0 items-center just
 
 interface GridSelectProps<TValue extends number | string> {
     label: string;
+    /** Shown before the label, and in place of it on phones. */
+    icon?: ReactNode;
     value?: TValue;
     options: TValue[];
     format?: (value: TValue) => string;
@@ -113,15 +115,21 @@ interface GridSelectProps<TValue extends number | string> {
     auto?: boolean;
 }
 
-function GridSelect<TValue extends number | string>({ label, value, options, format, onChange, card, desktopOnly = true, auto = true }: GridSelectProps<TValue>) {
+function GridSelect<TValue extends number | string>({ label, icon, value, options, format, onChange, card, desktopOnly = true, auto = true }: GridSelectProps<TValue>) {
     const { t } = useI18n();
     return (
         <label className={`flex min-w-0 items-center text-xs font-medium ${card
             ? 'justify-between gap-2 text-gray-600 dark:text-gray-300'
             : 'h-8 rounded-md border border-gray-200 bg-white text-gray-500 focus-within:outline-2 focus-within:outline-primary-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400'} ${desktopOnly ? 'max-lg:hidden' : ''}`}>
-            <span className={card ? '' : 'px-2'}>{label}</span>
+            {icon ? (
+                <span className="dashboard-control relative flex h-full items-center gap-1.5 px-2">
+                    {icon}
+                    <span className="dashboard-control-label">{label}</span>
+                </span>
+            ) : <span className={card ? '' : 'px-2'}>{label}</span>}
             <span className={`relative shrink-0 ${card ? 'w-32' : 'h-full border-s border-gray-200 dark:border-gray-600'}`}>
                 <select className={(card ? button + ' w-full' : 'h-full rounded-e-md bg-white ps-2.5 hover:bg-gray-50 focus:outline-none dark:bg-gray-800 dark:hover:bg-gray-700') + ' appearance-none pe-7 text-gray-900 dark:text-gray-100'}
+                    aria-label={label}
                     value={value ?? ''}
                     onChange={event => onChange(options.find(option => String(option) === event.target.value))}>
                     {auto && <option value="">{t('pages.dashboard.auto')}</option>}
@@ -256,6 +264,7 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                     {(['columns', 'rows'] as const).map(axis => (
                         <GridSelect key={axis}
                             label={t(`pages.dashboard.${axis}`)}
+                            icon={axis === 'columns' ? <Columns3 size={14} aria-hidden="true" /> : <Rows3 size={14} aria-hidden="true" />}
                             value={layout[axis]}
                             options={gridOptions[axis]}
                             onChange={value => setDraft({ ...layout, [axis]: value })}
@@ -274,6 +283,7 @@ export function DashboardGrid({ editing, renderCards, percentageControl, onSave,
                     <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 lg:ms-1 lg:border-s lg:border-gray-200 lg:ps-3 dark:border-gray-700">
                         <GridSelect desktopOnly={false} auto={false}
                             label={t('pages.dashboard.entries')}
+                            icon={<List size={14} aria-hidden="true" />}
                             value={entries}
                             options={entryOptions}
                             onChange={value => setDraft({ ...layout, entries: value })}
