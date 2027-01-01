@@ -23,7 +23,7 @@ RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-mintimeout 20000 \
     && npm config set fetch-retry-maxtimeout 120000 \
     && npm config set registry https://registry.npmjs.org/ \
-    && npm install -g pnpm@12.30.1
+    && npm install -g pnpm@12.31.0
 
 
 # ==========================================
@@ -64,7 +64,7 @@ RUN npm config set fetch-retries 5 \
     && npm config set fetch-retry-mintimeout 20000 \
     && npm config set fetch-retry-maxtimeout 120000 \
     && npm config set registry https://registry.npmjs.org/ \
-    && npm install -g pnpm@12.30.1
+    && npm install -g pnpm@12.31.0
 
 WORKDIR /app
 

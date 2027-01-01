@@ -11,7 +11,7 @@ Contributor setup, build metadata, verification, and implementation notes for Cr
 | Tool | Version |
 | --- | --- |
 | Node.js | `26.15.1` (LTS) |
-| pnpm | `12.30.1` |
+| pnpm | `12.31.0` |
 | CrowdSec | A reachable LAPI for normal development |
 
 ### Install dependencies
@@ -142,7 +142,7 @@ These values apply when building a local production bundle or container image.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BACKEND_URL` | `http://localhost:3000` | Vite proxy target for `/api`. |
-| `CROWDSEC_MTLS_IMAGE` | `crowdsecurity/crowdsec:v1.8.1` | Image used by the CrowdSec mTLS smoke test. |
+| `CROWDSEC_MTLS_IMAGE` | `crowdsecurity/crowdsec:v1.8.3` | Image used by the CrowdSec mTLS smoke test. |
 | `CROWDSEC_MTLS_KEEP` | `0` | Set to `1` to retain the disposable test container. |
 | `CROWDSEC_MTLS_CONTAINER` | Generated | Override the disposable container name. |
 
