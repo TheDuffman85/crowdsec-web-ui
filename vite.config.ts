@@ -7,17 +7,6 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-function dropFontsourceWoffFallback(): Plugin {
-  return {
-    name: 'drop-fontsource-woff-fallback',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!id.includes('/@fontsource/') || !/\.css(?:$|\?)/.test(id)) return null;
-      return { code: code.replace(/,\s*url\([^)]+\.woff\)\s*format\('woff'\)/g, ''), map: null };
-    },
-  };
-}
-
 const PRECOMPRESSED_FILE = /\.(?:js|css|json|svg)$/;
 const PRECOMPRESS_MIN_BYTES = 1024;
 
@@ -100,7 +89,7 @@ export default defineConfig({
     'import.meta.env.VITE_REPO_URL': JSON.stringify(APP_REPO_URL),
     'import.meta.env.VITE_BUILD_DATE': JSON.stringify(APP_BUILD_DATE),
   },
-  plugins: [dropFontsourceWoffFallback(), react(), tailwindcss(), precompressAssets()],
+  plugins: [react(), tailwindcss(), precompressAssets()],
   resolve: {
     alias: {
       '@shared': path.resolve(import.meta.dirname, 'shared'),

@@ -34,7 +34,7 @@ ensure_pnpm() {
 
     if ! command -v corepack >/dev/null 2>&1; then
         log "Error: neither 'pnpm' nor 'corepack' is installed."
-        log "Please install pnpm with: npm install -g pnpm@12.30.1"
+        log "Please install pnpm with: npm install -g pnpm@12.31.0"
         log "Alternatively, use Docker to run the containerized application."
         exit 1
     fi
@@ -50,7 +50,7 @@ EOF
 
     if ! pnpm --version >/dev/null 2>&1; then
         log "Error: failed to start pnpm via corepack."
-        log "Try: corepack enable && corepack prepare pnpm@12.30.1 --activate"
+        log "Try: corepack enable && corepack prepare pnpm@12.31.0 --activate"
         exit 1
     fi
 
