@@ -24,25 +24,54 @@
     --default-height: 390px;
 }
 
-/* Keep the row heights in step with the rows in StatCard, so that a card sized
-   by entries ends after a whole row. The 8px are the padding around the rows. */
-.dashboard-list[data-entries] {
-    --row-height: 40px;
-
-    .stat-scroll {
-        flex: none;
-        height: calc(var(--visible-entries) * var(--row-height) + 8px);
-    }
+/* Typed lengths give the resize handle the same computed dimensions as the
+   cards, including viewport-dependent row heights and the editor header. */
+@property --dashboard-row-height {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 40px;
 }
 
-@media (width < 64rem) {
-    /* These rows have a second line. */
-    .dashboard-list[data-tile="scenarios"] { --row-height: 41.5px; }
-    .dashboard-list[data-tile="ips"] { --row-height: 48px; }
+@property --dashboard-list-inset {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 51px;
+}
+
+/* Size the whole card, including the list heading, row padding and three
+   borders. Charts and empty lists get the same height as a full list. */
+.dashboard-tile {
+    --dashboard-row-height: 2.5rem;
+    --heading-height: 2.75rem;
+    --dashboard-list-inset: calc(var(--heading-height) + .5rem + 3px);
+}
+
+.dashboard-tile[data-entries] {
+    --height: calc(var(--visible-entries) * var(--dashboard-row-height) + var(--dashboard-list-inset));
+}
+
+.dashboard-tile[data-entries] .stat-row { min-height: var(--dashboard-row-height); }
+
+@media (width >= 64rem) and (height <= 850px) {
+    .dashboard-tile[data-entries] { --heading-height: 2rem; }
+}
+
+.dashboard-tile:has(.dashboard-edit-header) {
+    --heading-height: 2.5rem;
+}
+
+.dashboard-tile[data-entries] .dashboard-edit-header {
+    min-height: calc(var(--heading-height) + 2px);
+}
+
+@media (width < 40rem) {
+    /* Stacked cards can size their two-line labels independently. */
+    .dashboard-list[data-tile="scenarios"] { --dashboard-row-height: 41.5px; }
+    .dashboard-list[data-tile="ips"] { --dashboard-row-height: 48px; }
 }
 
 @media (width >= 64rem) {
-    .dashboard-list[data-entries] { --row-height: clamp(24px, 6vh - 27px, 44px); }
+    .dashboard-tile { --dashboard-row-height: clamp(24px, 6vh - 27px, 44px); }
 }
 
 @media (width < 48rem) {
@@ -52,6 +81,8 @@
 .dashboard-auto, .dashboard-fit { container: dashboard / inline-size; }
 
 @media (40rem <= width < 64rem) {
+    /* Allow two lines for IPs and scenarios even when beside other cards. */
+    .dashboard-tile[data-entries] { --dashboard-row-height: 3rem; }
     .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .dashboard-chart { grid-column: span 2; }
 
@@ -118,6 +149,14 @@
 
     .dashboard-grid[data-columns] > .dashboard-tile[data-tile] {
         grid-column: span min(var(--tracks), var(--span, 1));
+    }
+
+    /* Two double-width charts cannot share a three-column row. Keep them
+       side by side above the lists when the five-column layout narrows. */
+    @container dashboard (width < 75rem) {
+        .dashboard-grid[data-paired-charts] { --tracks: 6; }
+        .dashboard-grid[data-paired-charts] > .dashboard-chart[data-tile] { grid-column: span 3; }
+        .dashboard-grid[data-paired-charts] > .dashboard-list[data-tile] { grid-column: span 2; }
     }
 
     /* Distribute the available height across the requested rows. Extra
@@ -215,6 +254,8 @@
         line-height: 14px;
     }
 }
+
+.dashboard-resize:active > span { display: block; }
 
 .dashboard-resize::after {
     content: "";
