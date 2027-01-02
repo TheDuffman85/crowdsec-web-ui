@@ -373,9 +373,12 @@ describe('multi-instance API', () => {
     }));
 
     try {
-      await vi.waitFor(() => expect(publishedInstances).toContainEqual(['primary']));
+      // The open secondary transaction reaches its fetch independently of the primary's publication.
+      await vi.waitFor(() => {
+        expect(publishedInstances).toContainEqual(['primary']);
+        expect(secondary.fetchAlerts).toHaveBeenCalled();
+      }, { timeout: 5_000 });
       expect(primary.updateStatus).toHaveBeenLastCalledWith(true, null);
-      expect(secondary.fetchAlerts).toHaveBeenCalled();
       const persisted = JSON.parse(database.getMeta('alert_reconcile_window_state')!.value);
       expect(persisted.headLastSuccess > 0 || Object.values(persisted.windows).some((value) => Number(value) > 0)).toBe(true);
       await new Promise<void>((resolve) => setImmediate(resolve));
