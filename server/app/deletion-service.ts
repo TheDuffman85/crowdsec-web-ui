@@ -17,6 +17,8 @@ const PENDING_DELETION_WRITE_BATCH_SIZE = 100;
 const PENDING_DELETION_CONCURRENCY = 4;
 /** How long a failed deletion waits for its next attempt, and an instance's queue after a 401. */
 const PENDING_DELETION_RETRY_MS = 30_000;
+/** Failed deletions that are due this soon are tried in the same run, so that a long queue does not need a run for each. */
+const PENDING_DELETION_RETRY_SLACK_MS = 5_000;
 /** How long an instance's alert deletions pause after LAPI refused one. Doubles up to the maximum while it keeps refusing. */
 const FORBIDDEN_PAUSE_MIN_MS = 30_000;
 const FORBIDDEN_PAUSE_MAX_MS = 60 * 60_000;
@@ -381,6 +383,21 @@ function processPendingAlertDeletionsInBackground(source: string): void {
   });
 }
 
+/** When a queued deletion may be tried again after a failure or a pause of its instance, or 0 when it need not wait. */
+function getPendingAlertDeletionRetryAt(row: PendingAlertDeletionRow): number {
+  const lastAttempt = row.last_attempt_at ? Date.parse(row.last_attempt_at) : 0;
+  const instanceId = getPendingDeletionInstanceId(row.alert_id);
+  const signInPauseEnd = getSignInPauseEnd(instanceId);
+  // Decisions are still expired while LAPI refuses alert deletions.
+  const pauseEnd = row.decisions_deleted_at
+    ? Math.max(getAlertDeletionPauseEnd(instanceId), signInPauseEnd)
+    : signInPauseEnd;
+  // An alert not tried since its instance's pause waits for the end of the pause instead of the
+  // usual delay, which can be longer. One that failed after the pause has the usual delay again.
+  if (pauseEnd > lastAttempt) return pauseEnd;
+  return row.last_error && lastAttempt > 0 ? lastAttempt + PENDING_DELETION_RETRY_MS : 0;
+}
+
 function getPendingAlertDeletionNextRunAt(
   rows: ReturnType<CrowdsecDatabase['getPendingAlertDeletions']>,
   now: number,
@@ -391,21 +408,13 @@ function getPendingAlertDeletionNextRunAt(
   for (const row of rows) {
     // A run would skip the row; the request that holds it runs the queue when it is done.
     if (alertDeletionsExpiringNow.has(row.alert_id)) continue;
-    const lastAttempt = row.last_attempt_at ? Date.parse(row.last_attempt_at) : 0;
-    const retryAt = row.last_error && lastAttempt > 0 ? lastAttempt + PENDING_DELETION_RETRY_MS : 0;
+    const retryAt = getPendingAlertDeletionRetryAt(row);
     const requestedAt = Date.parse(row.requested_at);
     const expiresAt = config.deletionQueueMaxAgeMs > 0 && Number.isFinite(requestedAt)
       ? requestedAt + config.deletionQueueMaxAgeMs
       : Number.POSITIVE_INFINITY;
     const deleteAt = row.delete_after ? Date.parse(row.delete_after) : now;
-    // An alert not tried since its instance's pause waits for the end of the pause instead of the
-    // usual delay, which can be longer. One that failed after the pause has the usual delay again.
-    const instanceId = getPendingDeletionInstanceId(row.alert_id);
-    const signInPauseEnd = getSignInPauseEnd(instanceId);
-    const pauseEnd = Math.max(getAlertDeletionPauseEnd(instanceId), signInPauseEnd);
-    const rowRunAt = row.decisions_deleted_at
-      ? Math.min(Math.max(deleteAt, pauseEnd > lastAttempt ? pauseEnd : retryAt), expiresAt)
-      : Math.min(signInPauseEnd > lastAttempt ? signInPauseEnd : retryAt || now, expiresAt);
+    const rowRunAt = Math.min(row.decisions_deleted_at ? Math.max(deleteAt, retryAt) : retryAt || now, expiresAt);
     if (rowRunAt < nextRunAt) nextRunAt = rowRunAt;
   }
   return Number.isFinite(nextRunAt) ? nextRunAt : null;
@@ -492,6 +501,9 @@ async function processPendingAlertDeletions(source: string): Promise<void> {
         );
         return;
       }
+
+      // A new deletion runs the whole queue, which must not repeat the ones that failed just before.
+      if (getPendingAlertDeletionRetryAt(row) - PENDING_DELETION_RETRY_SLACK_MS > Date.now()) return;
 
       const separator = row.alert_id.indexOf('\u0000');
       if (separator < 0) {

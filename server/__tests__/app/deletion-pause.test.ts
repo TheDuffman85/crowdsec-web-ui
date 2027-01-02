@@ -329,6 +329,52 @@ describe('alert deletion pause after a 403 from LAPI', () => {
     expect(home.deleteAlert).toHaveBeenCalledTimes(12);
   });
 
+  test.each([
+    ['alert', [] as string[]],
+    ['decision', ['7']],
+  ])('new deletions do not repeat failed %s deletions before their retry is due', async (kind, decisionIds) => {
+    const failing = kind === 'alert' ? home.deleteAlert : home.deleteDecision;
+    failing.mockRejectedValue(lapiError(500, 'Internal Server Error', { message: 'boom' }));
+    queue('home', range(1, 50), decisionIds);
+    await service.processPendingAlertDeletions('test');
+    expect(failing).toHaveBeenCalledTimes(50);
+
+    for (let id = 51; id <= 54; id += 1) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      queue('home', [id], decisionIds);
+      queue('edge', [id]);
+      await service.processPendingAlertDeletions('new request');
+    }
+    // Only the new ones, which do not have to wait.
+    expect(failing).toHaveBeenCalledTimes(54);
+    expect(edge.deleteAlert).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(failing.mock.calls.length).toBeGreaterThanOrEqual(104);
+    expect(failing.mock.calls.length).toBeLessThanOrEqual(108);
+
+    failing.mockReset().mockResolvedValue({ message: 'Deleted' });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(database.getPendingAlertDeletions()).toHaveLength(0);
+  });
+
+  test('retries failures that are due at about the same time in one run', async () => {
+    home.deleteAlert.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      throw lapiError(500, 'Internal Server Error', { message: 'boom' });
+    });
+    queue('home', range(1, 100));
+    const first = service.processPendingAlertDeletions('test');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await first;
+    // LAPI answers faster now, so the queue gets to alerts whose delay has not quite passed.
+    home.deleteAlert.mockRejectedValue(lapiError(500, 'Internal Server Error', { message: 'boom' }));
+    const getPending = vi.spyOn(database, 'getPendingAlertDeletions');
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(home.deleteAlert).toHaveBeenCalledTimes(200);
+    expect(getPending.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
   test('does not store the error page of a proxy', async () => {
     home.deleteAlert.mockRejectedValue(lapiError(403, 'Forbidden', '<html>blocked</html>'));
     queue('home', [1]);
